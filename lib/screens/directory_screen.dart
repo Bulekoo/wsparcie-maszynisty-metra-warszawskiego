@@ -178,11 +178,8 @@ class _ContactTile extends StatelessWidget {
     ].join(' · ');
 
     return ListTile(
-      leading: CircleAvatar(
-        child: Text(
-          '${contact.firstName.isNotEmpty ? contact.firstName[0] : ''}'
-          '${contact.lastName.isNotEmpty ? contact.lastName[0] : ''}',
-        ),
+      leading: const CircleAvatar(
+        backgroundImage: AssetImage('assets/images/metro_logo.png'),
       ),
       title: Text('${contact.lastName} ${contact.firstName}'),
       subtitle: Text(subtitle),
