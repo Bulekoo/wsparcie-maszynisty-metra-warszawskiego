@@ -5,6 +5,14 @@ import 'package:firebase_storage/firebase_storage.dart';
 
 import '../../models/roster_entry.dart';
 
+class PickedRosterFile {
+  final Uint8List bytes;
+  final String fileName;
+  final String contentType;
+
+  PickedRosterFile({required this.bytes, required this.fileName, required this.contentType});
+}
+
 class RosterRepository {
   final _firestore = FirebaseFirestore.instance;
   final _storage = FirebaseStorage.instance;
@@ -18,24 +26,32 @@ class RosterRepository {
   }
 
   Future<void> addRoster({
-    required Uint8List bytes,
-    required String fileName,
-    required String contentType,
     required String label,
+    required String line,
+    required List<PickedRosterFile> files,
     required String uploadedByUid,
   }) async {
     final docRef = _collection.doc();
-    final storagePath = 'rosters/${docRef.id}_$fileName';
-    final ref = _storage.ref(storagePath);
-    await ref.putData(bytes, SettableMetadata(contentType: contentType));
-    final downloadUrl = await ref.getDownloadURL();
+    final pages = <RosterPage>[];
+
+    for (var i = 0; i < files.length; i++) {
+      final file = files[i];
+      final storagePath = 'rosters/${docRef.id}/${i}_${file.fileName}';
+      final ref = _storage.ref(storagePath);
+      await ref.putData(file.bytes, SettableMetadata(contentType: file.contentType));
+      final downloadUrl = await ref.getDownloadURL();
+      pages.add(RosterPage(
+        fileName: file.fileName,
+        contentType: file.contentType,
+        storagePath: storagePath,
+        downloadUrl: downloadUrl,
+      ));
+    }
 
     await docRef.set({
       'label': label,
-      'fileName': fileName,
-      'contentType': contentType,
-      'storagePath': storagePath,
-      'downloadUrl': downloadUrl,
+      'line': line,
+      'pages': pages.map((p) => p.toMap()).toList(),
       'uploadedAt': FieldValue.serverTimestamp(),
       'uploadedByUid': uploadedByUid,
     });
@@ -43,10 +59,12 @@ class RosterRepository {
 
   Future<void> deleteRoster(RosterEntry entry) async {
     await _collection.doc(entry.id).delete();
-    try {
-      await _storage.ref(entry.storagePath).delete();
-    } on FirebaseException {
-      // Plik mógł już zostać usunięty ręcznie — dokument i tak ma zniknąć z listy.
+    for (final page in entry.pages) {
+      try {
+        await _storage.ref(page.storagePath).delete();
+      } on FirebaseException {
+        // Plik mógł już zostać usunięty ręcznie — dokument i tak ma zniknąć z listy.
+      }
     }
   }
 }

@@ -93,6 +93,8 @@ class _RosterScreenState extends State<RosterScreen> {
   }
 }
 
+const _lineColors = {'M1': Color(0xFF00A651), 'M2': Color(0xFFD6001E)};
+
 class _RosterTile extends StatelessWidget {
   final RosterEntry entry;
   final bool isAdmin;
@@ -108,14 +110,22 @@ class _RosterTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final firstPage = entry.pages.isNotEmpty ? entry.pages.first : null;
+    final lineColor = _lineColors[entry.line];
+    final subtitleParts = [
+      if (entry.line.isNotEmpty) entry.line,
+      if (entry.pages.length > 1) '${entry.pages.length} stron',
+      'Dodano: ${DateFormat('dd.MM.yyyy HH:mm').format(entry.uploadedAt)}',
+    ];
+
     return Card(
       clipBehavior: Clip.antiAlias,
       child: ListTile(
         leading: ClipRRect(
           borderRadius: BorderRadius.circular(8),
-          child: entry.isImage
+          child: firstPage != null && firstPage.isImage
               ? Image.network(
-                  entry.downloadUrl,
+                  firstPage.downloadUrl,
                   width: 48,
                   height: 48,
                   fit: BoxFit.cover,
@@ -128,8 +138,20 @@ class _RosterTile extends StatelessWidget {
                   child: Icon(Icons.description, size: 32),
                 ),
         ),
-        title: Text(entry.label),
-        subtitle: Text('Dodano: ${DateFormat('dd.MM.yyyy HH:mm').format(entry.uploadedAt)}'),
+        title: Row(
+          children: [
+            if (lineColor != null) ...[
+              Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(color: lineColor, shape: BoxShape.circle),
+              ),
+              const SizedBox(width: 6),
+            ],
+            Expanded(child: Text(entry.label, overflow: TextOverflow.ellipsis)),
+          ],
+        ),
+        subtitle: Text(subtitleParts.join(' · ')),
         trailing: isAdmin
             ? IconButton(
                 icon: const Icon(Icons.delete_outline),

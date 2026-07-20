@@ -24,18 +24,16 @@ class RosterProvider extends ChangeNotifier {
   }
 
   Future<bool> addRoster({
-    required Uint8List bytes,
-    required String fileName,
-    required String contentType,
     required String label,
+    required String line,
+    required List<PickedRosterFile> files,
     required String uploadedByUid,
   }) async {
     try {
       await _repository.addRoster(
-        bytes: bytes,
-        fileName: fileName,
-        contentType: contentType,
         label: label,
+        line: line,
+        files: files,
         uploadedByUid: uploadedByUid,
       );
       await loadRosters();
