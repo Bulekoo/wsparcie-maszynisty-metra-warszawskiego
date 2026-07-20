@@ -1,10 +1,12 @@
-enum UserRole { maszynista, instruktor, administrator }
+enum UserRole { maszynista, starszyMaszynista, instruktor, administrator }
 
 extension UserRoleCode on UserRole {
   String get code {
     switch (this) {
       case UserRole.maszynista:
         return 'maszynista';
+      case UserRole.starszyMaszynista:
+        return 'starszy_maszynista';
       case UserRole.instruktor:
         return 'instruktor';
       case UserRole.administrator:
@@ -16,6 +18,8 @@ extension UserRoleCode on UserRole {
     switch (this) {
       case UserRole.maszynista:
         return 'Maszynista';
+      case UserRole.starszyMaszynista:
+        return 'Starszy maszynista';
       case UserRole.instruktor:
         return 'Instruktor';
       case UserRole.administrator:

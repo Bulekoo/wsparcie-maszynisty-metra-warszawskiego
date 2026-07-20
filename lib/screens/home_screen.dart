@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
+import 'admin_panel_screen.dart';
 import 'checklist_screen.dart';
 import 'directory_screen.dart';
 import 'incident_form_screen.dart';
@@ -19,8 +20,9 @@ class HomeScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
     final appUser = auth.appUser;
-    final canSeeReports =
-        appUser != null && appUser.role != UserRole.maszynista;
+    final canSeeReports = appUser != null &&
+        (appUser.role == UserRole.instruktor || appUser.role == UserRole.administrator);
+    final isAdmin = appUser?.role == UserRole.administrator;
 
     return Scaffold(
       appBar: AppBar(
@@ -120,6 +122,16 @@ class HomeScreen extends StatelessWidget {
               onTap: () => Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => const InstructorReportsScreen()),
+              ),
+            ),
+          if (isAdmin)
+            _HomeTile(
+              icon: Icons.admin_panel_settings,
+              label: 'Panel administratora',
+              color: Colors.amber,
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const AdminPanelScreen()),
               ),
             ),
         ],
