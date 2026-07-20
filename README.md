@@ -8,6 +8,7 @@ Aplikacja mobilna (Flutter) wspierająca maszynistów metra w codziennej służb
 - **Rozkłady i trasy** — przeglądanie obiegów i pełnych rozkładów przystanków dla wybranej linii i typu dnia.
 - **Zgłaszanie usterek/incydentów** — formularz zgłoszeń (kategoria, priorytet, lokalizacja, opis) z lokalną historią.
 - **Checklisty** — listy kontrolne przed i po służbie, odhaczane i resetowane codziennie.
+- **Logowanie z rolami** (Firebase Auth + Firestore) — maszynista / instruktor / administrator. Nowe konta dostają domyślnie rolę "maszynista"; zmianę roli robi się na razie ręcznie w konsoli Firebase (dokument `users/{uid}`, pole `role`).
 
 ## Dane rozkładowe
 
@@ -23,3 +24,20 @@ flutter run
 ```
 
 Wymaga Flutter SDK (kanał stable). Baza danych aplikacji (SQLite) tworzy się automatycznie przy pierwszym uruchomieniu.
+
+### Firebase
+
+Projekt: `maszynista-metra` (Authentication: Email/Password, Firestore w regionie europe). Konfiguracja (`lib/firebase_options.dart`, `google-services.json`, `GoogleService-Info.plist`) jest już w repo — nowy deweloper nie musi nic dodatkowo konfigurować, tylko mieć dostęp do projektu Firebase (uprawnienia nadaje administrator projektu w konsoli). Reguły bezpieczeństwa Firestore są w `firestore.rules`; po zmianie wdróż je przez:
+
+```bash
+firebase deploy --only firestore:rules --project=maszynista-metra
+```
+
+### Wersja webowa (do testów)
+
+```bash
+dart run sqflite_common_ffi_web:setup   # jednorazowo, jeśli brakuje web/sqlite3.wasm
+flutter run -d web-server --web-port 8765
+```
+
+Otwórz `http://localhost:8765` w przeglądarce. Dane lokalne (rozkłady, checklisty, zgłoszenia) trzymane są w IndexedDB przez WASM-owy SQLite — działa niezależnie od platformy mobilnej.
