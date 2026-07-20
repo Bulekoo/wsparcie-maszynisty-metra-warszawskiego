@@ -94,6 +94,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         children: [
           _buildPickers(schedule),
           if (schedule.runsForObieg.length > 1) _buildRunPicker(schedule),
+          if (_selectedRun != null && _selectedStop != null)
+            _buildContextStrip(_selectedRun!.stopTimes, schedule),
           const Divider(height: 1),
           Expanded(
             child: _selectedRun == null
@@ -197,6 +199,90 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             ),
           );
         },
+      ),
+    );
+  }
+
+  static const _contextLabels = [
+    'Poprzednia stacja',
+    'Aktualna stacja',
+    'Następna stacja',
+    'Jeszcze następna',
+    'Jeszcze następna',
+  ];
+
+  Widget _buildContextStrip(List<StopTime> stops, ScheduleProvider schedule) {
+    final selected = _selectedStop!;
+    final currentIndex = stops.indexWhere((s) => s.sequence == selected.sequence);
+    if (currentIndex == -1) return const SizedBox.shrink();
+
+    // Okno 5 stacji: 1 poprzednia, aktualna, 3 kolejne.
+    final windowStart = currentIndex - 1;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+      color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
+      child: Row(
+        children: List.generate(5, (i) {
+          final stopIndex = windowStart + i;
+          final isCurrent = i == 1;
+          if (stopIndex < 0 || stopIndex >= stops.length) {
+            return const Expanded(child: SizedBox());
+          }
+          final stop = stops[stopIndex];
+          return Expanded(
+            child: GestureDetector(
+              onTap: stop.scheduledSeconds != null
+                  ? () => setState(() => _selectedStop = stop)
+                  : null,
+              child: Container(
+                margin: const EdgeInsets.symmetric(horizontal: 2),
+                padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                decoration: BoxDecoration(
+                  color: isCurrent
+                      ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.25)
+                      : null,
+                  borderRadius: BorderRadius.circular(8),
+                  border: isCurrent
+                      ? Border.all(color: Theme.of(context).colorScheme.primary, width: 1.5)
+                      : null,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      _contextLabels[i],
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 10, color: Colors.grey),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      schedule.stationName(stop.stationCode),
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: isCurrent ? 13 : 12,
+                        fontWeight: isCurrent ? FontWeight.bold : FontWeight.normal,
+                      ),
+                    ),
+                    if (stop.scheduledLabel != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        stop.scheduledLabel!,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontStyle: stop.estimated ? FontStyle.italic : FontStyle.normal,
+                          color: stop.estimated ? Colors.grey : null,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          );
+        }),
       ),
     );
   }
