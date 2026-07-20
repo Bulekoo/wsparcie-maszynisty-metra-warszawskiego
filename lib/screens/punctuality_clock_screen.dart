@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../models/day_type.dart';
 import '../models/stop_time.dart';
+import '../models/train_run.dart';
 import '../providers/schedule_provider.dart';
 
 class PunctualityClockScreen extends StatefulWidget {
@@ -16,6 +18,7 @@ class PunctualityClockScreen extends StatefulWidget {
 class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   Timer? _timer;
   DateTime _now = DateTime.now();
+  TrainRun? _selectedRun;
   StopTime? _selectedStop;
 
   @override
@@ -34,15 +37,50 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
 
   int get _nowSeconds => _now.hour * 3600 + _now.minute * 60 + _now.second;
 
+  /// Różnica kołowa (w sekundach) między teraz a godziną z rozkładu,
+  /// uwzględniająca kursy przechodzące przez północ.
+  int _circularDelta(int scheduled) {
+    var delta = _nowSeconds - (scheduled % 86400);
+    if (delta > 43200) delta -= 86400;
+    if (delta < -43200) delta += 86400;
+    return delta;
+  }
+
   int? get _deltaSeconds {
     final stop = _selectedStop;
-    if (stop == null) return null;
-    return _nowSeconds - stop.scheduledMinutes * 60;
+    if (stop == null || stop.scheduledSeconds == null) return null;
+    return _circularDelta(stop.scheduledSeconds!);
   }
 
   String get _clockLabel {
     String two(int v) => v.toString().padLeft(2, '0');
     return '${two(_now.hour)}:${two(_now.minute)}:${two(_now.second)}';
+  }
+
+  /// Wybiera "aktualny" kurs danego obiegu: ostatni, który już się rozpoczął
+  /// (z tolerancją na kursy nocne przechodzące przez północ), a jeśli żaden
+  /// się jeszcze nie zaczął — pierwszy kurs dnia.
+  TrainRun? _autoSelectRun(List<TrainRun> runs) {
+    if (runs.isEmpty) return null;
+    final serviceNow = _nowSeconds < 3 * 3600 ? _nowSeconds + 86400 : _nowSeconds;
+    TrainRun? best;
+    for (final run in runs) {
+      final start = run.startSeconds;
+      if (start == null) continue;
+      if (start <= serviceNow) {
+        best = run;
+      }
+    }
+    return best ?? runs.first;
+  }
+
+  void _onObiegSelected(ScheduleProvider schedule, String obiegNumber) async {
+    await schedule.selectObieg(obiegNumber);
+    final autoRun = _autoSelectRun(schedule.runsForObieg);
+    setState(() {
+      _selectedRun = autoRun;
+      _selectedStop = null;
+    });
   }
 
   @override
@@ -53,12 +91,13 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       appBar: AppBar(title: const Text('Zegar punktualności')),
       body: Column(
         children: [
-          _buildLineAndRunPickers(schedule),
+          _buildPickers(schedule),
+          if (schedule.runsForObieg.length > 1) _buildRunPicker(schedule),
           const Divider(height: 1),
           Expanded(
-            child: schedule.selectedRun == null
-                ? const Center(child: Text('Wybierz linię i kurs, aby zobaczyć rozkład'))
-                : _buildStopList(schedule.selectedRun!.stopTimes),
+            child: _selectedRun == null
+                ? const Center(child: Text('Wybierz linię, typ dnia i obieg'))
+                : _buildStopList(_selectedRun!.stopTimes, schedule),
           ),
         ],
       ),
@@ -66,59 +105,118 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     );
   }
 
-  Widget _buildLineAndRunPickers(ScheduleProvider schedule) {
+  Widget _buildPickers(ScheduleProvider schedule) {
     return Padding(
       padding: const EdgeInsets.all(12),
-      child: Row(
+      child: Column(
         children: [
-          Expanded(
-            child: DropdownButtonFormField<int>(
-              decoration: const InputDecoration(labelText: 'Linia'),
-              items: schedule.lines
-                  .map((l) => DropdownMenuItem(value: l.id, child: Text(l.name)))
-                  .toList(),
-              onChanged: (lineId) {
-                if (lineId != null) {
-                  setState(() => _selectedStop = null);
-                  schedule.selectLine(lineId);
-                }
-              },
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: DropdownButtonFormField<int>(
+                  decoration: const InputDecoration(labelText: 'Linia'),
+                  initialValue: schedule.selectedLineId,
+                  items: schedule.lines
+                      .map((l) => DropdownMenuItem(value: l.id, child: Text(l.name)))
+                      .toList(),
+                  onChanged: (lineId) async {
+                    if (lineId == null) return;
+                    await schedule.selectLine(lineId);
+                    setState(() {
+                      _selectedRun = null;
+                      _selectedStop = null;
+                    });
+                  },
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: DropdownButtonFormField<DayType>(
+                  decoration: const InputDecoration(labelText: 'Typ dnia'),
+                  initialValue: schedule.selectedDayType,
+                  items: DayType.values
+                      .map((d) => DropdownMenuItem(value: d, child: Text(d.label)))
+                      .toList(),
+                  onChanged: (dayType) async {
+                    if (dayType == null) return;
+                    await schedule.selectDayType(dayType);
+                    setState(() {
+                      _selectedRun = null;
+                      _selectedStop = null;
+                    });
+                  },
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: DropdownButtonFormField<int>(
-              decoration: const InputDecoration(labelText: 'Kurs'),
-              items: schedule.runsForSelectedLine
-                  .map((r) => DropdownMenuItem(
-                      value: r.id, child: Text('${r.runNumber} (${r.direction})')))
-                  .toList(),
-              onChanged: (runId) {
-                if (runId != null) {
-                  setState(() => _selectedStop = null);
-                  schedule.selectRun(runId);
-                }
-              },
-            ),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<String>(
+            decoration: const InputDecoration(labelText: 'Obieg'),
+            initialValue: schedule.selectedObiegNumber,
+            items: schedule.obiegNumbers
+                .map((o) => DropdownMenuItem(
+                      value: o.obiegNumber,
+                      child: Text(o.obiegNumber + (o.hasNight ? ' 🌙' : '')),
+                    ))
+                .toList(),
+            onChanged: schedule.selectedLineId == null
+                ? null
+                : (obiegNumber) {
+                    if (obiegNumber != null) _onObiegSelected(schedule, obiegNumber);
+                  },
           ),
         ],
       ),
     );
   }
 
-  Widget _buildStopList(List<StopTime> stops) {
+  Widget _buildRunPicker(ScheduleProvider schedule) {
+    return SizedBox(
+      height: 48,
+      child: ListView.builder(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        itemCount: schedule.runsForObieg.length,
+        itemBuilder: (context, index) {
+          final run = schedule.runsForObieg[index];
+          final isSelected = run == _selectedRun;
+          final startLabel = run.stopTimes
+              .firstWhere((s) => s.scheduledSeconds != null,
+                  orElse: () => run.stopTimes.first)
+              .scheduledLabel;
+          return Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: ChoiceChip(
+              label: Text('${startLabel ?? '?'}${run.isNight ? ' 🌙' : ''}'),
+              selected: isSelected,
+              onSelected: (_) => setState(() {
+                _selectedRun = run;
+                _selectedStop = null;
+              }),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildStopList(List<StopTime> stops, ScheduleProvider schedule) {
     return ListView.builder(
       itemCount: stops.length,
       itemBuilder: (context, index) {
         final stop = stops[index];
-        final isSelected = _selectedStop?.id == stop.id;
+        final isSelected = _selectedStop?.id == stop.id && _selectedStop?.sequence == stop.sequence;
+        final hasTime = stop.scheduledSeconds != null;
         return ListTile(
           selected: isSelected,
+          enabled: hasTime,
           leading: CircleAvatar(child: Text('${stop.sequence}')),
-          title: Text(stop.stopName),
-          trailing: Text(stop.scheduledLabel,
-              style: const TextStyle(fontWeight: FontWeight.bold)),
-          onTap: () => setState(() => _selectedStop = stop),
+          title: Text(schedule.stationName(stop.stationCode)),
+          subtitle: stop.note != null ? Text(stop.note!) : null,
+          trailing: hasTime
+              ? Text(stop.scheduledLabel!, style: const TextStyle(fontWeight: FontWeight.bold))
+              : null,
+          onTap: hasTime ? () => setState(() => _selectedStop = stop) : null,
         );
       },
     );
@@ -149,7 +247,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
           const SizedBox(height: 8),
           if (_selectedStop != null) ...[
             Text(
-              'Odjazd wg rozkładu: ${_selectedStop!.scheduledLabel} — ${_selectedStop!.stopName}',
+              'Odjazd wg rozkładu: ${_selectedStop!.scheduledLabel}',
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 4),

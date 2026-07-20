@@ -1,26 +1,15 @@
+import 'dart:convert';
+
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:sqflite/sqflite.dart';
 
 import 'database_helper.dart';
 
-/// Dane przykładowe (przystanki i orientacyjne odstępy czasowe) do celów
-/// demonstracyjnych. Przed użyciem operacyjnym należy podmienić na oficjalny
-/// rozkład jazdy operatora.
+/// Wczytuje rzeczywisty rozkład jazdy (stacje i obiegi dla M1/M2, cztery typy
+/// dni oraz kursy nocne) z pliku assets/schedules.json i zasiewa nim lokalną
+/// bazę SQLite przy pierwszym uruchomieniu aplikacji.
 class SeedData {
-  static const _m1Stops = [
-    'Kabaty', 'Natolin', 'Imielin', 'Stokłosy', 'Ursynów', 'Służew',
-    'Wilanowska', 'Wierzbno', 'Racławicka', 'Pole Mokotowskie', 'Politechnika',
-    'Centrum', 'Świętokrzyska', 'Ratusz Arsenał', 'Dworzec Gdański',
-    'Plac Wilsona', 'Marymont', 'Słodowiec', 'Stare Bielany', 'Wawrzyszew',
-    'Młociny',
-  ];
-
-  static const _m2Stops = [
-    'Kondratowicka', 'Trocka', 'Targówek Mieszkaniowy', 'Zacisze',
-    'Dworzec Wileński', 'Stadion Narodowy', 'Centrum Nauki Kopernik',
-    'Powiśle', 'Nowy Świat-Uniwersytet', 'Rondo ONZ',
-    'Rondo Daszyńskiego', 'Płocka', 'Księcia Janusza', 'Młynów',
-    'Bemowo Ratusz', 'Ulrychów', 'Bemowo',
-  ];
+  static const _lineColors = {'M1': '00A651', 'M2': 'D6001E'};
 
   static Future<void> seedIfEmpty() async {
     final db = await DatabaseHelper.instance.database;
@@ -29,16 +18,7 @@ class SeedData {
       await db.rawQuery('SELECT COUNT(*) FROM metro_lines'),
     );
     if (lineCount == 0) {
-      await _seedLine(db, 'M1', '00A651', _m1Stops, 'Kabaty → Młociny',
-          startMinutes: 5 * 60 + 12);
-      await _seedLine(
-          db, 'M1', '00A651', _m1Stops.reversed.toList(), 'Młociny → Kabaty',
-          startMinutes: 5 * 60 + 18);
-      await _seedLine(db, 'M2', 'D6001E', _m2Stops, 'Kondratowicka → Bemowo',
-          startMinutes: 5 * 60 + 6);
-      await _seedLine(
-          db, 'M2', 'D6001E', _m2Stops.reversed.toList(), 'Bemowo → Kondratowicka',
-          startMinutes: 5 * 60 + 9);
+      await _seedSchedules(db);
     }
 
     final checklistCount = Sqflite.firstIntValue(
@@ -49,34 +29,68 @@ class SeedData {
     }
   }
 
-  static Future<void> _seedLine(
-    Database db,
-    String lineName,
-    String colorHex,
-    List<String> stops,
-    String direction, {
-    required int startMinutes,
-  }) async {
-    var lineId = Sqflite.firstIntValue(await db.rawQuery(
-      'SELECT id FROM metro_lines WHERE name = ?',
-      [lineName],
-    ));
-    lineId ??= await db.insert('metro_lines', {'name': lineName, 'colorHex': colorHex});
+  static Future<void> _seedSchedules(Database db) async {
+    final raw = await rootBundle.loadString('assets/schedules.json');
+    final data = json.decode(raw) as Map<String, dynamic>;
+    final stations = data['stations'] as Map<String, dynamic>;
+    final runs = data['runs'] as Map<String, dynamic>;
 
-    final runNumber = '$lineName-$startMinutes';
-    final runId = await db.insert('train_runs', {
-      'lineId': lineId,
-      'runNumber': runNumber,
-      'direction': direction,
-    });
-
-    for (var i = 0; i < stops.length; i++) {
-      await db.insert('stop_times', {
-        'runId': runId,
-        'sequence': i + 1,
-        'stopName': stops[i],
-        'scheduledMinutes': startMinutes + i * 2,
+    for (final lineName in stations.keys) {
+      final lineId = await db.insert('metro_lines', {
+        'name': lineName,
+        'colorHex': _lineColors[lineName] ?? '888888',
       });
+
+      final batch = db.batch();
+
+      for (final station in stations[lineName] as List) {
+        final s = station as Map<String, dynamic>;
+        batch.insert('stations', {
+          'lineId': lineId,
+          'code': s['code'],
+          'name': s['name'],
+          'sequence': s['sequence'],
+        });
+      }
+
+      final lineRuns = (runs[lineName] as Map<String, dynamic>?) ?? {};
+      for (final dayType in lineRuns.keys) {
+        for (final run in lineRuns[dayType] as List) {
+          final r = run as Map<String, dynamic>;
+          final stops = r['stops'] as List;
+
+          int? startSeconds;
+          for (final stop in stops) {
+            final seconds = (stop as Map<String, dynamic>)['seconds'] as int?;
+            if (seconds != null) {
+              startSeconds = seconds;
+              break;
+            }
+          }
+
+          final runId = await db.insert('train_runs', {
+            'lineId': lineId,
+            'dayType': dayType,
+            'obiegNumber': r['obieg'],
+            'isNight': (r['isNight'] as bool) ? 1 : 0,
+            'direction': r['direction'],
+            'startSeconds': startSeconds,
+          });
+
+          for (var i = 0; i < stops.length; i++) {
+            final stop = stops[i] as Map<String, dynamic>;
+            batch.insert('stop_times', {
+              'runId': runId,
+              'sequence': i + 1,
+              'stationCode': stop['stationCode'],
+              'scheduledSeconds': stop['seconds'],
+              'note': stop['note'],
+            });
+          }
+        }
+      }
+
+      await batch.commit(noResult: true);
     }
   }
 

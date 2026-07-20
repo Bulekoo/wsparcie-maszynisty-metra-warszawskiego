@@ -19,9 +19,28 @@ class DatabaseHelper {
 
     return openDatabase(
       path,
-      version: 1,
+      version: 2,
       onCreate: _onCreate,
+      onUpgrade: (db, oldVersion, newVersion) async {
+        await _dropAll(db);
+        await _onCreate(db, newVersion);
+      },
     );
+  }
+
+  Future<void> _dropAll(Database db) async {
+    for (final table in [
+      'stop_times',
+      'train_runs',
+      'stations',
+      'metro_lines',
+      'incidents',
+      'checklist_completions',
+      'checklist_items',
+      'checklists',
+    ]) {
+      await db.execute('DROP TABLE IF EXISTS $table');
+    }
   }
 
   Future<void> _onCreate(Database db, int version) async {
@@ -34,22 +53,38 @@ class DatabaseHelper {
     ''');
 
     await db.execute('''
-      CREATE TABLE train_runs (
+      CREATE TABLE stations (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         lineId INTEGER NOT NULL,
-        runNumber TEXT NOT NULL,
-        direction TEXT NOT NULL,
+        code TEXT NOT NULL,
+        name TEXT NOT NULL,
+        sequence INTEGER NOT NULL,
         FOREIGN KEY (lineId) REFERENCES metro_lines (id)
       )
     ''');
+
+    await db.execute('''
+      CREATE TABLE train_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        lineId INTEGER NOT NULL,
+        dayType TEXT NOT NULL,
+        obiegNumber TEXT NOT NULL,
+        isNight INTEGER NOT NULL DEFAULT 0,
+        direction TEXT,
+        startSeconds INTEGER,
+        FOREIGN KEY (lineId) REFERENCES metro_lines (id)
+      )
+    ''');
+    await db.execute('CREATE INDEX idx_train_runs_lookup ON train_runs (lineId, dayType, obiegNumber)');
 
     await db.execute('''
       CREATE TABLE stop_times (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         runId INTEGER NOT NULL,
         sequence INTEGER NOT NULL,
-        stopName TEXT NOT NULL,
-        scheduledMinutes INTEGER NOT NULL,
+        stationCode TEXT NOT NULL,
+        scheduledSeconds INTEGER,
+        note TEXT,
         FOREIGN KEY (runId) REFERENCES train_runs (id)
       )
     ''');

@@ -4,12 +4,16 @@ Aplikacja mobilna (Flutter) wspierająca maszynistów metra w codziennej służb
 
 ## Funkcje
 
-- **Zegar punktualności** — bieżący czas, godzina odjazdu wg rozkładu dla wybranego przystanku i wyliczone na żywo opóźnienie/wyprzedzenie.
-- **Rozkłady i trasy** — przeglądanie linii metra, kursów i pełnych rozkładów przystanków.
+- **Zegar punktualności** — wybór linii (M1/M2), typu dnia i obiegu; automatyczny wybór aktualnego kursu wg godziny i na bieżąco liczone opóźnienie/wyprzedzenie względem rozkładu (z sekundową precyzją).
+- **Rozkłady i trasy** — przeglądanie obiegów i pełnych rozkładów przystanków dla wybranej linii i typu dnia.
 - **Zgłaszanie usterek/incydentów** — formularz zgłoszeń (kategoria, priorytet, lokalizacja, opis) z lokalną historią.
 - **Checklisty** — listy kontrolne przed i po służbie, odhaczane i resetowane codziennie.
 
-> Dane rozkładów i checklisty w kodzie są przykładowe — przed użyciem operacyjnym należy podmienić je na oficjalne dane i procedury operatora.
+## Dane rozkładowe
+
+Rozkłady jazdy (`assets/schedules.json`) pochodzą z rzeczywistych plików operatora: rozkładu "Wakacje 2026" (obiegi dzienne, punkty kontrolne A1–A23 dla M1 i C4–C21 dla M2) oraz osobnych rozkładów jazd nocnych (pełne zatrzymania na każdej stacji, tylko wybrane obiegi w piątki/soboty). Kody stacji przetłumaczono na nazwy na podstawie mapowania potwierdzonego przez operatora.
+
+> Rozkłady mogą się zmieniać — przed użyciem operacyjnym zweryfikuj zgodność z aktualnym, oficjalnym rozkładem. Checklisty pozostają przykładowym szablonem, nie oficjalną procedurą bezpieczeństwa.
 
 ## Uruchomienie
 

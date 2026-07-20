@@ -1,4 +1,7 @@
+import 'package:sqflite/sqflite.dart';
+
 import '../../models/metro_line.dart';
+import '../../models/station.dart';
 import '../../models/stop_time.dart';
 import '../../models/train_run.dart';
 import '../database_helper.dart';
@@ -10,27 +13,78 @@ class ScheduleRepository {
     return rows.map(MetroLine.fromMap).toList();
   }
 
-  Future<List<TrainRun>> getRunsForLine(int lineId) async {
+  Future<List<Station>> getStations(int lineId) async {
+    final db = await DatabaseHelper.instance.database;
+    final rows = await db.query(
+      'stations',
+      where: 'lineId = ?',
+      whereArgs: [lineId],
+      orderBy: 'sequence',
+    );
+    return rows.map(Station.fromMap).toList();
+  }
+
+  Future<Map<String, String>> getStationNames(int lineId) async {
+    final stations = await getStations(lineId);
+    return {for (final s in stations) s.code: s.name};
+  }
+
+  /// Zwraca listę unikalnych numerów obiegów dla danej linii i typu dnia,
+  /// wraz z informacją, czy dla danego numeru istnieje kurs nocny.
+  Future<List<ObiegSummary>> getObiegNumbers(int lineId, String dayType) async {
+    final db = await DatabaseHelper.instance.database;
+    final rows = await db.rawQuery('''
+      SELECT obiegNumber, MAX(isNight) AS hasNight
+      FROM train_runs
+      WHERE lineId = ? AND dayType = ?
+      GROUP BY obiegNumber
+      ORDER BY CAST(REPLACE(REPLACE(obiegNumber, 'D', ''), 'S', '') AS INTEGER), obiegNumber
+    ''', [lineId, dayType]);
+    return rows
+        .map((r) => ObiegSummary(
+              obiegNumber: r['obiegNumber'] as String,
+              hasNight: (r['hasNight'] as int) == 1,
+            ))
+        .toList();
+  }
+
+  /// Zwraca wszystkie kursy (przejazdy w ciągu dnia) danego obiegu, posortowane wg godziny startu.
+  Future<List<TrainRun>> getRunsForObieg(int lineId, String dayType, String obiegNumber) async {
     final db = await DatabaseHelper.instance.database;
     final rows = await db.query(
       'train_runs',
-      where: 'lineId = ?',
-      whereArgs: [lineId],
-      orderBy: 'runNumber',
+      where: 'lineId = ? AND dayType = ? AND obiegNumber = ?',
+      whereArgs: [lineId, dayType, obiegNumber],
+      orderBy: 'startSeconds',
     );
-    return rows.map(TrainRun.fromMap).toList();
+    final runs = <TrainRun>[];
+    for (final row in rows) {
+      final run = TrainRun.fromMap(row);
+      runs.add(await _withStops(db, run));
+    }
+    return runs;
   }
 
   Future<TrainRun> getRunWithStops(int runId) async {
     final db = await DatabaseHelper.instance.database;
     final runRows = await db.query('train_runs', where: 'id = ?', whereArgs: [runId]);
-    final run = TrainRun.fromMap(runRows.first);
+    return _withStops(db, TrainRun.fromMap(runRows.first));
+  }
+
+  Future<TrainRun> _withStops(Database db, TrainRun run) async {
     final stopRows = await db.query(
       'stop_times',
       where: 'runId = ?',
-      whereArgs: [runId],
+      whereArgs: [run.id],
       orderBy: 'sequence',
     );
     return run.copyWith(stopTimes: stopRows.map(StopTime.fromMap).toList());
   }
+}
+
+class ObiegSummary {
+  final String obiegNumber;
+  final bool hasNight;
+
+  ObiegSummary({required this.obiegNumber, required this.hasNight});
 }
