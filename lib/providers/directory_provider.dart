@@ -75,4 +75,15 @@ class DirectoryProvider extends ChangeNotifier {
     }
     return null;
   }
+
+  /// Szuka kontaktu po numerze ewidencyjnym (numerze służbowym), na potrzeby
+  /// auto-uzupełniania profilu.
+  Contact? findByEvidenceNumber(String evidenceNumber) {
+    final key = evidenceNumber.trim();
+    if (key.isEmpty) return null;
+    for (final c in contacts) {
+      if (c.evidenceNumber.trim() == key) return c;
+    }
+    return null;
+  }
 }
