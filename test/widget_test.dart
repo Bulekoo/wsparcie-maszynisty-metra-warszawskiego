@@ -1,15 +1,84 @@
+import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
+import 'package:firebase_auth_mocks/firebase_auth_mocks.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
 
-import 'package:maszynista_metra/main.dart';
+import 'package:maszynista_metra/providers/auth_provider.dart';
+import 'package:maszynista_metra/screens/auth_gate.dart';
+import 'package:maszynista_metra/services/auth_service.dart';
+
+Widget _wrap(AuthProvider authProvider) {
+  return ChangeNotifierProvider<AuthProvider>.value(
+    value: authProvider,
+    child: const MaterialApp(home: AuthGate()),
+  );
+}
 
 void main() {
-  testWidgets('Ekran główny pokazuje wszystkie kafelki funkcji', (WidgetTester tester) async {
-    await tester.pumpWidget(const MaszynistaApp());
+  testWidgets('Niezalogowany użytkownik widzi ekran logowania', (tester) async {
+    final authProvider = AuthProvider(
+      authService: AuthService(
+        auth: MockFirebaseAuth(),
+        firestore: FakeFirebaseFirestore(),
+      ),
+    );
+
+    await tester.pumpWidget(_wrap(authProvider));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Maszynista Metra'), findsOneWidget);
+    expect(find.text('E-mail'), findsOneWidget);
+    expect(find.text('Hasło'), findsOneWidget);
+  });
+
+  testWidgets('Zalogowany maszynista widzi ekran główny z kafelkami', (tester) async {
+    final mockUser = MockUser(uid: 'test-uid', email: 'maszynista@example.com');
+    final firestore = FakeFirebaseFirestore();
+    await firestore.collection('users').doc('test-uid').set({
+      'email': mockUser.email,
+      'role': 'maszynista',
+    });
+
+    final authProvider = AuthProvider(
+      authService: AuthService(
+        auth: MockFirebaseAuth(signedIn: true, mockUser: mockUser),
+        firestore: firestore,
+      ),
+    );
+
+    await tester.pumpWidget(_wrap(authProvider));
     await tester.pumpAndSettle();
 
     expect(find.text('Zegar punktualności'), findsOneWidget);
     expect(find.text('Rozkłady i trasy'), findsOneWidget);
     expect(find.text('Zgłoś usterkę'), findsOneWidget);
     expect(find.text('Checklisty'), findsOneWidget);
+    // Maszynista nie widzi zakładki zgłoszeń instruktorskich.
+    expect(find.text('Zgłoszenia maszynistów'), findsNothing);
+  });
+
+  testWidgets('Zalogowany instruktor widzi dodatkowy kafelek zgłoszeń', (tester) async {
+    final mockUser = MockUser(uid: 'instr-uid', email: 'instruktor@example.com');
+    final firestore = FakeFirebaseFirestore();
+    await firestore.collection('users').doc('instr-uid').set({
+      'email': mockUser.email,
+      'role': 'instruktor',
+    });
+
+    final authProvider = AuthProvider(
+      authService: AuthService(
+        auth: MockFirebaseAuth(signedIn: true, mockUser: mockUser),
+        firestore: firestore,
+      ),
+    );
+
+    await tester.pumpWidget(_wrap(authProvider));
+    await tester.pumpAndSettle();
+    // Piąty kafelek jest niżej w przewijalnej siatce.
+    await tester.drag(find.byType(GridView), const Offset(0, -300));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Zgłoszenia maszynistów'), findsOneWidget);
   });
 }

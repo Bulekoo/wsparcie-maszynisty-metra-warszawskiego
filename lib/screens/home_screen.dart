@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
+import '../models/user_role.dart';
+import '../providers/auth_provider.dart';
 import 'checklist_screen.dart';
 import 'incident_form_screen.dart';
 import 'incident_list_screen.dart';
+import 'instructor_reports_screen.dart';
 import 'punctuality_clock_screen.dart';
 import 'schedules_screen.dart';
 
@@ -11,8 +15,34 @@ class HomeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final auth = context.watch<AuthProvider>();
+    final appUser = auth.appUser;
+    final canSeeReports =
+        appUser != null && appUser.role != UserRole.maszynista;
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Maszynista Metra')),
+      appBar: AppBar(
+        title: const Text('Maszynista Metra'),
+        bottom: appUser == null
+            ? null
+            : PreferredSize(
+                preferredSize: const Size.fromHeight(20),
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    '${appUser.email} · ${appUser.role.label}',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.logout),
+            tooltip: 'Wyloguj',
+            onPressed: () => auth.signOut(),
+          ),
+        ],
+      ),
       body: GridView.count(
         padding: const EdgeInsets.all(16),
         crossAxisCount: 2,
@@ -55,6 +85,16 @@ class HomeScreen extends StatelessWidget {
               MaterialPageRoute(builder: (_) => const ChecklistScreen()),
             ),
           ),
+          if (canSeeReports)
+            _HomeTile(
+              icon: Icons.assignment_ind,
+              label: 'Zgłoszenia maszynistów',
+              color: Colors.redAccent,
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const InstructorReportsScreen()),
+              ),
+            ),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(

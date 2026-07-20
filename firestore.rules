@@ -1,0 +1,18 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Profil użytkownika: każdy zalogowany może odczytać i utworzyć własny
+    // dokument (rola domyślna "maszynista"); zmiana roli wymaga panelu
+    // administracyjnego (na razie edycja ręczna w konsoli Firebase).
+    match /users/{userId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow create: if request.auth != null
+                    && request.auth.uid == userId
+                    && request.resource.data.role == 'maszynista';
+      allow update: if request.auth != null
+                    && request.auth.uid == userId
+                    && request.resource.data.role == resource.data.role;
+    }
+  }
+}

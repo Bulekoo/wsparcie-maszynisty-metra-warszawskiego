@@ -1,0 +1,80 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../services/auth_service.dart';
+
+enum AuthStatus { loading, signedOut, signedIn }
+
+class AuthProvider extends ChangeNotifier {
+  final AuthService _authService;
+  StreamSubscription? _authSub;
+
+  AuthStatus status = AuthStatus.loading;
+  AppUser? appUser;
+  String? errorMessage;
+  bool isSubmitting = false;
+
+  AuthProvider({AuthService? authService}) : _authService = authService ?? AuthService() {
+    _authSub = _authService.authStateChanges.listen((user) async {
+      if (user == null) {
+        appUser = null;
+        status = AuthStatus.signedOut;
+        notifyListeners();
+        return;
+      }
+      appUser = await _authService.loadCurrentAppUser();
+      status = AuthStatus.signedIn;
+      notifyListeners();
+    });
+  }
+
+  @override
+  void dispose() {
+    _authSub?.cancel();
+    super.dispose();
+  }
+
+  Future<bool> signIn(String email, String password) => _submit(() => _authService.signIn(email, password));
+
+  Future<bool> register(String email, String password) => _submit(() => _authService.register(email, password));
+
+  Future<bool> _submit(Future<AppUser> Function() action) async {
+    isSubmitting = true;
+    errorMessage = null;
+    notifyListeners();
+    try {
+      await action();
+      isSubmitting = false;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      errorMessage = _friendlyError(e);
+      isSubmitting = false;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<void> signOut() => _authService.signOut();
+
+  String _friendlyError(Object e) {
+    final message = e.toString();
+    if (message.contains('invalid-credential') || message.contains('wrong-password')) {
+      return 'Nieprawidłowy e-mail lub hasło';
+    }
+    if (message.contains('email-already-in-use')) {
+      return 'Ten adres e-mail jest już zarejestrowany';
+    }
+    if (message.contains('weak-password')) {
+      return 'Hasło jest zbyt słabe (min. 6 znaków)';
+    }
+    if (message.contains('user-not-found')) {
+      return 'Nie znaleziono konta z tym adresem e-mail';
+    }
+    if (message.contains('invalid-email')) {
+      return 'Nieprawidłowy adres e-mail';
+    }
+    return 'Wystąpił błąd. Spróbuj ponownie.';
+  }
+}
