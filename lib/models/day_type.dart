@@ -17,7 +17,7 @@ extension DayTypeCode on DayType {
   String get label {
     switch (this) {
       case DayType.powszedni:
-        return 'Dzień powszedni (pon-czw)';
+        return 'Powszedni (pon-czw)';
       case DayType.piatek:
         return 'Piątek';
       case DayType.sobota:

@@ -52,6 +52,7 @@ dependencies:
   archive: ^3.6.1
   sensors_plus: ^7.1.0
   shared_preferences: ^2.5.5
+  firebase_storage: ^13.4.5
 
 dev_dependencies:
   flutter_test:
@@ -79,6 +80,7 @@ flutter:
 
   assets:
     - assets/schedules.json
+    - assets/images/metro_logo.png
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

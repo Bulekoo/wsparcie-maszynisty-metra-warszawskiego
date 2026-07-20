@@ -44,8 +44,12 @@ class _SchedulesScreenState extends State<SchedulesScreen> {
                   child: DropdownButtonFormField<DayType>(
                     decoration: const InputDecoration(labelText: 'Typ dnia'),
                     initialValue: schedule.selectedDayType,
+                    isExpanded: true,
                     items: DayType.values
-                        .map((d) => DropdownMenuItem(value: d, child: Text(d.label)))
+                        .map((d) => DropdownMenuItem(
+                              value: d,
+                              child: Text(d.label, overflow: TextOverflow.ellipsis),
+                            ))
                         .toList(),
                     onChanged: (dayType) {
                       if (dayType != null) schedule.selectDayType(dayType);

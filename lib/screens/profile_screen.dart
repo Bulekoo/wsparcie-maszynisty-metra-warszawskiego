@@ -20,6 +20,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   late final TextEditingController _phoneNumberController;
 
   bool _phoneAutoFilled = false;
+  bool _nameAutoFilledFromService = false;
+  bool _licenseAutoFilledFromService = false;
 
   @override
   void initState() {
@@ -33,11 +35,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     _firstNameController.addListener(_tryAutoFillPhone);
     _lastNameController.addListener(_tryAutoFillPhone);
+    _serviceNumberController.addListener(_tryAutoFillFromServiceNumber);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final directory = context.read<DirectoryProvider>();
       if (directory.contacts.isEmpty) {
-        directory.loadContacts().then((_) => _tryAutoFillPhone());
+        directory.loadContacts().then((_) {
+          _tryAutoFillFromServiceNumber();
+          _tryAutoFillPhone();
+        });
       } else {
+        _tryAutoFillFromServiceNumber();
         _tryAutoFillPhone();
       }
     });
@@ -64,6 +71,50 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _phoneAutoFilled = false;
       });
     }
+  }
+
+  /// Podkłada imię, nazwisko, numer prawa kierowania i telefon ze spisu
+  /// telefonów, gdy numer służbowy pasuje do numeru ewidencyjnego w spisie.
+  /// Pola wypełnione ręcznie przez maszynistę nie są nadpisywane.
+  void _tryAutoFillFromServiceNumber() {
+    if (!mounted) return;
+    final directory = context.read<DirectoryProvider>();
+    final contact = directory.findByEvidenceNumber(_serviceNumberController.text);
+
+    if (contact == null) {
+      if (_nameAutoFilledFromService || _licenseAutoFilledFromService) {
+        setState(() {
+          if (_nameAutoFilledFromService) {
+            _firstNameController.text = '';
+            _lastNameController.text = '';
+            _nameAutoFilledFromService = false;
+          }
+          if (_licenseAutoFilledFromService) {
+            _licenseNumberController.text = '';
+            _licenseAutoFilledFromService = false;
+          }
+        });
+      }
+      return;
+    }
+
+    setState(() {
+      if (_nameAutoFilledFromService ||
+          (_firstNameController.text.trim().isEmpty && _lastNameController.text.trim().isEmpty)) {
+        _firstNameController.text = contact.firstName;
+        _lastNameController.text = contact.lastName;
+        _nameAutoFilledFromService = true;
+      }
+      if (contact.driverNumber != null &&
+          (_licenseAutoFilledFromService || _licenseNumberController.text.trim().isEmpty)) {
+        _licenseNumberController.text = contact.driverNumber!;
+        _licenseAutoFilledFromService = true;
+      }
+      if (_phoneAutoFilled || _phoneNumberController.text.trim().isEmpty) {
+        _phoneNumberController.text = contact.mobile;
+        _phoneAutoFilled = true;
+      }
+    });
   }
 
   @override
@@ -110,15 +161,27 @@ class _ProfileScreenState extends State<ProfileScreen> {
             const SizedBox(height: 16),
             TextFormField(
               controller: _firstNameController,
-              decoration: const InputDecoration(labelText: 'Imię'),
+              decoration: InputDecoration(
+                labelText: 'Imię',
+                helperText: _nameAutoFilledFromService
+                    ? 'Podstawione ze spisu telefonów wg numeru służbowego — możesz zmienić'
+                    : null,
+              ),
               textCapitalization: TextCapitalization.words,
+              onChanged: (_) => _nameAutoFilledFromService = false,
               validator: (v) => (v == null || v.trim().isEmpty) ? 'Podaj imię' : null,
             ),
             const SizedBox(height: 16),
             TextFormField(
               controller: _lastNameController,
-              decoration: const InputDecoration(labelText: 'Nazwisko'),
+              decoration: InputDecoration(
+                labelText: 'Nazwisko',
+                helperText: _nameAutoFilledFromService
+                    ? 'Podstawione ze spisu telefonów wg numeru służbowego — możesz zmienić'
+                    : null,
+              ),
               textCapitalization: TextCapitalization.words,
+              onChanged: (_) => _nameAutoFilledFromService = false,
               validator: (v) => (v == null || v.trim().isEmpty) ? 'Podaj nazwisko' : null,
             ),
             const SizedBox(height: 16),
@@ -126,7 +189,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               controller: _serviceNumberController,
               decoration: const InputDecoration(
                 labelText: 'Numer służbowy',
-                hintText: '4 cyfry',
+                hintText: '4 cyfry — jeśli jest w spisie telefonów, podstawi dane',
                 counterText: '',
               ),
               keyboardType: TextInputType.number,
@@ -138,13 +201,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
             const SizedBox(height: 16),
             TextFormField(
               controller: _licenseNumberController,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'Numer prawa kierowania',
                 hintText: '3 cyfry',
                 counterText: '',
+                helperText: _licenseAutoFilledFromService
+                    ? 'Podstawiony ze spisu telefonów wg numeru służbowego — możesz zmienić'
+                    : null,
               ),
               keyboardType: TextInputType.number,
               maxLength: 3,
+              onChanged: (_) => _licenseAutoFilledFromService = false,
               validator: (v) => (v == null || !RegExp(r'^\d{3}$').hasMatch(v))
                   ? 'Numer prawa kierowania musi mieć dokładnie 3 cyfry'
                   : null,

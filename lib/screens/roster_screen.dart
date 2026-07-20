@@ -1,0 +1,166 @@
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+
+import '../models/roster_entry.dart';
+import '../models/user_role.dart';
+import '../providers/auth_provider.dart';
+import '../providers/roster_provider.dart';
+import 'roster_upload_screen.dart';
+import 'roster_viewer_screen.dart';
+
+class RosterScreen extends StatefulWidget {
+  const RosterScreen({super.key});
+
+  @override
+  State<RosterScreen> createState() => _RosterScreenState();
+}
+
+class _RosterScreenState extends State<RosterScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final provider = context.read<RosterProvider>();
+      if (provider.rosters.isEmpty) provider.loadRosters();
+    });
+  }
+
+  Future<void> _confirmDelete(RosterEntry entry) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Usunąć grafik?'),
+        content: Text('Grafik "${entry.label}" zostanie trwale usunięty.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Usuń')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await context.read<RosterProvider>().deleteRoster(entry);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = context.watch<RosterProvider>();
+    final auth = context.watch<AuthProvider>();
+    final isAdmin = auth.appUser?.role == UserRole.administrator;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Grafiki'),
+        actions: [
+          if (isAdmin)
+            IconButton(
+              icon: const Icon(Icons.add_photo_alternate),
+              tooltip: 'Dodaj grafik (administrator)',
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const RosterUploadScreen()),
+              ),
+            ),
+        ],
+      ),
+      body: provider.isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : provider.errorMessage != null
+              ? Center(child: Text(provider.errorMessage!))
+              : provider.rosters.isEmpty
+                  ? Center(
+                      child: Text(isAdmin
+                          ? 'Brak grafików — dodaj pierwszy przyciskiem u góry'
+                          : 'Grafiki nie zostały jeszcze dodane'),
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.all(12),
+                      itemCount: provider.rosters.length,
+                      itemBuilder: (context, index) {
+                        final entry = provider.rosters[index];
+                        return _RosterTile(
+                          entry: entry,
+                          isAdmin: isAdmin,
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(builder: (_) => RosterViewerScreen(entry: entry)),
+                          ),
+                          onDelete: () => _confirmDelete(entry),
+                        );
+                      },
+                    ),
+    );
+  }
+}
+
+const _lineColors = {'M1': Color(0xFF00A651), 'M2': Color(0xFFD6001E)};
+
+class _RosterTile extends StatelessWidget {
+  final RosterEntry entry;
+  final bool isAdmin;
+  final VoidCallback onTap;
+  final VoidCallback onDelete;
+
+  const _RosterTile({
+    required this.entry,
+    required this.isAdmin,
+    required this.onTap,
+    required this.onDelete,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final firstPage = entry.pages.isNotEmpty ? entry.pages.first : null;
+    final lineColor = _lineColors[entry.line];
+    final subtitleParts = [
+      if (entry.line.isNotEmpty) entry.line,
+      if (entry.pages.length > 1) '${entry.pages.length} stron',
+      'Dodano: ${DateFormat('dd.MM.yyyy HH:mm').format(entry.uploadedAt)}',
+    ];
+
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: ListTile(
+        leading: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: firstPage != null && firstPage.isImage
+              ? Image.network(
+                  firstPage.downloadUrl,
+                  width: 48,
+                  height: 48,
+                  fit: BoxFit.cover,
+                  errorBuilder: (context, error, stackTrace) =>
+                      const Icon(Icons.broken_image, size: 32),
+                )
+              : const SizedBox(
+                  width: 48,
+                  height: 48,
+                  child: Icon(Icons.description, size: 32),
+                ),
+        ),
+        title: Row(
+          children: [
+            if (lineColor != null) ...[
+              Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(color: lineColor, shape: BoxShape.circle),
+              ),
+              const SizedBox(width: 6),
+            ],
+            Expanded(child: Text(entry.label, overflow: TextOverflow.ellipsis)),
+          ],
+        ),
+        subtitle: Text(subtitleParts.join(' · ')),
+        trailing: isAdmin
+            ? IconButton(
+                icon: const Icon(Icons.delete_outline),
+                tooltip: 'Usuń',
+                onPressed: onDelete,
+              )
+            : const Icon(Icons.chevron_right),
+        onTap: onTap,
+      ),
+    );
+  }
+}
