@@ -39,12 +39,30 @@ class AuthProvider extends ChangeNotifier {
 
   Future<bool> register(String email, String password) => _submit(() => _authService.register(email, password));
 
+  Future<bool> updateProfile({
+    required String firstName,
+    required String lastName,
+    required String serviceNumber,
+    required String licenseNumber,
+    required String phoneNumber,
+  }) {
+    final uid = appUser!.uid;
+    return _submit(() => _authService.updateProfile(
+          uid,
+          firstName: firstName,
+          lastName: lastName,
+          serviceNumber: serviceNumber,
+          licenseNumber: licenseNumber,
+          phoneNumber: phoneNumber,
+        ));
+  }
+
   Future<bool> _submit(Future<AppUser> Function() action) async {
     isSubmitting = true;
     errorMessage = null;
     notifyListeners();
     try {
-      await action();
+      appUser = await action();
       isSubmitting = false;
       notifyListeners();
       return true;

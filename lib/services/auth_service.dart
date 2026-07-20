@@ -7,8 +7,26 @@ class AppUser {
   final String uid;
   final String email;
   final UserRole role;
+  final String firstName;
+  final String lastName;
+  final String serviceNumber;
+  final String licenseNumber;
+  final String phoneNumber;
 
-  AppUser({required this.uid, required this.email, required this.role});
+  AppUser({
+    required this.uid,
+    required this.email,
+    required this.role,
+    this.firstName = '',
+    this.lastName = '',
+    this.serviceNumber = '',
+    this.licenseNumber = '',
+    this.phoneNumber = '',
+  });
+
+  bool get hasProfileData => firstName.isNotEmpty || lastName.isNotEmpty;
+
+  String get displayName => hasProfileData ? '$firstName $lastName'.trim() : email;
 }
 
 /// Warstwa nad Firebase Auth + Firestore. Rola użytkownika trzymana jest
@@ -52,9 +70,37 @@ class AuthService {
     return _loadAppUser(user);
   }
 
+  Future<AppUser> updateProfile(
+    String uid, {
+    required String firstName,
+    required String lastName,
+    required String serviceNumber,
+    required String licenseNumber,
+    required String phoneNumber,
+  }) async {
+    await _firestore.collection('users').doc(uid).update({
+      'firstName': firstName,
+      'lastName': lastName,
+      'serviceNumber': serviceNumber,
+      'licenseNumber': licenseNumber,
+      'phoneNumber': phoneNumber,
+    });
+    return _loadAppUser(_auth.currentUser!);
+  }
+
   Future<AppUser> _loadAppUser(User user) async {
     final doc = await _firestore.collection('users').doc(user.uid).get();
-    final role = UserRoleCode.fromCode(doc.data()?['role'] as String?);
-    return AppUser(uid: user.uid, email: user.email ?? '', role: role);
+    final data = doc.data() ?? {};
+    final role = UserRoleCode.fromCode(data['role'] as String?);
+    return AppUser(
+      uid: user.uid,
+      email: user.email ?? '',
+      role: role,
+      firstName: data['firstName'] as String? ?? '',
+      lastName: data['lastName'] as String? ?? '',
+      serviceNumber: data['serviceNumber'] as String? ?? '',
+      licenseNumber: data['licenseNumber'] as String? ?? '',
+      phoneNumber: data['phoneNumber'] as String? ?? '',
+    );
   }
 }

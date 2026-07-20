@@ -7,6 +7,7 @@ import 'checklist_screen.dart';
 import 'incident_form_screen.dart';
 import 'incident_list_screen.dart';
 import 'instructor_reports_screen.dart';
+import 'profile_screen.dart';
 import 'punctuality_clock_screen.dart';
 import 'schedules_screen.dart';
 
@@ -29,13 +30,29 @@ class HomeScreen extends StatelessWidget {
                 preferredSize: const Size.fromHeight(20),
                 child: Padding(
                   padding: const EdgeInsets.only(bottom: 6),
-                  child: Text(
-                    '${appUser.email} · ${appUser.role.label}',
-                    style: const TextStyle(fontSize: 12),
+                  child: GestureDetector(
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const ProfileScreen()),
+                    ),
+                    child: Text(
+                      '${appUser.displayName} · ${appUser.role.label}',
+                      style: const TextStyle(fontSize: 12, decoration: TextDecoration.underline),
+                    ),
                   ),
                 ),
               ),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.person),
+            tooltip: 'Mój profil',
+            onPressed: appUser == null
+                ? null
+                : () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const ProfileScreen()),
+                    ),
+          ),
           IconButton(
             icon: const Icon(Icons.logout),
             tooltip: 'Wyloguj',
