@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import 'checklist_screen.dart';
+import 'directory_screen.dart';
 import 'incident_form_screen.dart';
 import 'incident_list_screen.dart';
 import 'instructor_reports_screen.dart';
@@ -100,6 +101,15 @@ class HomeScreen extends StatelessWidget {
             onTap: () => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const ChecklistScreen()),
+            ),
+          ),
+          _HomeTile(
+            icon: Icons.contact_phone,
+            label: 'Spis telefonów',
+            color: Colors.lightGreen,
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const DirectoryScreen()),
             ),
           ),
           if (canSeeReports)

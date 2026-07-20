@@ -6,6 +6,7 @@ import 'data/seed_data.dart';
 import 'firebase_options.dart';
 import 'providers/auth_provider.dart';
 import 'providers/checklist_provider.dart';
+import 'providers/directory_provider.dart';
 import 'providers/incident_provider.dart';
 import 'providers/schedule_provider.dart';
 import 'screens/auth_gate.dart';
@@ -25,6 +26,7 @@ class MaszynistaApp extends StatelessWidget {
     return MultiProvider(
       providers: [
         ChangeNotifierProvider(create: (_) => AuthProvider()),
+        ChangeNotifierProvider(create: (_) => DirectoryProvider()),
         ChangeNotifierProvider(create: (_) => ScheduleProvider()..loadLines()),
         ChangeNotifierProvider(create: (_) => IncidentProvider()..loadIncidents()),
         ChangeNotifierProvider(create: (_) => ChecklistProvider()..loadChecklists()),

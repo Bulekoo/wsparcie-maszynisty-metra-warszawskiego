@@ -1,0 +1,78 @@
+import 'package:flutter/foundation.dart';
+
+import '../data/repositories/directory_repository.dart';
+import '../models/contact.dart';
+
+class DirectoryProvider extends ChangeNotifier {
+  final _repository = DirectoryRepository();
+
+  List<Contact> contacts = [];
+  DateTime? updatedAt;
+  String? sourceFileName;
+  bool isLoading = false;
+  String? errorMessage;
+
+  String _searchQuery = '';
+
+  List<Contact> get filteredContacts {
+    if (_searchQuery.isEmpty) return contacts;
+    final q = _searchQuery.toLowerCase();
+    return contacts.where((c) {
+      return c.lastName.toLowerCase().contains(q) ||
+          c.firstName.toLowerCase().contains(q) ||
+          c.evidenceNumber.contains(q) ||
+          (c.driverNumber?.contains(q) ?? false) ||
+          c.mobile.contains(q);
+    }).toList();
+  }
+
+  Future<void> loadContacts() async {
+    isLoading = true;
+    errorMessage = null;
+    notifyListeners();
+    try {
+      final snapshot = await _repository.getContacts();
+      contacts = snapshot.contacts;
+      updatedAt = snapshot.updatedAt;
+      sourceFileName = snapshot.sourceFileName;
+    } catch (e) {
+      errorMessage = 'Nie udało się pobrać spisu telefonów';
+    }
+    isLoading = false;
+    notifyListeners();
+  }
+
+  void search(String query) {
+    _searchQuery = query.trim();
+    notifyListeners();
+  }
+
+  Future<bool> replaceContacts(
+    List<Contact> newContacts, {
+    required String updatedByUid,
+    required String sourceFileName,
+  }) async {
+    try {
+      await _repository.replaceContacts(
+        newContacts,
+        updatedByUid: updatedByUid,
+        sourceFileName: sourceFileName,
+      );
+      await loadContacts();
+      return true;
+    } catch (e) {
+      errorMessage = 'Nie udało się zapisać spisu (tylko administrator może aktualizować)';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Szuka numeru telefonu po imieniu i nazwisku (na potrzeby auto-uzupełniania profilu).
+  String? findMobileByName(String firstName, String lastName) {
+    final key = '${firstName.trim().toLowerCase()}|${lastName.trim().toLowerCase()}';
+    for (final c in contacts) {
+      if (c.nameKey == key) return c.mobile;
+    }
+    return null;
+  }
+}

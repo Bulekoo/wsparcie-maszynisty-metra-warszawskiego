@@ -1,0 +1,45 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+import '../../models/contact.dart';
+
+class DirectorySnapshot {
+  final List<Contact> contacts;
+  final DateTime? updatedAt;
+  final String? sourceFileName;
+
+  DirectorySnapshot({required this.contacts, this.updatedAt, this.sourceFileName});
+}
+
+class DirectoryRepository {
+  final _firestore = FirebaseFirestore.instance;
+  DocumentReference<Map<String, dynamic>> get _doc =>
+      _firestore.collection('directory').doc('contacts');
+
+  Future<DirectorySnapshot> getContacts() async {
+    final snapshot = await _doc.get();
+    final data = snapshot.data();
+    if (data == null) return DirectorySnapshot(contacts: []);
+    final rawContacts = (data['contacts'] as List<dynamic>? ?? [])
+        .map((m) => Contact.fromMap(m as Map<String, dynamic>))
+        .toList();
+    final updatedAt = (data['updatedAt'] as Timestamp?)?.toDate();
+    return DirectorySnapshot(
+      contacts: rawContacts,
+      updatedAt: updatedAt,
+      sourceFileName: data['sourceFileName'] as String?,
+    );
+  }
+
+  Future<void> replaceContacts(
+    List<Contact> contacts, {
+    required String updatedByUid,
+    required String sourceFileName,
+  }) async {
+    await _doc.set({
+      'contacts': contacts.map((c) => c.toMap()).toList(),
+      'updatedAt': FieldValue.serverTimestamp(),
+      'updatedBy': updatedByUid,
+      'sourceFileName': sourceFileName,
+    });
+  }
+}

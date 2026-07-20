@@ -44,6 +44,12 @@ dependencies:
   firebase_core: ^4.12.1
   firebase_auth: ^6.5.6
   cloud_firestore: ^6.7.1
+  file_picker: ^8.3.3
+  excel: ^4.0.6
+  csv: ^8.0.0
+  share_plus: ^10.0.0
+  url_launcher: ^6.3.2
+  archive: ^3.6.1
 
 dev_dependencies:
   flutter_test:

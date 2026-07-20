@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/auth_provider.dart';
+import '../providers/directory_provider.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -18,6 +19,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   late final TextEditingController _licenseNumberController;
   late final TextEditingController _phoneNumberController;
 
+  bool _phoneAutoFilled = false;
+
   @override
   void initState() {
     super.initState();
@@ -27,6 +30,40 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _serviceNumberController = TextEditingController(text: appUser.serviceNumber);
     _licenseNumberController = TextEditingController(text: appUser.licenseNumber);
     _phoneNumberController = TextEditingController(text: appUser.phoneNumber);
+
+    _firstNameController.addListener(_tryAutoFillPhone);
+    _lastNameController.addListener(_tryAutoFillPhone);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final directory = context.read<DirectoryProvider>();
+      if (directory.contacts.isEmpty) {
+        directory.loadContacts().then((_) => _tryAutoFillPhone());
+      } else {
+        _tryAutoFillPhone();
+      }
+    });
+  }
+
+  /// Podkłada numer ze spisu telefonów, gdy pole telefonu jest puste, a imię
+  /// i nazwisko pasują do wpisu w spisie. Maszynista może numer nadpisać.
+  void _tryAutoFillPhone() {
+    if (!mounted) return;
+    if (_phoneNumberController.text.trim().isNotEmpty && !_phoneAutoFilled) return;
+    final directory = context.read<DirectoryProvider>();
+    final mobile = directory.findMobileByName(
+      _firstNameController.text,
+      _lastNameController.text,
+    );
+    if (mobile != null && _phoneNumberController.text != mobile) {
+      setState(() {
+        _phoneNumberController.text = mobile;
+        _phoneAutoFilled = true;
+      });
+    } else if (mobile == null && _phoneAutoFilled) {
+      setState(() {
+        _phoneNumberController.text = '';
+        _phoneAutoFilled = false;
+      });
+    }
   }
 
   @override
@@ -115,11 +152,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
             const SizedBox(height: 16),
             TextFormField(
               controller: _phoneNumberController,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'Numer telefonu',
                 hintText: 'np. 600 100 200',
+                helperText: _phoneAutoFilled
+                    ? 'Numer podstawiony ze spisu telefonów — możesz go zmienić'
+                    : null,
               ),
               keyboardType: TextInputType.phone,
+              onChanged: (_) => _phoneAutoFilled = false,
               validator: (v) => (v == null || !RegExp(r'^\d{9}$').hasMatch(v.replaceAll(' ', '')))
                   ? 'Podaj 9-cyfrowy numer telefonu'
                   : null,
