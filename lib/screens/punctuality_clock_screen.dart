@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../data/repositories/departure_confirmation_repository.dart';
 import '../models/day_type.dart';
+import '../models/departure_confirmation.dart';
 import '../models/obieg_type.dart';
 import '../models/stop_time.dart';
 import '../models/train_run.dart';
@@ -17,10 +19,13 @@ class PunctualityClockScreen extends StatefulWidget {
 }
 
 class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
+  final _confirmationRepo = DepartureConfirmationRepository();
+
   Timer? _timer;
   DateTime _now = DateTime.now();
   TrainRun? _selectedRun;
   StopTime? _selectedStop;
+  Map<int, DepartureConfirmation> _confirmations = {};
 
   @override
   void initState() {
@@ -81,7 +86,60 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     setState(() {
       _selectedRun = autoRun;
       _selectedStop = null;
+      _confirmations = {};
     });
+    if (autoRun != null) _loadConfirmations(autoRun);
+  }
+
+  Future<void> _loadConfirmations(TrainRun run) async {
+    if (run.id == null) return;
+    final confirmations = await _confirmationRepo.getConfirmationsForRun(run.id!);
+    if (!mounted || run != _selectedRun) return;
+    setState(() => _confirmations = confirmations);
+  }
+
+  Future<void> _confirmDeparture() async {
+    final run = _selectedRun;
+    final stop = _selectedStop;
+    final delta = _deltaSeconds;
+    if (run?.id == null || stop == null || delta == null) return;
+
+    await _confirmationRepo.confirmDeparture(
+      runId: run!.id!,
+      stopSequence: stop.sequence,
+      actualSeconds: _nowSeconds,
+      deltaSeconds: delta,
+    );
+    if (!mounted) return;
+
+    final confirmed = DepartureConfirmation(
+      runId: run.id!,
+      stopSequence: stop.sequence,
+      confirmationDate: DepartureConfirmationRepository.todayKey(),
+      actualSeconds: _nowSeconds,
+      deltaSeconds: delta,
+    );
+
+    // Automatyczny wybór kolejnego przystanku, żeby maszynista mógł od razu
+    // potwierdzić następny odjazd bez dodatkowego szukania na liście.
+    final stops = run.stopTimes;
+    final currentIndex = stops.indexWhere((s) => s.sequence == stop.sequence);
+    StopTime? nextStop;
+    for (var i = currentIndex + 1; i < stops.length; i++) {
+      if (stops[i].scheduledSeconds != null) {
+        nextStop = stops[i];
+        break;
+      }
+    }
+
+    setState(() {
+      _confirmations = {..._confirmations, stop.sequence: confirmed};
+      _selectedStop = nextStop;
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Potwierdzono odjazd — ${_shortDeltaLabel(delta)}')),
+    );
   }
 
   @override
@@ -128,6 +186,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                     setState(() {
                       _selectedRun = null;
                       _selectedStop = null;
+                      _confirmations = {};
                     });
                   },
                 ),
@@ -146,6 +205,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                     setState(() {
                       _selectedRun = null;
                       _selectedStop = null;
+                      _confirmations = {};
                     });
                   },
                 ),
@@ -192,10 +252,14 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             child: ChoiceChip(
               label: Text('${startLabel ?? '?'}${run.isNight ? ' 🌙' : ''}'),
               selected: isSelected,
-              onSelected: (_) => setState(() {
-                _selectedRun = run;
-                _selectedStop = null;
-              }),
+              onSelected: (_) {
+                setState(() {
+                  _selectedRun = run;
+                  _selectedStop = null;
+                  _confirmations = {};
+                });
+                _loadConfirmations(run);
+              },
             ),
           );
         },
@@ -277,6 +341,17 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                         ),
                       ),
                     ],
+                    if (_confirmations[stop.sequence] != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        '✓ ${_shortDeltaLabel(_confirmations[stop.sequence]!.deltaSeconds)}',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: _colorForDelta(_confirmations[stop.sequence]!.deltaSeconds),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -294,6 +369,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         final stop = stops[index];
         final isSelected = _selectedStop?.id == stop.id && _selectedStop?.sequence == stop.sequence;
         final hasTime = stop.scheduledSeconds != null;
+        final confirmation = _confirmations[stop.sequence];
         return ListTile(
           selected: isSelected,
           enabled: hasTime,
@@ -301,13 +377,30 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
           title: Text(schedule.stationName(stop.stationCode)),
           subtitle: stop.note != null ? Text(stop.note!) : null,
           trailing: hasTime
-              ? Text(
-                  stop.scheduledLabel!,
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontStyle: stop.estimated ? FontStyle.italic : FontStyle.normal,
-                    color: stop.estimated ? Colors.grey : null,
-                  ),
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      stop.scheduledLabel!,
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontStyle: stop.estimated ? FontStyle.italic : FontStyle.normal,
+                        color: stop.estimated ? Colors.grey : null,
+                      ),
+                    ),
+                    if (confirmation != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        '✓ ${_shortDeltaLabel(confirmation.deltaSeconds)}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: _colorForDelta(confirmation.deltaSeconds),
+                        ),
+                      ),
+                    ],
+                  ],
                 )
               : null,
           onTap: hasTime ? () => setState(() => _selectedStop = stop) : null,
@@ -349,6 +442,27 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
               label,
               style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: color),
             ),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _confirmDeparture,
+                icon: const Icon(Icons.check_circle),
+                label: Text(
+                  _confirmations[_selectedStop!.sequence] != null
+                      ? 'Potwierdź ponownie odjazd'
+                      : 'Potwierdź odjazd',
+                ),
+              ),
+            ),
+            if (_confirmations[_selectedStop!.sequence] != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Odjazd potwierdzony o '
+                '${_formatSeconds(_confirmations[_selectedStop!.sequence]!.actualSeconds)}',
+                style: const TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+            ],
           ] else
             const Text('Wybierz aktualny przystanek z listy powyżej'),
         ],
@@ -378,5 +492,22 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     final secs = delta.abs() % 60;
     final timeLabel = '${mins}m ${secs.toString().padLeft(2, '0')}s';
     return delta > 0 ? 'OPÓŹNIENIE $timeLabel' : 'WYPRZEDZENIE $timeLabel';
+  }
+
+  /// Krótka etykieta do odznak na liście, np. "+1m20s" / "-0m45s" / "PUNKTUALNIE".
+  String _shortDeltaLabel(int delta) {
+    if (delta.abs() <= 30) return 'PUNKTUALNIE';
+    final mins = delta.abs() ~/ 60;
+    final secs = delta.abs() % 60;
+    final sign = delta > 0 ? '+' : '-';
+    return '$sign${mins}m${secs.toString().padLeft(2, '0')}s';
+  }
+
+  String _formatSeconds(int seconds) {
+    String two(int v) => v.toString().padLeft(2, '0');
+    final h = (seconds ~/ 3600) % 24;
+    final m = (seconds ~/ 60) % 60;
+    final s = seconds % 60;
+    return '${two(h)}:${two(m)}:${two(s)}';
   }
 }

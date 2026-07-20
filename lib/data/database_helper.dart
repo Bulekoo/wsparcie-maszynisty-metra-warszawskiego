@@ -20,7 +20,7 @@ class DatabaseHelper {
       databaseFactory = databaseFactoryFfiWeb;
       return openDatabase(
         'maszynista_metra.db',
-        version: 3,
+        version: 4,
         onCreate: _onCreate,
         onUpgrade: (db, oldVersion, newVersion) async {
           await _dropAll(db);
@@ -34,7 +34,7 @@ class DatabaseHelper {
 
     return openDatabase(
       path,
-      version: 3,
+      version: 4,
       onCreate: _onCreate,
       onUpgrade: (db, oldVersion, newVersion) async {
         await _dropAll(db);
@@ -45,6 +45,7 @@ class DatabaseHelper {
 
   Future<void> _dropAll(Database db) async {
     for (final table in [
+      'departure_confirmations',
       'stop_times',
       'train_runs',
       'stations',
@@ -103,6 +104,22 @@ class DatabaseHelper {
         estimated INTEGER NOT NULL DEFAULT 0,
         FOREIGN KEY (runId) REFERENCES train_runs (id)
       )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE departure_confirmations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        runId INTEGER NOT NULL,
+        stopSequence INTEGER NOT NULL,
+        confirmationDate TEXT NOT NULL,
+        actualSeconds INTEGER NOT NULL,
+        deltaSeconds INTEGER NOT NULL,
+        FOREIGN KEY (runId) REFERENCES train_runs (id)
+      )
+    ''');
+    await db.execute('''
+      CREATE UNIQUE INDEX idx_departure_confirmations_unique
+        ON departure_confirmations (runId, stopSequence, confirmationDate)
     ''');
 
     await db.execute('''
