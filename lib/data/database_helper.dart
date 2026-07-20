@@ -1,6 +1,8 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_common_ffi_web/sqflite_ffi_web.dart';
 
 class DatabaseHelper {
   DatabaseHelper._internal();
@@ -14,6 +16,19 @@ class DatabaseHelper {
   }
 
   Future<Database> _initDatabase() async {
+    if (kIsWeb) {
+      databaseFactory = databaseFactoryFfiWeb;
+      return openDatabase(
+        'maszynista_metra.db',
+        version: 3,
+        onCreate: _onCreate,
+        onUpgrade: (db, oldVersion, newVersion) async {
+          await _dropAll(db);
+          await _onCreate(db, newVersion);
+        },
+      );
+    }
+
     final documentsDir = await getApplicationDocumentsDirectory();
     final path = join(documentsDir.path, 'maszynista_metra.db');
 
