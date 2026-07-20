@@ -75,8 +75,12 @@ void main() {
 
     await tester.pumpWidget(_wrap(authProvider));
     await tester.pumpAndSettle();
-    // Piąty kafelek jest niżej w przewijalnej siatce.
-    await tester.drag(find.byType(GridView), const Offset(0, -300));
+    // Kafelek jest niżej w przewijalnej siatce.
+    await tester.scrollUntilVisible(
+      find.text('Zgłoszenia maszynistów'),
+      200,
+      scrollable: find.byType(Scrollable),
+    );
     await tester.pumpAndSettle();
 
     expect(find.text('Zgłoszenia maszynistów'), findsOneWidget);

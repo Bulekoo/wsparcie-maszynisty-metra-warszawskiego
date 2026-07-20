@@ -32,5 +32,12 @@ service cloud.firestore {
       allow read: if request.auth != null;
       allow write: if isAdmin();
     }
+
+    // Grafiki służb (zdjęcia/pliki). Czytają wszyscy zalogowani; dodawać
+    // i usuwać może wyłącznie administrator.
+    match /rosters/{docId} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+    }
   }
 }

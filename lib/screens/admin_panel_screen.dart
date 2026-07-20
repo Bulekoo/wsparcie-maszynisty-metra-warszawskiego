@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'admin_users_screen.dart';
 import 'directory_screen.dart';
+import 'roster_screen.dart';
 
 class AdminPanelScreen extends StatelessWidget {
   const AdminPanelScreen({super.key});
@@ -34,6 +35,18 @@ class AdminPanelScreen extends StatelessWidget {
               onTap: () => Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => const DirectoryScreen()),
+              ),
+            ),
+          ),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.event_note),
+              title: const Text('Grafiki'),
+              subtitle: const Text('Dodawanie i usuwanie zdjęć/plików grafiku służb'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const RosterScreen()),
               ),
             ),
           ),

@@ -1,0 +1,17 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAdmin() {
+      return request.auth != null &&
+        firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'administrator';
+    }
+
+    // Zdjęcia/pliki grafików służb. Czytają wszyscy zalogowani; dodawać
+    // i usuwać może wyłącznie administrator.
+    match /rosters/{allPaths=**} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+    }
+  }
+}

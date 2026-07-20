@@ -11,6 +11,7 @@ import 'incident_list_screen.dart';
 import 'instructor_reports_screen.dart';
 import 'profile_screen.dart';
 import 'punctuality_clock_screen.dart';
+import 'roster_screen.dart';
 import 'schedules_screen.dart';
 
 class HomeScreen extends StatelessWidget {
@@ -112,6 +113,15 @@ class HomeScreen extends StatelessWidget {
             onTap: () => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const DirectoryScreen()),
+            ),
+          ),
+          _HomeTile(
+            icon: Icons.event_note,
+            label: 'Grafiki',
+            color: Colors.indigoAccent,
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const RosterScreen()),
             ),
           ),
           if (canSeeReports)
