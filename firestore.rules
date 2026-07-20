@@ -7,6 +7,11 @@ service cloud.firestore {
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'administrator';
     }
 
+    function isInstruktorOrAdmin() {
+      return request.auth != null &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['instruktor', 'administrator'];
+    }
+
     // Profil użytkownika: każdy zalogowany może odczytać i utworzyć własny
     // dokument (rola domyślna "maszynista"). Sam użytkownik może edytować
     // swoje dane, ale nie zmienić sobie roli — to robi administrator z
@@ -38,6 +43,17 @@ service cloud.firestore {
     match /rosters/{docId} {
       allow read: if request.auth != null;
       allow write: if isAdmin();
+    }
+
+    // Współdzielona kopia zgłoszeń usterek/incydentów (lokalny SQLite
+    // pozostaje źródłem prawdy na urządzeniu, to tylko synchronizacja).
+    // Maszynista widzi/tworzy wyłącznie własne zgłoszenia; instruktor i
+    // administrator widzą wszystkie.
+    match /incidents/{incidentId} {
+      allow create: if request.auth != null && request.resource.data.reporterId == request.auth.uid;
+      allow read: if request.auth != null &&
+        (resource.data.reporterId == request.auth.uid || isInstruktorOrAdmin());
+      allow list: if isInstruktorOrAdmin();
     }
   }
 }

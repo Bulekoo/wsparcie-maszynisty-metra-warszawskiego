@@ -12,4 +12,15 @@ class IncidentRepository {
     final rows = await db.query('incidents', orderBy: 'timestamp DESC');
     return rows.map(Incident.fromMap).toList();
   }
+
+  Future<List<Incident>> getUnsyncedIncidents() async {
+    final db = await DatabaseHelper.instance.database;
+    final rows = await db.query('incidents', where: 'synced = 0');
+    return rows.map(Incident.fromMap).toList();
+  }
+
+  Future<void> markSynced(int id) async {
+    final db = await DatabaseHelper.instance.database;
+    await db.update('incidents', {'synced': 1}, where: 'id = ?', whereArgs: [id]);
+  }
 }
