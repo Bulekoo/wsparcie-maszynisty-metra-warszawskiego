@@ -97,9 +97,15 @@ class _RunTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final firstTimed = run.stopTimes.where((s) => s.scheduledSeconds != null);
-    final startLabel = firstTimed.isNotEmpty ? firstTimed.first.scheduledLabel : '?';
-    final endLabel = firstTimed.isNotEmpty ? firstTimed.last.scheduledLabel : '?';
+    final schedule = context.read<ScheduleProvider>();
+    final stops = run.stopTimes;
+    String label(int index) {
+      final stop = stops[index];
+      return stop.scheduledLabel ?? schedule.stationName(stop.stationCode);
+    }
+
+    final startLabel = stops.isNotEmpty ? label(0) : '?';
+    final endLabel = stops.isNotEmpty ? label(stops.length - 1) : '?';
     return ListTile(
       leading: Icon(run.isNight ? Icons.nightlight_round : Icons.train),
       title: Text('$startLabel → $endLabel'),
