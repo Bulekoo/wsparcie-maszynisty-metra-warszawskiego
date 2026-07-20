@@ -32,7 +32,19 @@ void main() {
       for (final stop in stops) {
         final s = stop as Map<String, dynamic>;
         expect(s.containsKey('seconds') || s.containsKey('note'), isTrue);
+        expect(s.containsKey('estimated'), isTrue);
       }
     }
+
+    final m1Powszedni = (runs['M1'] as Map<String, dynamic>)['powszedni'] as List;
+    final daytimeRun = m1Powszedni.first as Map<String, dynamic>;
+    final daytimeStops = daytimeRun['stops'] as List;
+    expect(
+      daytimeStops.length,
+      greaterThan(11),
+      reason: 'rozkład dzienny powinien być rozbity na pełne stacje, nie tylko punkty kontrolne',
+    );
+    final hasEstimated = daytimeStops.any((s) => (s as Map<String, dynamic>)['estimated'] == true);
+    expect(hasEstimated, isTrue, reason: 'powinny istnieć interpolowane przystanki pośrednie');
   });
 }

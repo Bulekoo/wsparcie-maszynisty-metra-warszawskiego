@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/day_type.dart';
+import '../models/obieg_type.dart';
 import '../models/train_run.dart';
 import '../providers/schedule_provider.dart';
 import 'run_detail_screen.dart';
@@ -62,8 +63,13 @@ class _SchedulesScreenState extends State<SchedulesScreen> {
                     itemCount: schedule.obiegNumbers.length,
                     itemBuilder: (context, index) {
                       final o = schedule.obiegNumbers[index];
+                      final typeLabel = o.obiegNumber.obiegType.label;
                       return ExpansionTile(
-                        title: Text('Obieg ${o.obiegNumber}${o.hasNight ? ' 🌙' : ''}'),
+                        title: Text(
+                          'Obieg ${o.obiegNumber}'
+                          '${typeLabel.isEmpty ? '' : ' ($typeLabel)'}'
+                          '${o.hasNight ? ' 🌙' : ''}',
+                        ),
                         onExpansionChanged: (expanded) {
                           if (expanded) schedule.selectObieg(o.obiegNumber);
                         },

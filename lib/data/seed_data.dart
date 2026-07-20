@@ -85,6 +85,7 @@ class SeedData {
               'stationCode': stop['stationCode'],
               'scheduledSeconds': stop['seconds'],
               'note': stop['note'],
+              'estimated': (stop['estimated'] as bool? ?? false) ? 1 : 0,
             });
           }
         }

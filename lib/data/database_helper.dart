@@ -19,7 +19,7 @@ class DatabaseHelper {
 
     return openDatabase(
       path,
-      version: 2,
+      version: 3,
       onCreate: _onCreate,
       onUpgrade: (db, oldVersion, newVersion) async {
         await _dropAll(db);
@@ -85,6 +85,7 @@ class DatabaseHelper {
         stationCode TEXT NOT NULL,
         scheduledSeconds INTEGER,
         note TEXT,
+        estimated INTEGER NOT NULL DEFAULT 0,
         FOREIGN KEY (runId) REFERENCES train_runs (id)
       )
     ''');

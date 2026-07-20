@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/day_type.dart';
+import '../models/obieg_type.dart';
 import '../models/stop_time.dart';
 import '../models/train_run.dart';
 import '../providers/schedule_provider.dart';
@@ -156,7 +157,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             items: schedule.obiegNumbers
                 .map((o) => DropdownMenuItem(
                       value: o.obiegNumber,
-                      child: Text(o.obiegNumber + (o.hasNight ? ' 🌙' : '')),
+                      child: Text(_obiegLabel(o.obiegNumber, o.hasNight)),
                     ))
                 .toList(),
             onChanged: schedule.selectedLineId == null
@@ -214,7 +215,14 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
           title: Text(schedule.stationName(stop.stationCode)),
           subtitle: stop.note != null ? Text(stop.note!) : null,
           trailing: hasTime
-              ? Text(stop.scheduledLabel!, style: const TextStyle(fontWeight: FontWeight.bold))
+              ? Text(
+                  stop.scheduledLabel!,
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontStyle: stop.estimated ? FontStyle.italic : FontStyle.normal,
+                    color: stop.estimated ? Colors.grey : null,
+                  ),
+                )
               : null,
           onTap: hasTime ? () => setState(() => _selectedStop = stop) : null,
         );
@@ -260,6 +268,12 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         ],
       ),
     );
+  }
+
+  String _obiegLabel(String obiegNumber, bool hasNight) {
+    final typeLabel = obiegNumber.obiegType.label;
+    final suffix = typeLabel.isEmpty ? '' : ' ($typeLabel)';
+    return '$obiegNumber$suffix${hasNight ? ' 🌙' : ''}';
   }
 
   Color _colorForDelta(int? delta) {
