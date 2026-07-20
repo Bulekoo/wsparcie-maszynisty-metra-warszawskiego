@@ -21,6 +21,8 @@ class DirectoryScreen extends StatefulWidget {
 }
 
 class _DirectoryScreenState extends State<DirectoryScreen> {
+  final _searchController = TextEditingController();
+
   @override
   void initState() {
     super.initState();
@@ -28,6 +30,17 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
       final provider = context.read<DirectoryProvider>();
       if (provider.contacts.isEmpty) provider.loadContacts();
     });
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  void _clearSearch(DirectoryProvider provider) {
+    _searchController.clear();
+    provider.search('');
   }
 
   Future<void> _call(String mobile) async {
@@ -83,13 +96,26 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
         children: [
           Padding(
             padding: const EdgeInsets.all(12),
-            child: TextField(
-              decoration: const InputDecoration(
-                labelText: 'Szukaj (nazwisko, imię, numer)',
-                prefixIcon: Icon(Icons.search),
-                border: OutlineInputBorder(),
-              ),
-              onChanged: provider.search,
+            child: ListenableBuilder(
+              listenable: _searchController,
+              builder: (context, _) {
+                return TextField(
+                  controller: _searchController,
+                  decoration: InputDecoration(
+                    labelText: 'Szukaj (nazwisko, imię, numer)',
+                    prefixIcon: const Icon(Icons.search),
+                    border: const OutlineInputBorder(),
+                    suffixIcon: _searchController.text.isEmpty
+                        ? null
+                        : IconButton(
+                            icon: const Icon(Icons.clear),
+                            tooltip: 'Wyczyść',
+                            onPressed: () => _clearSearch(provider),
+                          ),
+                  ),
+                  onChanged: provider.search,
+                );
+              },
             ),
           ),
           if (provider.updatedAt != null)
