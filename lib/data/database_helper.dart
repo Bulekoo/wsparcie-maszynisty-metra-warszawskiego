@@ -1,0 +1,97 @@
+import 'package:path/path.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:sqflite/sqflite.dart';
+
+class DatabaseHelper {
+  DatabaseHelper._internal();
+  static final DatabaseHelper instance = DatabaseHelper._internal();
+
+  Database? _db;
+
+  Future<Database> get database async {
+    _db ??= await _initDatabase();
+    return _db!;
+  }
+
+  Future<Database> _initDatabase() async {
+    final documentsDir = await getApplicationDocumentsDirectory();
+    final path = join(documentsDir.path, 'maszynista_metra.db');
+
+    return openDatabase(
+      path,
+      version: 1,
+      onCreate: _onCreate,
+    );
+  }
+
+  Future<void> _onCreate(Database db, int version) async {
+    await db.execute('''
+      CREATE TABLE metro_lines (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        colorHex TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE train_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        lineId INTEGER NOT NULL,
+        runNumber TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        FOREIGN KEY (lineId) REFERENCES metro_lines (id)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE stop_times (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        runId INTEGER NOT NULL,
+        sequence INTEGER NOT NULL,
+        stopName TEXT NOT NULL,
+        scheduledMinutes INTEGER NOT NULL,
+        FOREIGN KEY (runId) REFERENCES train_runs (id)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE incidents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        timestamp TEXT NOT NULL,
+        category TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        location TEXT NOT NULL,
+        description TEXT NOT NULL,
+        synced INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE checklists (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE checklist_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        checklistId INTEGER NOT NULL,
+        sortOrder INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        FOREIGN KEY (checklistId) REFERENCES checklists (id)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE checklist_completions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        checklistItemId INTEGER NOT NULL,
+        completionDate TEXT NOT NULL,
+        checkedAt TEXT NOT NULL,
+        FOREIGN KEY (checklistItemId) REFERENCES checklist_items (id)
+      )
+    ''');
+  }
+}

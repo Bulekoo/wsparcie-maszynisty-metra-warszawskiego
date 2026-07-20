@@ -1,0 +1,15 @@
+import '../../models/incident.dart';
+import '../database_helper.dart';
+
+class IncidentRepository {
+  Future<int> addIncident(Incident incident) async {
+    final db = await DatabaseHelper.instance.database;
+    return db.insert('incidents', incident.toMap());
+  }
+
+  Future<List<Incident>> getIncidents() async {
+    final db = await DatabaseHelper.instance.database;
+    final rows = await db.query('incidents', orderBy: 'timestamp DESC');
+    return rows.map(Incident.fromMap).toList();
+  }
+}
