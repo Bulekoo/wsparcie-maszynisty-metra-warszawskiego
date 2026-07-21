@@ -3,6 +3,8 @@ import 'dart:math';
 
 import 'package:sensors_plus/sensors_plus.dart';
 
+import 'motion_settings_service.dart';
+
 /// Eksperymentalne wykrywanie odjazdu na podstawie akcelerometru telefonu
 /// (bez GPS — pod ziemią i tak nie działa). Prosta heurystyka progowa:
 /// kilka kolejnych próbek przyspieszenia (bez grawitacji) powyżej progu
@@ -19,15 +21,32 @@ class MotionDetectionService {
 
   bool get isActive => _sub != null;
 
+  /// Wartość próbki brana pod uwagę przy progowaniu: suma wszystkich osi
+  /// (niezależna od orientacji telefonu) albo wartość bezwzględna jednej,
+  /// wybranej osi (wymaga stałego, znanego montażu telefonu w kabinie).
+  double _sampleValue(UserAccelerometerEvent event, MotionAxis axis) {
+    switch (axis) {
+      case MotionAxis.magnitude:
+        return sqrt(event.x * event.x + event.y * event.y + event.z * event.z);
+      case MotionAxis.x:
+        return event.x.abs();
+      case MotionAxis.y:
+        return event.y.abs();
+      case MotionAxis.z:
+        return event.z.abs();
+    }
+  }
+
   void start({
     required double sensitivity,
     required void Function() onDepartureDetected,
+    MotionAxis axis = MotionAxis.magnitude,
   }) {
     if (_sub != null) return;
     _recentMagnitudes.clear();
     _sub = userAccelerometerEventStream(samplingPeriod: SensorInterval.gameInterval).listen(
       (event) {
-        final magnitude = sqrt(event.x * event.x + event.y * event.y + event.z * event.z);
+        final magnitude = _sampleValue(event, axis);
         _recentMagnitudes.add(magnitude);
         if (_recentMagnitudes.length > _debounceSamples) {
           _recentMagnitudes.removeAt(0);

@@ -1,15 +1,39 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// Oś telefonu brana pod uwagę przy wykrywaniu odjazdu. [magnitude] (domyślna)
+/// reaguje na ruch w dowolnym kierunku — prostsze w konfiguracji, ale bardziej
+/// podatne na fałszywe potwierdzenia (szarpnięcia, wibracje). Wybranie
+/// konkretnej osi ma sens tylko wtedy, gdy telefon jest zawsze montowany w
+/// kabinie w tej samej, znanej orientacji, zgodnej z kierunkiem jazdy.
+enum MotionAxis { magnitude, x, y, z }
+
+extension MotionAxisLabel on MotionAxis {
+  String get label {
+    switch (this) {
+      case MotionAxis.magnitude:
+        return 'Dowolny kierunek (suma wszystkich osi)';
+      case MotionAxis.x:
+        return 'Oś X (lewo-prawo telefonu)';
+      case MotionAxis.y:
+        return 'Oś Y (góra-dół telefonu)';
+      case MotionAxis.z:
+        return 'Oś Z (przód-tył, prostopadle do ekranu)';
+    }
+  }
+}
+
 /// Lokalne (per-urządzenie) ustawienia eksperymentalnego auto-wykrywania
 /// odjazdu. Celowo nie synchronizujemy tego przez Firestore — to ustawienie
-/// do testowania na konkretnym telefonie administratora, nie globalna flaga.
+/// do testowania na konkretnym telefonie, nie globalna flaga.
 class MotionSettingsService {
   static const _enabledKey = 'auto_detect_enabled';
   static const _sensitivityKey = 'auto_detect_sensitivity';
+  static const _axisKey = 'auto_detect_axis';
 
   static const double minSensitivity = 0.5;
   static const double maxSensitivity = 4.0;
   static const double defaultSensitivity = 1.5;
+  static const MotionAxis defaultAxis = MotionAxis.magnitude;
 
   Future<bool> isEnabled() async {
     final prefs = await SharedPreferences.getInstance();
@@ -30,5 +54,16 @@ class MotionSettingsService {
   Future<void> setSensitivity(double value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_sensitivityKey, value.clamp(minSensitivity, maxSensitivity));
+  }
+
+  Future<MotionAxis> getAxis() async {
+    final prefs = await SharedPreferences.getInstance();
+    final name = prefs.getString(_axisKey);
+    return MotionAxis.values.firstWhere((a) => a.name == name, orElse: () => defaultAxis);
+  }
+
+  Future<void> setAxis(MotionAxis axis) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_axisKey, axis.name);
   }
 }

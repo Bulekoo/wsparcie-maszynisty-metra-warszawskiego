@@ -41,6 +41,7 @@ class AdminService {
     required String licenseNumber,
     required String phoneNumber,
     required bool approved,
+    required bool isBetaTester,
   }) async {
     await _firestore.collection('users').doc(uid).update({
       'role': role.code,
@@ -50,6 +51,7 @@ class AdminService {
       'licenseNumber': licenseNumber,
       'phoneNumber': phoneNumber,
       'approved': approved,
+      'isBetaTester': isBetaTester,
     });
   }
 
@@ -67,5 +69,6 @@ class AdminService {
         licenseNumber: data['licenseNumber'] as String? ?? '',
         phoneNumber: data['phoneNumber'] as String? ?? '',
         approved: data['approved'] as bool? ?? true,
+        isBetaTester: data['isBetaTester'] as bool? ?? false,
       );
 }

@@ -36,6 +36,11 @@ class AppUser {
   /// się nim już nigdzie zalogować.
   final bool exists;
 
+  /// Ustawiane wyłącznie przez administratora (AdminUserEditScreen) — daje
+  /// dostęp do funkcji eksperymentalnych (np. auto-wykrywanie odjazdu na
+  /// Zegarze punktualności) bez konieczności nadawania roli administratora.
+  final bool isBetaTester;
+
   AppUser({
     required this.uid,
     required this.email,
@@ -53,6 +58,7 @@ class AppUser {
     this.recoveryEmail = '',
     this.licenseStatus = '',
     this.exists = true,
+    this.isBetaTester = false,
   });
 
   bool get hasProfileData => firstName.isNotEmpty || lastName.isNotEmpty;
@@ -201,6 +207,7 @@ class AuthService {
       mustChangePassword: data['mustChangePassword'] as bool? ?? false,
       recoveryEmail: recoveryEmail,
       licenseStatus: data['licenseStatus'] as String? ?? '',
+      isBetaTester: data['isBetaTester'] as bool? ?? false,
     );
   }
 }

@@ -27,6 +27,7 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
   late final TextEditingController _phoneNumberController;
   late UserRole _role;
   late bool _approved;
+  late bool _isBetaTester;
   late List<MachinistAuthorization> _authorizations;
   bool _isSaving = false;
   bool _isDeleting = false;
@@ -44,6 +45,7 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
     _phoneNumberController = TextEditingController(text: widget.user.phoneNumber);
     _role = widget.user.role;
     _approved = widget.user.approved;
+    _isBetaTester = widget.user.isBetaTester;
     _authorizations = List.of(widget.user.authorizations);
   }
 
@@ -73,6 +75,7 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
         licenseNumber: _licenseNumberController.text.trim(),
         phoneNumber: _phoneNumberController.text.trim(),
         approved: _approved,
+        isBetaTester: _isBetaTester,
       );
       await _adminService.updateAuthorizations(widget.user.uid, _authorizations);
       if (mounted) {
@@ -153,6 +156,16 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
               subtitle: const Text('Wyłącz, by ponownie zablokować dostęp do aplikacji'),
               value: _approved,
               onChanged: (v) => setState(() => _approved = v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Beta tester'),
+              subtitle: const Text(
+                'Daje dostęp do funkcji eksperymentalnych (np. auto-wykrywanie '
+                'odjazdu na Zegarze punktualności) bez nadawania roli administratora',
+              ),
+              value: _isBetaTester,
+              onChanged: (v) => setState(() => _isBetaTester = v),
             ),
             const SizedBox(height: 16),
             TextFormField(

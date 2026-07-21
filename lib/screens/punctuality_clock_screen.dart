@@ -43,6 +43,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
 
   bool _autoDetectEnabled = false;
   double _autoDetectSensitivity = MotionSettingsService.defaultSensitivity;
+  MotionAxis _autoDetectAxis = MotionSettingsService.defaultAxis;
   String? _initializedForShiftId;
 
   @override
@@ -57,10 +58,12 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   Future<void> _loadMotionSettings() async {
     final enabled = await _motionSettings.isEnabled();
     final sensitivity = await _motionSettings.getSensitivity();
+    final axis = await _motionSettings.getAxis();
     if (!mounted) return;
     setState(() {
       _autoDetectEnabled = enabled;
       _autoDetectSensitivity = sensitivity;
+      _autoDetectAxis = axis;
     });
     _syncMotionDetection();
   }
@@ -81,6 +84,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     if (_autoDetectEnabled && stop != null && !alreadyConfirmed) {
       _motionService.start(
         sensitivity: _autoDetectSensitivity,
+        axis: _autoDetectAxis,
         onDepartureDetected: _onAutoDepartureDetected,
       );
     } else {
@@ -292,7 +296,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   @override
   Widget build(BuildContext context) {
     final schedule = context.watch<ScheduleProvider>();
-    final isAdmin = context.watch<AuthProvider>().appUser?.role == UserRole.administrator;
+    final appUser = context.watch<AuthProvider>().appUser;
+    final canUseExperimental =
+        appUser?.role == UserRole.administrator || appUser?.isBetaTester == true;
     final activeShift = context.watch<ShiftProvider>().activeShift;
 
     if (activeShift == null) {
@@ -337,7 +343,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         children: [
           _buildPickers(schedule, dayTypeLocked: true),
           if (schedule.runsForObieg.length > 1) _buildRunPicker(schedule),
-          if (isAdmin) _buildAutoDetectPanel(),
+          if (canUseExperimental) _buildAutoDetectPanel(),
           if (_selectedRun != null && _selectedStop != null)
             _buildContextStrip(_selectedRun!.stopTimes, schedule),
           const Divider(height: 1),
@@ -481,7 +487,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             const SizedBox(width: 8),
             const Expanded(
               child: Text(
-                'Auto-wykrywanie odjazdu (eksperymentalne, admin)',
+                'Auto-wykrywanie odjazdu (eksperymentalne, beta)',
                 style: TextStyle(fontSize: 13),
               ),
             ),
@@ -530,12 +536,31 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                 },
               ),
             ),
+            ListTile(
+              dense: true,
+              title: const Text('Oś odniesienia'),
+              subtitle: DropdownButton<MotionAxis>(
+                isExpanded: true,
+                value: _autoDetectAxis,
+                items: MotionAxis.values
+                    .map((a) => DropdownMenuItem(value: a, child: Text(a.label)))
+                    .toList(),
+                onChanged: (axis) async {
+                  if (axis == null) return;
+                  setState(() => _autoDetectAxis = axis);
+                  await _motionSettings.setAxis(axis);
+                  _syncMotionDetection();
+                },
+              ),
+            ),
             const Padding(
               padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
               child: Text(
                 'Funkcja testowa: wymaga telefonu nieruchomo zamocowanego w kabinie. '
                 'Niższa czułość = łatwiej wywołać (ryzyko fałszywych potwierdzeń), '
-                'wyższa = trudniej (ryzyko przeoczenia odjazdu). Przycisk "Potwierdź '
+                'wyższa = trudniej (ryzyko przeoczenia odjazdu). Wybór konkretnej osi ma '
+                'sens tylko, gdy telefon zawsze leży w tej samej, znanej orientacji — '
+                'w innym wypadku zostaw "dowolny kierunek". Przycisk "Potwierdź '
                 'odjazd" działa zawsze jako pewny wariant.',
                 style: TextStyle(fontSize: 11, color: Colors.grey),
               ),
