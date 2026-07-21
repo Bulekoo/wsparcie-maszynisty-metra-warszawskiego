@@ -81499,31 +81499,31 @@
             },
             {
               "stationCode": "A6",
-              "seconds": 71840,
+              "seconds": 86250,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A5",
-              "seconds": 57550,
+              "seconds": 86370,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A4",
-              "seconds": 43260,
+              "seconds": 30,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A3",
-              "seconds": 28970,
+              "seconds": 150,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A2",
-              "seconds": 14680,
+              "seconds": 270,
               "note": null,
               "estimated": true
             },
@@ -81734,19 +81734,19 @@
             },
             {
               "stationCode": "A10",
-              "seconds": 61594,
+              "seconds": 86220,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A9",
-              "seconds": 37029,
+              "seconds": 86340,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A8",
-              "seconds": 12463,
+              "seconds": 60,
               "note": null,
               "estimated": true
             },
@@ -81963,13 +81963,13 @@
             },
             {
               "stationCode": "A17",
-              "seconds": 53719,
+              "seconds": 86078,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A15",
-              "seconds": 32231,
+              "seconds": 86272,
               "note": null,
               "estimated": true
             },
@@ -82192,25 +82192,25 @@
             },
             {
               "stationCode": "A22",
-              "seconds": 75251,
+              "seconds": 86103,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A21",
-              "seconds": 53784,
+              "seconds": 86162,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A20",
-              "seconds": 32316,
+              "seconds": 86279,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A19",
-              "seconds": 10849,
+              "seconds": 86397,
               "note": null,
               "estimated": true
             },
@@ -82674,25 +82674,25 @@
             },
             {
               "stationCode": "A19",
-              "seconds": 66788,
+              "seconds": 85936,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A20",
-              "seconds": 47706,
+              "seconds": 86069,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A21",
-              "seconds": 28623,
+              "seconds": 86201,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A22",
-              "seconds": 19082,
+              "seconds": 86334,
               "note": null,
               "estimated": true
             },
@@ -82933,25 +82933,25 @@
             },
             {
               "stationCode": "A19",
-              "seconds": 67238,
+              "seconds": 86386,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A20",
-              "seconds": 48156,
+              "seconds": 119,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A21",
-              "seconds": 29073,
+              "seconds": 251,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A22",
-              "seconds": 19532,
+              "seconds": 384,
               "note": null,
               "estimated": true
             },
@@ -83096,13 +83096,13 @@
             },
             {
               "stationCode": "A15",
-              "seconds": 61791,
+              "seconds": 97,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A17",
-              "seconds": 24939,
+              "seconds": 233,
               "note": null,
               "estimated": true
             },
@@ -83241,19 +83241,19 @@
             },
             {
               "stationCode": "A8",
-              "seconds": 61697,
+              "seconds": 86368,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A9",
-              "seconds": 37134,
+              "seconds": 75,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A10",
-              "seconds": 12571,
+              "seconds": 182,
               "note": null,
               "estimated": true
             },
@@ -83344,31 +83344,31 @@
             },
             {
               "stationCode": "A2",
-              "seconds": 70581,
+              "seconds": 86280,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A3",
-              "seconds": 54992,
+              "seconds": 86390,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A4",
-              "seconds": 39403,
+              "seconds": 100,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A5",
-              "seconds": 31608,
+              "seconds": 210,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A6",
-              "seconds": 16019,
+              "seconds": 320,
               "note": null,
               "estimated": true
             },
@@ -164672,31 +164672,31 @@
             },
             {
               "stationCode": "A6",
-              "seconds": 71950,
+              "seconds": 86360,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A5",
-              "seconds": 57660,
+              "seconds": 80,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A4",
-              "seconds": 43370,
+              "seconds": 140,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A3",
-              "seconds": 29080,
+              "seconds": 260,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A2",
-              "seconds": 14790,
+              "seconds": 380,
               "note": null,
               "estimated": true
             },
@@ -164907,19 +164907,19 @@
             },
             {
               "stationCode": "A10",
-              "seconds": 61824,
+              "seconds": 50,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A9",
-              "seconds": 37259,
+              "seconds": 170,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A8",
-              "seconds": 12693,
+              "seconds": 290,
               "note": null,
               "estimated": true
             },
@@ -165136,13 +165136,13 @@
             },
             {
               "stationCode": "A17",
-              "seconds": 54069,
+              "seconds": 28,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A15",
-              "seconds": 32581,
+              "seconds": 222,
               "note": null,
               "estimated": true
             },
@@ -165365,25 +165365,25 @@
             },
             {
               "stationCode": "A22",
-              "seconds": 75606,
+              "seconds": 58,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A21",
-              "seconds": 54139,
+              "seconds": 117,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A20",
-              "seconds": 32671,
+              "seconds": 234,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A19",
-              "seconds": 11204,
+              "seconds": 352,
               "note": null,
               "estimated": true
             },
@@ -166106,25 +166106,25 @@
             },
             {
               "stationCode": "A19",
-              "seconds": 67138,
+              "seconds": 86286,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A20",
-              "seconds": 48056,
+              "seconds": 19,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A21",
-              "seconds": 28973,
+              "seconds": 151,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A22",
-              "seconds": 19432,
+              "seconds": 284,
               "note": null,
               "estimated": true
             },
@@ -166269,13 +166269,13 @@
             },
             {
               "stationCode": "A15",
-              "seconds": 61821,
+              "seconds": 144,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A17",
-              "seconds": 24969,
+              "seconds": 246,
               "note": null,
               "estimated": true
             },
@@ -166492,19 +166492,19 @@
             },
             {
               "stationCode": "A8",
-              "seconds": 61737,
+              "seconds": 8,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A9",
-              "seconds": 37174,
+              "seconds": 115,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A10",
-              "seconds": 12611,
+              "seconds": 222,
               "note": null,
               "estimated": true
             },
@@ -166595,31 +166595,31 @@
             },
             {
               "stationCode": "A2",
-              "seconds": 70631,
+              "seconds": 86330,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A3",
-              "seconds": 55042,
+              "seconds": 40,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A4",
-              "seconds": 39453,
+              "seconds": 150,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A5",
-              "seconds": 31658,
+              "seconds": 260,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A6",
-              "seconds": 16069,
+              "seconds": 370,
               "note": null,
               "estimated": true
             },
@@ -224061,31 +224061,31 @@
             },
             {
               "stationCode": "A6",
-              "seconds": 71550,
+              "seconds": 85960,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A5",
-              "seconds": 57260,
+              "seconds": 86080,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A4",
-              "seconds": 42970,
+              "seconds": 86140,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A3",
-              "seconds": 28680,
+              "seconds": 86260,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A2",
-              "seconds": 14390,
+              "seconds": 86380,
               "note": null,
               "estimated": true
             },
@@ -224320,31 +224320,31 @@
             },
             {
               "stationCode": "A6",
-              "seconds": 72050,
+              "seconds": 60,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A5",
-              "seconds": 57760,
+              "seconds": 180,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A4",
-              "seconds": 43470,
+              "seconds": 240,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A3",
-              "seconds": 29180,
+              "seconds": 360,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A2",
-              "seconds": 14890,
+              "seconds": 480,
               "note": null,
               "estimated": true
             },
@@ -224555,19 +224555,19 @@
             },
             {
               "stationCode": "A10",
-              "seconds": 61904,
+              "seconds": 130,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A9",
-              "seconds": 37339,
+              "seconds": 250,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A8",
-              "seconds": 12773,
+              "seconds": 370,
               "note": null,
               "estimated": true
             },
@@ -224784,13 +224784,13 @@
             },
             {
               "stationCode": "A17",
-              "seconds": 54129,
+              "seconds": 88,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A15",
-              "seconds": 32641,
+              "seconds": 282,
               "note": null,
               "estimated": true
             },
@@ -225013,25 +225013,25 @@
             },
             {
               "stationCode": "A22",
-              "seconds": 75646,
+              "seconds": 98,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A21",
-              "seconds": 54179,
+              "seconds": 157,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A20",
-              "seconds": 32711,
+              "seconds": 274,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A19",
-              "seconds": 11244,
+              "seconds": 392,
               "note": null,
               "estimated": true
             },
@@ -225760,25 +225760,25 @@
             },
             {
               "stationCode": "A19",
-              "seconds": 67198,
+              "seconds": 86346,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A20",
-              "seconds": 48116,
+              "seconds": 79,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A21",
-              "seconds": 29033,
+              "seconds": 211,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A22",
-              "seconds": 19492,
+              "seconds": 344,
               "note": null,
               "estimated": true
             },
@@ -225911,7 +225911,7 @@
             },
             {
               "stationCode": "A13",
-              "seconds": 43110,
+              "seconds": 86350,
               "note": null,
               "estimated": true
             },
@@ -226146,19 +226146,19 @@
             },
             {
               "stationCode": "A8",
-              "seconds": 61757,
+              "seconds": 28,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A9",
-              "seconds": 37194,
+              "seconds": 135,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A10",
-              "seconds": 12631,
+              "seconds": 242,
               "note": null,
               "estimated": true
             },
@@ -226249,31 +226249,31 @@
             },
             {
               "stationCode": "A2",
-              "seconds": 70631,
+              "seconds": 86330,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A3",
-              "seconds": 55042,
+              "seconds": 40,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A4",
-              "seconds": 39453,
+              "seconds": 150,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A5",
-              "seconds": 31658,
+              "seconds": 260,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A6",
-              "seconds": 16069,
+              "seconds": 370,
               "note": null,
               "estimated": true
             },
@@ -277643,31 +277643,31 @@
             },
             {
               "stationCode": "A6",
-              "seconds": 71695,
+              "seconds": 86105,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A5",
-              "seconds": 57405,
+              "seconds": 86225,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A4",
-              "seconds": 43115,
+              "seconds": 86285,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A3",
-              "seconds": 28825,
+              "seconds": 5,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A2",
-              "seconds": 14535,
+              "seconds": 125,
               "note": null,
               "estimated": true
             },
@@ -277878,19 +277878,19 @@
             },
             {
               "stationCode": "A10",
-              "seconds": 61504,
+              "seconds": 86130,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A9",
-              "seconds": 36939,
+              "seconds": 86250,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A8",
-              "seconds": 12373,
+              "seconds": 86370,
               "note": null,
               "estimated": true
             },
@@ -278107,13 +278107,13 @@
             },
             {
               "stationCode": "A17",
-              "seconds": 53739,
+              "seconds": 86098,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A15",
-              "seconds": 32251,
+              "seconds": 86292,
               "note": null,
               "estimated": true
             },
@@ -278336,25 +278336,25 @@
             },
             {
               "stationCode": "A22",
-              "seconds": 75266,
+              "seconds": 86118,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A21",
-              "seconds": 53799,
+              "seconds": 86177,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A20",
-              "seconds": 32331,
+              "seconds": 86294,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A19",
-              "seconds": 10864,
+              "seconds": 12,
               "note": null,
               "estimated": true
             },
@@ -278818,25 +278818,25 @@
             },
             {
               "stationCode": "A19",
-              "seconds": 67063,
+              "seconds": 86211,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A20",
-              "seconds": 47981,
+              "seconds": 86344,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A21",
-              "seconds": 28898,
+              "seconds": 76,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A22",
-              "seconds": 19357,
+              "seconds": 209,
               "note": null,
               "estimated": true
             },
@@ -279059,13 +279059,13 @@
             },
             {
               "stationCode": "A15",
-              "seconds": 61756,
+              "seconds": 79,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A17",
-              "seconds": 24904,
+              "seconds": 181,
               "note": null,
               "estimated": true
             },
@@ -279222,19 +279222,19 @@
             },
             {
               "stationCode": "A8",
-              "seconds": 61682,
+              "seconds": 86352,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A9",
-              "seconds": 37119,
+              "seconds": 60,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A10",
-              "seconds": 12556,
+              "seconds": 168,
               "note": null,
               "estimated": true
             },
@@ -279325,31 +279325,31 @@
             },
             {
               "stationCode": "A2",
-              "seconds": 70586,
+              "seconds": 86285,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A3",
-              "seconds": 54997,
+              "seconds": 86395,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A4",
-              "seconds": 39408,
+              "seconds": 105,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A5",
-              "seconds": 31613,
+              "seconds": 215,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "A6",
-              "seconds": 16024,
+              "seconds": 325,
               "note": null,
               "estimated": true
             },
@@ -335164,13 +335164,13 @@
             },
             {
               "stationCode": "C8",
-              "seconds": 57587,
+              "seconds": 86387,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C7",
-              "seconds": 28893,
+              "seconds": 93,
               "note": null,
               "estimated": true
             },
@@ -335351,19 +335351,19 @@
             },
             {
               "stationCode": "C14",
-              "seconds": 61549,
+              "seconds": 86220,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C13",
-              "seconds": 36987,
+              "seconds": 86350,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C12",
-              "seconds": 12426,
+              "seconds": 80,
               "note": null,
               "estimated": true
             },
@@ -335556,13 +335556,13 @@
             },
             {
               "stationCode": "C17",
-              "seconds": 57677,
+              "seconds": 77,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C16",
-              "seconds": 28983,
+              "seconds": 183,
               "note": null,
               "estimated": true
             },
@@ -335960,13 +335960,13 @@
             },
             {
               "stationCode": "C19",
-              "seconds": 57510,
+              "seconds": 86310,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C20",
-              "seconds": 28830,
+              "seconds": 30,
               "note": null,
               "estimated": true
             },
@@ -336280,7 +336280,7 @@
             },
             {
               "stationCode": "C10",
-              "seconds": 43248,
+              "seconds": 48,
               "note": null,
               "estimated": true
             },
@@ -336371,7 +336371,7 @@
             },
             {
               "stationCode": "C5",
-              "seconds": 43260,
+              "seconds": 60,
               "note": null,
               "estimated": true
             },
@@ -392432,7 +392432,7 @@
             },
             {
               "stationCode": "C5",
-              "seconds": 43245,
+              "seconds": 45,
               "note": null,
               "estimated": true
             },
@@ -392625,7 +392625,7 @@
             },
             {
               "stationCode": "C10",
-              "seconds": 43118,
+              "seconds": 86317,
               "note": null,
               "estimated": true
             },
@@ -392824,19 +392824,19 @@
             },
             {
               "stationCode": "C14",
-              "seconds": 61634,
+              "seconds": 86305,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C13",
-              "seconds": 37072,
+              "seconds": 35,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C12",
-              "seconds": 12511,
+              "seconds": 165,
               "note": null,
               "estimated": true
             },
@@ -393029,13 +393029,13 @@
             },
             {
               "stationCode": "C17",
-              "seconds": 57647,
+              "seconds": 47,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C16",
-              "seconds": 28953,
+              "seconds": 153,
               "note": null,
               "estimated": true
             },
@@ -393433,13 +393433,13 @@
             },
             {
               "stationCode": "C19",
-              "seconds": 57600,
+              "seconds": 0,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C20",
-              "seconds": 28920,
+              "seconds": 120,
               "note": null,
               "estimated": true
             },
@@ -393753,7 +393753,7 @@
             },
             {
               "stationCode": "C10",
-              "seconds": 43238,
+              "seconds": 38,
               "note": null,
               "estimated": true
             },
@@ -393946,7 +393946,7 @@
             },
             {
               "stationCode": "C5",
-              "seconds": 43200,
+              "seconds": 0,
               "note": null,
               "estimated": true
             },
@@ -437822,13 +437822,13 @@
             },
             {
               "stationCode": "C8",
-              "seconds": 57617,
+              "seconds": 17,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C7",
-              "seconds": 28923,
+              "seconds": 123,
               "note": null,
               "estimated": true
             },
@@ -438015,19 +438015,19 @@
             },
             {
               "stationCode": "C14",
-              "seconds": 61599,
+              "seconds": 86270,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C13",
-              "seconds": 37037,
+              "seconds": 0,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C12",
-              "seconds": 12476,
+              "seconds": 130,
               "note": null,
               "estimated": true
             },
@@ -438220,13 +438220,13 @@
             },
             {
               "stationCode": "C17",
-              "seconds": 57647,
+              "seconds": 47,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C16",
-              "seconds": 28953,
+              "seconds": 153,
               "note": null,
               "estimated": true
             },
@@ -438522,13 +438522,13 @@
             },
             {
               "stationCode": "C19",
-              "seconds": 57555,
+              "seconds": 86355,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C20",
-              "seconds": 28875,
+              "seconds": 75,
               "note": null,
               "estimated": true
             },
@@ -438914,7 +438914,7 @@
             },
             {
               "stationCode": "C10",
-              "seconds": 43223,
+              "seconds": 22,
               "note": null,
               "estimated": true
             },
@@ -439035,7 +439035,7 @@
             },
             {
               "stationCode": "C5",
-              "seconds": 43200,
+              "seconds": 0,
               "note": null,
               "estimated": true
             },
@@ -478860,7 +478860,7 @@
             },
             {
               "stationCode": "C5",
-              "seconds": 43450,
+              "seconds": 250,
               "note": null,
               "estimated": true
             },
@@ -479029,19 +479029,19 @@
             },
             {
               "stationCode": "C14",
-              "seconds": 61569,
+              "seconds": 86240,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C13",
-              "seconds": 37007,
+              "seconds": 86370,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C12",
-              "seconds": 12446,
+              "seconds": 100,
               "note": null,
               "estimated": true
             },
@@ -479234,13 +479234,13 @@
             },
             {
               "stationCode": "C17",
-              "seconds": 57687,
+              "seconds": 87,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C16",
-              "seconds": 28993,
+              "seconds": 193,
               "note": null,
               "estimated": true
             },
@@ -479638,13 +479638,13 @@
             },
             {
               "stationCode": "C19",
-              "seconds": 57380,
+              "seconds": 86180,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C20",
-              "seconds": 28700,
+              "seconds": 86300,
               "note": null,
               "estimated": true
             },
@@ -479843,13 +479843,13 @@
             },
             {
               "stationCode": "C16",
-              "seconds": 57637,
+              "seconds": 37,
               "note": null,
               "estimated": true
             },
             {
               "stationCode": "C17",
-              "seconds": 28943,
+              "seconds": 143,
               "note": null,
               "estimated": true
             },
@@ -479958,7 +479958,7 @@
             },
             {
               "stationCode": "C10",
-              "seconds": 43178,
+              "seconds": 86378,
               "note": null,
               "estimated": true
             },
@@ -480049,7 +480049,7 @@
             },
             {
               "stationCode": "C5",
-              "seconds": 43220,
+              "seconds": 20,
               "note": null,
               "estimated": true
             },
