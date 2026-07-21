@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../models/shift.dart';
 import '../models/user_role.dart';
@@ -106,6 +107,21 @@ class _HomeScreenState extends State<HomeScreen> {
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(shiftProvider.errorMessage ?? 'Nie udało się zakończyć zmiany')),
+      );
+    }
+  }
+
+  /// Osobne, samodzielne narzędzie (Przerwy Metro M1) wdrożone jako własna
+  /// strona — na razie nie ma wspólnego logowania ani danych z tą aplikacją
+  /// (patrz `metro-relief-planner-main`), więc otwieramy je zwyczajnie w
+  /// przeglądarce zamiast integrować na siłę.
+  Future<void> _openReliefPlanner() async {
+    final uri = Uri.parse('https://przerwy-metro.web.app');
+    if (await canLaunchUrl(uri)) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } else if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nie udało się otworzyć narzędzia Przerwy')),
       );
     }
   }
@@ -278,6 +294,13 @@ class _HomeScreenState extends State<HomeScreen> {
                       context,
                       MaterialPageRoute(builder: (_) => const DutyRosterScreen()),
                     ),
+                  ),
+                if (canSeeReports)
+                  _HomeTile(
+                    icon: Icons.free_breakfast,
+                    label: 'Przerwy',
+                    color: Colors.brown,
+                    onTap: _openReliefPlanner,
                   ),
                 if (isAdmin)
                   _HomeTile(
