@@ -131,11 +131,18 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           _buildShiftBanner(context, activeShift, shiftProvider),
           Expanded(
-            child: GridView.count(
+            child: GridView(
               padding: const EdgeInsets.all(16),
-              crossAxisCount: 2,
-              mainAxisSpacing: 16,
-              crossAxisSpacing: 16,
+              // Zamiast sztywnych 2 kolumn (myślanych pod telefon) — tyle
+              // kolumn, ile zmieści się przy kafelkach ok. 220px szerokości,
+              // więc na dużym ekranie web jest ich dużo obok siebie, a na
+              // telefonie wciąż wygodne 2.
+              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: 220,
+                mainAxisSpacing: 16,
+                crossAxisSpacing: 16,
+                childAspectRatio: 1.1,
+              ),
               children: [
                 _HomeTile(
                   icon: Icons.access_time_filled,
