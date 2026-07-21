@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -31,6 +33,19 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  static const _weekdayNames = [
+    'Poniedziałek',
+    'Wtorek',
+    'Środa',
+    'Czwartek',
+    'Piątek',
+    'Sobota',
+    'Niedziela',
+  ];
+
+  Timer? _clockTimer;
+  DateTime _now = DateTime.now();
+
   @override
   void initState() {
     super.initState();
@@ -40,6 +55,22 @@ class _HomeScreenState extends State<HomeScreen> {
         context.read<ShiftProvider>().loadActiveShift(auth.appUser!.uid);
       }
     });
+    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() => _now = DateTime.now());
+    });
+  }
+
+  @override
+  void dispose() {
+    _clockTimer?.cancel();
+    super.dispose();
+  }
+
+  String get _headerDateTimeLabel {
+    final weekday = _weekdayNames[_now.weekday - 1];
+    final date = DateFormat('dd.MM.yyyy').format(_now);
+    final time = DateFormat('HH:mm').format(_now);
+    return '$weekday, $date · $time';
   }
 
   Future<void> _endShift(ShiftProvider shiftProvider) async {
@@ -90,7 +121,17 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Maszynista Metra'),
+        title: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Maszynistownik'),
+            Text(
+              _headerDateTimeLabel,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.normal),
+            ),
+          ],
+        ),
         bottom: appUser == null
             ? null
             : PreferredSize(
