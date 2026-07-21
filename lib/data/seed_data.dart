@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'database_helper.dart';
@@ -11,8 +12,15 @@ import 'database_helper.dart';
 class SeedData {
   static const _lineColors = {'M1': '00A651', 'M2': 'D6001E'};
 
+  // Podbij przy każdej poprawce danych w assets/schedules.json, która musi
+  // dotrzeć do urządzeń, które już wcześniej zasiały bazę ze starszej wersji
+  // pliku — inaczej lokalne dane zostają nawet po wgraniu poprawki.
+  static const _schedulesVersion = 3;
+  static const _schedulesVersionKey = 'schedules_data_version';
+
   static Future<void> seedIfEmpty() async {
     final db = await DatabaseHelper.instance.database;
+    final prefs = await SharedPreferences.getInstance();
 
     final lineCount = Sqflite.firstIntValue(
       await db.rawQuery('SELECT COUNT(*) FROM metro_lines'),
@@ -20,16 +28,20 @@ class SeedData {
     final stopTimesCount = Sqflite.firstIntValue(
       await db.rawQuery('SELECT COUNT(*) FROM stop_times'),
     );
+    final versionOutdated = (prefs.getInt(_schedulesVersionKey) ?? 0) != _schedulesVersion;
     // Jeśli linie istnieją, ale nie ma do nich żadnych stacji/godzin, to
     // poprzednie zasiewanie na tym urządzeniu zostało przerwane w połowie
     // (np. przeglądarka ubita w trakcie pierwszego uruchomienia) — dane są
     // uszkodzone i trzeba zasiać od nowa, a nie tylko "uzupełnić braki".
-    final needsSeed = lineCount == 0 || stopTimesCount == 0;
+    // versionOutdated obsługuje drugi przypadek: dane są kompletne, ale
+    // pochodzą ze starszej, poprawionej później wersji assets/schedules.json.
+    final needsSeed = lineCount == 0 || stopTimesCount == 0 || versionOutdated;
     if (needsSeed) {
       await db.transaction((txn) async {
         if (lineCount! > 0) await _clearSchedules(txn);
         await _seedSchedules(txn);
       });
+      await prefs.setInt(_schedulesVersionKey, _schedulesVersion);
     }
 
     final checklistCount = Sqflite.firstIntValue(
