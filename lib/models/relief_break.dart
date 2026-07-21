@@ -55,6 +55,24 @@ const List<BreakKind> kBreakDowngradeOrder = [
 /// Typ obiegu wg oznaczenia w rozkładzie.
 enum ObiegType { full, s, d }
 
+/// Typy taboru do autoryzacji maszynisty rezerwowego.
+enum TrainType { t81, inspiro, skoda, metropolis }
+
+extension TrainTypeLabel on TrainType {
+  String get label {
+    switch (this) {
+      case TrainType.t81:
+        return '81';
+      case TrainType.inspiro:
+        return 'Inspiro';
+      case TrainType.skoda:
+        return 'Škoda';
+      case TrainType.metropolis:
+        return 'Metropolis';
+    }
+  }
+}
+
 /// Stacje przerwowe (mają rezerwowych) — ZASADY.md §2/§3.
 enum BreakStation { a1, a7, a11, a18, a23 }
 
@@ -116,6 +134,10 @@ class ReliefObieg {
   /// (max 6h ciągłej pracy: 1. przerwa najpóźniej start+6h).
   final int entry2nd;
 
+  /// Pociąg idzie na sprzątanie/odstawienie po zjeździe (nie zwykły zjazd na
+  /// STP) — wykryte z notatek rozkładu; dotyczy tylko obiegów S/D.
+  final bool cleaning;
+
   const ReliefObieg({
     required this.id,
     required this.type,
@@ -127,6 +149,7 @@ class ReliefObieg {
     required this.lapSec,
     required this.throughShift,
     required this.entry2nd,
+    this.cleaning = false,
   });
 }
 
@@ -156,6 +179,14 @@ class Reserve {
   final int? availFrom;
   final int? availTo;
 
+  /// Autoryzacje na typy taboru — rezerwowy podmienia tylko pociąg, na który
+  /// ma autoryzację (informacyjnie w tej wersji — silnik jeszcze nie
+  /// dopasowuje wg typu taboru obiegu, bo rozkład go nie niesie).
+  final List<TrainType> auth;
+
+  /// Dowolny opis autoryzacji — pojawia się przy rezerwowym w panelu.
+  final String? authNote;
+
   const Reserve({
     required this.id,
     required this.name,
@@ -167,6 +198,8 @@ class Reserve {
     this.manualOnly = false,
     this.availFrom,
     this.availTo,
+    this.auth = const [],
+    this.authNote,
   });
 
   Reserve copyWith({
@@ -179,6 +212,8 @@ class Reserve {
     bool? manualOnly,
     int? Function()? availFrom,
     int? Function()? availTo,
+    List<TrainType>? auth,
+    String? Function()? authNote,
   }) =>
       Reserve(
         id: id,
@@ -191,6 +226,8 @@ class Reserve {
         manualOnly: manualOnly ?? this.manualOnly,
         availFrom: availFrom != null ? availFrom() : this.availFrom,
         availTo: availTo != null ? availTo() : this.availTo,
+        auth: auth ?? this.auth,
+        authNote: authNote != null ? authNote() : this.authNote,
       );
 
   Map<String, dynamic> toMap() => {
@@ -204,6 +241,8 @@ class Reserve {
         'manualOnly': manualOnly,
         'availFrom': availFrom,
         'availTo': availTo,
+        'auth': auth.map((a) => a.name).toList(),
+        'authNote': authNote,
       };
 
   factory Reserve.fromMap(Map<String, dynamic> map) => Reserve(
@@ -217,7 +256,17 @@ class Reserve {
         manualOnly: map['manualOnly'] as bool? ?? false,
         availFrom: map['availFrom'] as int?,
         availTo: map['availTo'] as int?,
+        auth: (map['auth'] as List?)
+                ?.map((n) => TrainType.values.where((t) => t.name == n).firstOrNull)
+                .whereType<TrainType>()
+                .toList() ??
+            const [],
+        authNote: map['authNote'] as String?,
       );
+}
+
+extension _FirstOrNullTT<T> on Iterable<T> {
+  T? get firstOrNull => isEmpty ? null : first;
 }
 
 /// Maksymalny łączny (równoważny) czas podmian jednego rezerwowego — R13,
@@ -282,6 +331,40 @@ class BreakAssignment {
       );
 
   int get endT => startT + durationMin * 60;
+
+  Map<String, dynamic> toMap() => {
+        'obiegId': obiegId,
+        'station': station.code,
+        'dir': dir.name,
+        'startT': startT,
+        'kind': kind.name,
+        'durationMin': durationMin,
+        'reserveId': reserveId,
+        'manual': manual,
+        'crossTrack': crossTrack,
+      };
+
+  static BreakAssignment? fromMap(Map<String, dynamic> map) {
+    final station = BreakStationCode.fromCode(map['station'] as String? ?? '');
+    if (station == null) return null;
+    final dirName = map['dir'] as String?;
+    final dir = ReliefDir.values.where((d) => d.name == dirName).firstOrNull;
+    if (dir == null) return null;
+    final kindName = map['kind'] as String?;
+    final kind = BreakKind.values.where((k) => k.name == kindName).firstOrNull;
+    if (kind == null) return null;
+    return BreakAssignment(
+      obiegId: map['obiegId'] as String? ?? '',
+      station: station,
+      dir: dir,
+      startT: map['startT'] as int? ?? 0,
+      kind: kind,
+      durationMin: map['durationMin'] as int? ?? 0,
+      reserveId: map['reserveId'] as String?,
+      manual: map['manual'] as bool? ?? false,
+      crossTrack: map['crossTrack'] as bool? ?? false,
+    );
+  }
 }
 
 /// Maksymalna liczba przerw na jeden obieg (R16).

@@ -21,6 +21,7 @@ import 'my_shifts_screen.dart';
 import 'profile_screen.dart';
 import 'punctuality_clock_screen.dart';
 import 'relief_planner_screen.dart';
+import 'relief_planner_screen_v2.dart';
 import 'roster_screen.dart';
 import 'schedules_screen.dart';
 import 'shift_checklist_gate_screen.dart';
@@ -311,6 +312,16 @@ class _HomeScreenState extends State<HomeScreen> {
                     onTap: () => Navigator.push(
                       context,
                       MaterialPageRoute(builder: (_) => const ReliefPlannerScreen()),
+                    ),
+                  ),
+                if (isAdmin)
+                  _HomeTile(
+                    icon: Icons.workspace_premium,
+                    label: 'Przerwy (beta 2)',
+                    color: Colors.brown.shade400,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const ReliefPlannerScreenV2()),
                     ),
                   ),
                 if (isAdmin)

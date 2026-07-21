@@ -1,21 +1,10 @@
 import '../models/relief_break.dart';
 import 'relief_stations.dart';
 
-/// Silnik doboru przerw — port zasad z `metro-relief-planner`
-/// (ZASADY.md R1–R20, `src/lib/engine.ts`). Zachowuje te same reguły i tę
-/// samą wielofazową strategię pokrycia (piny → całe poza A11 → połówki na
-/// A11 → nadmiar całych na A11 → naprawa ewakuacyjna → docinanie kół →
-/// dobijanie drugimi przerwami → wykrywanie przeskoku toru R20).
-///
-/// Świadome uproszczenie względem oryginału: oryginał ma dodatkowo dokładny
-/// optymalizator (dopasowanie dwudzielne w stylu Kuhna + przeszukiwanie
-/// z nawrotami), który przy dużym nadmiarze rezerwowych szuka idealnego,
-/// zerowo-degradowanego przydziału. Tutaj od razu używamy zachłannej
-/// strategii wielofazowej — to dokładnie ta sama ścieżka, do której
-/// oryginał i tak spada, gdy optymalizator nie zdąży/nie znajdzie pełnego
-/// dopasowania w budżecie czasowym. Wszystkie reguły twarde (R1–R20) są
-/// respektowane identycznie; różnica dotyczy tylko tego, jak blisko
-/// teoretycznego optimum jest przydział w bardzo napiętych obsadach.
+/// Silnik doboru przerw — pełny port zasad z `metro-relief-planner`
+/// (ZASADY.md R1–R20, `src/lib/engine.ts`), łącznie z dokładnym
+/// optymalizatorem (dopasowanie dwudzielne w stylu Kuhna z relokacją +
+/// przeszukiwanie z nawrotami), nie tylko zachłanną strategią awaryjną.
 class PlanOptions {
   /// Globalny próg "nie wcześniej niż" (sekundy od północy); domyślnie 14:30.
   final int earliest;
@@ -29,6 +18,12 @@ class PlanOptions {
   final int xferBufferMin;
   /// "Nie zaczynaj od szczytów" — szczyt woli późniejszy slot (miękko).
   final bool peaksNotFirst;
+  /// Ziarno losowości do tie-breaków optymalizatora — każda wartość daje
+  /// INNĄ, równie dobrą kombinację (ta sama minimalna liczba downgrade'ów).
+  final int seed;
+  /// WEWNĘTRZNE — wspólny deadline (ms epoch) na całą rekurencję nawrotu
+  /// cięcia, żeby łączny czas planu był ograniczony. Ustawiany automatycznie.
+  final int? deadline;
 
   const PlanOptions({
     this.earliest = _earliestDefault,
@@ -39,9 +34,11 @@ class PlanOptions {
     this.entry2ndByObieg = const {},
     this.xferBufferMin = kXferBufferMin,
     this.peaksNotFirst = false,
+    this.seed = 0,
+    this.deadline,
   });
 
-  PlanOptions withForced(Map<String, BreakKind> more) => PlanOptions(
+  PlanOptions withForced(Map<String, BreakKind> more, {int? deadline}) => PlanOptions(
         earliest: earliest,
         earliestByStation: earliestByStation,
         earliestByObieg: earliestByObieg,
@@ -50,6 +47,8 @@ class PlanOptions {
         entry2ndByObieg: entry2ndByObieg,
         xferBufferMin: xferBufferMin,
         peaksNotFirst: peaksNotFirst,
+        seed: seed,
+        deadline: deadline ?? this.deadline,
       );
 }
 
@@ -211,11 +210,54 @@ _RState? _pickReserve(List<_RState> rs, Slot slot) {
   return eligible.first;
 }
 
+int _mask32(int x) => x & 0xFFFFFFFF;
+int _mul32(int a, int b) => _mask32(a * b);
+
+/// PRNG mulberry32 — deterministyczny (ten sam seed → ten sam ciąg), do
+/// wariantowania kolejności prób w optymalizatorze (opts.seed).
+class _Mulberry32 {
+  int _a;
+  _Mulberry32(int seed) : _a = _mask32(seed);
+  double next() {
+    _a = _mask32(_a + 0x6d2b79f5);
+    var t = _mul32(_a ^ (_a >> 15), 1 | _a);
+    t = _mask32((t + _mul32(t ^ (t >> 7), 61 | t)) ^ t);
+    return _mask32(t ^ (t >> 14)) / 4294967296.0;
+  }
+}
+
+int _minInt(int a, int b) => a < b ? a : b;
+
+class _Place {
+  final Slot slot;
+  final int dg; // 0 = docelowy rodzaj, 1 = downgrade (cała obsłużona połówką)
+  const _Place(this.slot, this.dg);
+}
+
+class _AJob {
+  final String oid;
+  final int s;
+  final int e;
+  final Slot slot;
+  const _AJob(this.oid, this.s, this.e, this.slot);
+}
+
+class _Pick {
+  final ReliefObieg o;
+  final Slot slot;
+  final String rid;
+  const _Pick(this.o, this.slot, this.rid);
+}
+
 /// Główny algorytm planowania przerw (patrz komentarz na górze pliku).
 ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {PlanOptions opts = const PlanOptions()}) {
   if (reserves.every((r) => r.blocked)) {
     return ReliefPlan(assignments: const {}, unassigned: obiegi.map((o) => o.id).toList());
   }
+
+  // DEADLINE wspólny dla całej rekurencji (nawrót cięcia) — łączny czas
+  // planu ograniczony (~450 ms start), żeby UI zostało płynne.
+  final planDeadline = opts.deadline ?? (DateTime.now().millisecondsSinceEpoch + 450);
 
   int stationEarliest(BreakStation s) => opts.earliestByStation[s] ?? opts.earliest;
   int floorOf(ReliefObieg o, BreakStation s) => opts.earliestByObieg[o.id] ?? stationEarliest(s);
@@ -411,7 +453,7 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {PlanOpt
     unassigned.add(o.id);
   }
 
-  // 0. PINY.
+  // 0. PINY — wymuszone obiegi do podmiany przez rezerwowego (po kolei, na jego stacji).
   for (final r in rs) {
     if (r.ref.blocked) continue;
     for (final pinId in r.ref.pins) {
@@ -436,25 +478,275 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {PlanOpt
     }
   }
 
-  // 1. POKRYCIE — kolejność faz jak u pomocnika instruktora (§4a): (1) całe
-  // poza A11 (2) dedykowane połówki na A11 (3) nadmiar całych na A11.
-  final pendingCala = <ReliefObieg>[];
-  for (final o in order) {
-    if (dk(o) != BreakKind.cala || (assignments[o.id]?.isNotEmpty ?? false)) continue;
-    if (!tryAssign(o)) pendingCala.add(o);
+  // 1*. OPTYMALIZATOR (dopasowanie dwudzielne w stylu Kuhna z relokacją +
+  // przeszukiwanie z nawrotami). Cel: ZERO downgrade'ów — każdy obieg
+  // dostaje docelowy rodzaj (dk). Sukces ⇒ pełne, maksymalne obciążenie
+  // rezerwowych. Porażka/niewykonalność/budżet ⇒ zachłanna strategia
+  // wielofazowa niżej (dawne 1./1b./1c.).
+  final vary = opts.seed != 0;
+  final rng = _Mulberry32(opts.seed);
+  final resKey = {for (final r in rs) r.ref.id: (vary ? rng.next() : 0.0)};
+
+  bool optimizeExact() {
+    final toAssign = order.where((o) => !(assignments[o.id]?.isNotEmpty ?? false)).toList();
+    final place = <String, List<_Place>>{};
+    for (final o in toAssign) {
+      final after = driverFreeAt[o.id] ?? 0;
+      final arr = <_Place>[];
+      final kc = dk(o);
+      final cw = coverWindow(o, kc);
+      final src = kc == BreakKind.cala ? candidateSlots(o, kc, cw.floor, cw.hi) : autoSlots(o, kc, cw.floor, cw.hi);
+      for (final s in src) {
+        if (s.startT >= after) arr.add(_Place(s, 0));
+      }
+      // DOWNGRADE (cała→połówka) jako opcja tylko dla obiegów < 4,5 koła —
+      // długodystansowców silnik nigdy nie ścina (sprawiedliwość wg kół).
+      if (kc == BreakKind.cala && effLoops(o) < 4.5) {
+        final cw2 = coverWindow(o, BreakKind.polowka);
+        for (final s in autoSlots(o, BreakKind.polowka, cw2.floor, cw2.hi)) {
+          if (s.startT >= after) arr.add(_Place(s, 1));
+        }
+      }
+      arr.sort((a, b) {
+        if (a.dg != b.dg) return a.dg - b.dg;
+        if (isPeakLate(o)) return b.slot.startT.compareTo(a.slot.startT);
+        return score(a.slot).compareTo(score(b.slot));
+      });
+      if (arr.isEmpty) return false;
+      place[o.id] = arr;
+    }
+    final vars = [...toAssign]..sort((a, b) => place[a.id]!.length.compareTo(place[b.id]!.length));
+    final jobs = <String, List<_Job>>{};
+    final load = <String, double>{};
+    final cnt = <String, int>{};
+    for (final r in rs) {
+      jobs[r.ref.id] = List.of(r.jobs);
+      load[r.ref.id] = r.loadEq;
+      cnt[r.ref.id] = r.count;
+    }
+    final byStation = <BreakStation, List<_RState>>{};
+    for (final r in rs) {
+      if (!r.ref.blocked && !r.ref.manualOnly) (byStation[r.station] ??= []).add(r);
+    }
+    List<_RState> elig(Slot slot) => (byStation[slot.station] ?? const <_RState>[])
+        .where((r) =>
+            (r.ref.availFrom == null || slot.startT >= r.ref.availFrom!) &&
+            (r.ref.availTo == null || slot.endT <= r.ref.availTo!))
+        .toList();
+    bool free(String rid, int s, int e) => !jobs[rid]!.any((j) => s < j.e && j.s < e);
+    bool canTake(_RState r, Slot slot) =>
+        load[r.ref.id]! + slot.kind.calaEq <= kMaxReserveLoadEq + 1e-6 &&
+        cnt[r.ref.id]! < r.cap &&
+        free(r.ref.id, slot.startT, slot.endT);
+
+    // FAST PATH — pełne dopasowanie BEZ downgrade (augmenting paths / Kuhn).
+    // Naiwny B&B nie znajduje upakowania przy zerowym luzie bez inkumbenta;
+    // dopasowanie z nawrotami szuka każdemu obiegowi jego docelowego
+    // rodzaju, w razie kolizji RELOKUJĄC już przypisane (rekurencyjnie).
+    bool tryFullMatch() {
+      if (opts.deadline != null) return false; // wywołanie zagnieżdżone (nawrót) — pomijamy, nie mnożymy kosztu
+      if (rs.any((r) => r.jobs.isNotEmpty)) return false; // piny/preassign — model lokalny nie odda obciążenia
+      final zeroPlace = <String, List<Slot>>{};
+      for (final o in toAssign) {
+        final z = place[o.id]!.where((p) => p.dg == 0).map((p) => p.slot).toList();
+        if (z.isEmpty) return false;
+        zeroPlace[o.id] = z;
+      }
+      final capN = {
+        for (final r in rs) r.ref.id: (r.cap < kMaxReserveLoadEq.toInt() ? r.cap : kMaxReserveLoadEq.toInt()),
+      };
+      bool availOk(_RState r, Slot s) =>
+          (r.ref.availFrom == null || s.startT >= r.ref.availFrom!) &&
+          (r.ref.availTo == null || s.endT <= r.ref.availTo!);
+      var mnodes = 0;
+      const perTry = 120000;
+      var asg = <String, List<_AJob>>{};
+      final xfm = opts.xferBufferMin * 60;
+
+      bool crossTight(_AJob a, _AJob b, BreakStation station) {
+        if (xfm <= 0 || station == BreakStation.a1 || station == BreakStation.a23) return false;
+        final x = a.s <= b.s ? a : b;
+        final y = a.s <= b.s ? b : a;
+        final handover = returnsOppositeTrack(x.slot.kind) ? x.slot.dir.opposite : x.slot.dir;
+        return y.slot.dir != handover && y.s - x.e > 0 && y.s - x.e <= xfm;
+      }
+
+      bool augment(String oid, Set<String> moving, int depth) {
+        mnodes++;
+        if (mnodes > perTry || depth > toAssign.length + 2) return false;
+        moving.add(oid);
+        for (final slot in zeroPlace[oid]!) {
+          final s = slot.startT;
+          final e = slot.endT;
+          final nb = _AJob(oid, s, e, slot);
+          for (final r in byStation[slot.station] ?? const <_RState>[]) {
+            final rid = r.ref.id;
+            if (!availOk(r, slot)) continue;
+            final cur = asg[rid] ?? const <_AJob>[];
+            final conflicts = cur.where((j) => (s < j.e && j.s < e) || crossTight(j, nb, r.ref.station)).toList();
+            if (conflicts.any((c) => moving.contains(c.oid))) continue;
+            if (cur.length - conflicts.length + 1 > (capN[rid] ?? 0)) continue;
+            final cset = conflicts.toSet();
+            final saved = {for (final e2 in asg.entries) e2.key: List<_AJob>.of(e2.value)};
+            asg[rid] = [...cur.where((j) => !cset.contains(j)), nb];
+            var ok = true;
+            for (final c in conflicts) {
+              if (!augment(c.oid, moving, depth + 1)) {
+                ok = false;
+                break;
+              }
+            }
+            if (ok) return true;
+            asg = saved;
+          }
+        }
+        return false;
+      }
+
+      final baseMRV = [...toAssign]..sort((a, b) => zeroPlace[a.id]!.length.compareTo(zeroPlace[b.id]!.length));
+      final rngM = _Mulberry32(opts.seed ^ 0x9e3779b9);
+      const restarts = 400;
+      final matchDeadline = _minInt(planDeadline, DateTime.now().millisecondsSinceEpoch + 150);
+      for (var attempt = 0; attempt < restarts; attempt++) {
+        if (DateTime.now().millisecondsSinceEpoch > matchDeadline) break;
+        mnodes = 0;
+        asg = {for (final r in rs) r.ref.id: <_AJob>[]};
+        final ord = baseMRV.toList();
+        if (attempt > 0 || vary) {
+          for (var i = ord.length - 1; i > 0; i--) {
+            final j = (rngM.next() * (i + 1)).floor();
+            final tmp = ord[i];
+            ord[i] = ord[j];
+            ord[j] = tmp;
+          }
+        }
+        var full = true;
+        for (final o in ord) {
+          if (!augment(o.id, <String>{}, 0)) {
+            full = false;
+            break;
+          }
+        }
+        if (full) {
+          for (final entry in asg.entries) {
+            for (final a in entry.value) {
+              commit(obiegi.firstWhere((x) => x.id == a.oid), a.slot, rs.firstWhere((x) => x.ref.id == entry.key));
+            }
+          }
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (tryFullMatch()) return true;
+
+    // Minimalny downgrade osiągalny dla obiegu w bieżącym stanie (∞ = nie
+    // ma gdzie go obsadzić → ten branch prowadzi do BRAK).
+    double minDg(ReliefObieg o) {
+      var m = double.infinity;
+      for (final p in place[o.id]!) {
+        if (p.dg >= m) continue;
+        if (elig(p.slot).any((r) => canTake(r, p.slot))) m = p.dg.toDouble();
+      }
+      return m;
+    }
+
+    var nodes = 0;
+    var aborted = false;
+    const nodeBudget = 4000000;
+    const stallNodes = 4000;
+    const noIncumbentBail = 20000;
+    var bestCost = double.infinity;
+    List<_Pick>? bestChosen;
+    var lastImprove = 0;
+    final cur = <_Pick>[];
+
+    void dfs(int i, double dgSoFar) {
+      if (aborted) return;
+      nodes++;
+      if (nodes > nodeBudget ||
+          (bestChosen != null && nodes - lastImprove > stallNodes) ||
+          (bestChosen == null && nodes > noIncumbentBail) ||
+          ((nodes & 1023) == 0 && DateTime.now().millisecondsSinceEpoch > planDeadline)) {
+        aborted = true;
+        return;
+      }
+      if (dgSoFar >= bestCost) return;
+      if (i == vars.length) {
+        bestCost = dgSoFar;
+        bestChosen = cur.toList();
+        lastImprove = nodes;
+        return;
+      }
+      var lb = dgSoFar;
+      for (var j = i; j < vars.length; j++) {
+        final m = minDg(vars[j]);
+        if (!m.isFinite) return;
+        lb += m;
+        if (lb >= bestCost) return;
+      }
+      final o = vars[i];
+      for (final p in place[o.id]!) {
+        if (dgSoFar + p.dg >= bestCost) break;
+        final e = p.slot.endT;
+        final cands = elig(p.slot).where((r) => canTake(r, p.slot)).toList()
+          ..sort((a, b) {
+            final byLoad = load[b.ref.id]!.compareTo(load[a.ref.id]!);
+            if (byLoad != 0) return byLoad;
+            return resKey[a.ref.id]!.compareTo(resKey[b.ref.id]!);
+          });
+        var emptyTried = false;
+        for (final r in cands) {
+          final rid = r.ref.id;
+          if (jobs[rid]!.isEmpty) {
+            if (emptyTried) continue;
+            emptyTried = true;
+          }
+          jobs[rid]!.add(_Job(p.slot.startT, e, o.id));
+          load[rid] = load[rid]! + p.slot.kind.calaEq;
+          cnt[rid] = cnt[rid]! + 1;
+          cur.add(_Pick(o, p.slot, rid));
+          dfs(i + 1, dgSoFar + p.dg);
+          cur.removeLast();
+          jobs[rid]!.removeLast();
+          load[rid] = load[rid]! - p.slot.kind.calaEq;
+          cnt[rid] = cnt[rid]! - 1;
+          if (aborted) return;
+        }
+      }
+    }
+
+    dfs(0, 0);
+    final sol = bestChosen;
+    if (sol == null) return false;
+    for (final pick in sol) {
+      commit(pick.o, pick.slot, rs.firstWhere((x) => x.ref.id == pick.rid));
+    }
+    return true;
   }
-  for (final o in order) {
-    if (dk(o) == BreakKind.cala || (assignments[o.id]?.isNotEmpty ?? false)) continue;
-    if (tryAssign(o)) continue;
-    if (tryCover(o)) continue;
-    fallbackBrak(o);
-  }
-  for (final o in pendingCala) {
-    if (assignments[o.id]?.isNotEmpty ?? false) continue;
-    if (tryAssign(o)) continue;
-    if (tryAssign(o, allowA11Cala: true)) continue;
-    if (tryCover(o)) continue;
-    fallbackBrak(o);
+
+  if (!optimizeExact()) {
+    // 1. POKRYCIE — kolejność faz jak u pomocnika instruktora (§4a): (1) całe
+    // poza A11 (2) dedykowane połówki na A11 (3) nadmiar całych na A11.
+    final pendingCala = <ReliefObieg>[];
+    for (final o in order) {
+      if (dk(o) != BreakKind.cala || (assignments[o.id]?.isNotEmpty ?? false)) continue;
+      if (!tryAssign(o)) pendingCala.add(o);
+    }
+    for (final o in order) {
+      if (dk(o) == BreakKind.cala || (assignments[o.id]?.isNotEmpty ?? false)) continue;
+      if (tryAssign(o)) continue;
+      if (tryCover(o)) continue;
+      fallbackBrak(o);
+    }
+    for (final o in pendingCala) {
+      if (assignments[o.id]?.isNotEmpty ?? false) continue;
+      if (tryAssign(o)) continue;
+      if (tryAssign(o, allowA11Cala: true)) continue;
+      if (tryCover(o)) continue;
+      fallbackBrak(o);
+    }
   }
 
   // 1b. PASS NAPRAWCZY (eviction 1-poziomowy): dla BRAK-obiegu spróbuj
@@ -549,7 +841,8 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {PlanOpt
       break;
     }
     if (nextCut != null) {
-      final retry = planBreaks(obiegi, reserves, opts: opts.withForced({nextCut.id: BreakKind.polowka}));
+      final retry = planBreaks(obiegi, reserves,
+          opts: opts.withForced({nextCut.id: BreakKind.polowka}, deadline: planDeadline));
       final retryBrak = obiegi.where((o) => !(retry.assignments[o.id] ?? []).any((a) => a.reserveId != null)).length;
       if (retryBrak < brakNow) return retry;
     }
@@ -654,10 +947,58 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {PlanOpt
     }
   }
 
+  // R20b — uwzględnij bufor przy rozplanowaniu: gdy kolejna podmiana
+  // rezerwowego wymaga ciasnego przeskoku na drugi peron, przesuń ją na
+  // inny slot TEGO SAMEGO obiegu (ta sama stacja/rodzaj/rezerwowy), który
+  // poszerza okno — bez zmiany obciążenia/pokrycia. Best-effort: gdy nie ma
+  // wolnego slotu rozwiązującego ciasnotę, zostaje (oznaczona ⚠ niżej).
+  final xfer = opts.xferBufferMin * 60;
+  if (xfer > 0) {
+    final byRes = <String, List<BreakAssignment>>{};
+    for (final list in assignments.values) {
+      for (final a in list) {
+        if (a.reserveId != null) (byRes[a.reserveId!] ??= []).add(a);
+      }
+    }
+    for (final jobs in byRes.values) {
+      jobs.sort((a, b) => a.startT.compareTo(b.startT));
+      for (var i = 1; i < jobs.length; i++) {
+        final prev = jobs[i - 1];
+        final cur = jobs[i];
+        final next = i + 1 < jobs.length ? jobs[i + 1] : null;
+        if (cur.station == BreakStation.a1 || cur.station == BreakStation.a23 || cur.manual) continue;
+        final handoverDir = returnsOppositeTrack(prev.kind) ? prev.dir.opposite : prev.dir;
+        final prevEnd = prev.endT;
+        if (!(cur.dir != handoverDir && cur.startT - prevEnd <= xfer)) continue;
+        final o = obiegi.where((x) => x.id == cur.obiegId).firstOrNull;
+        if (o == null || (assignments[o.id]?.length ?? 0) != 1) continue;
+        final others = jobs.where((j) => j != cur).map((j) => (s: j.startT, e: j.endT)).toList();
+        final cw = coverWindow(o, cur.kind);
+        final cands = candidateSlots(o, cur.kind, cw.floor, cw.hi)
+            .where((s) => s.station == cur.station && s.startT >= prevEnd)
+            .toList()
+          ..sort((a, b) => (a.startT - cur.startT).abs().compareTo((b.startT - cur.startT).abs()));
+        for (final ns in cands) {
+          final nS = ns.startT;
+          final nE = ns.endT;
+          if (others.any((j) => nS < j.e && j.s < nE)) continue;
+          if (!(ns.dir == handoverDir || nS - prevEnd > xfer)) continue;
+          if (next != null && next.station != BreakStation.a1 && next.station != BreakStation.a23) {
+            final hd2 = returnsOppositeTrack(ns.kind) ? ns.dir.opposite : ns.dir;
+            if (next.dir != hd2 && next.startT - nE <= xfer) continue;
+          }
+          final idx = assignments[cur.obiegId]!.indexOf(cur);
+          assignments[cur.obiegId]![idx] = cur.copyWith(startT: nS, dir: ns.dir, durationMin: ns.durationMin);
+          jobs[i] = assignments[cur.obiegId]![idx];
+          break;
+        }
+      }
+    }
+  }
+
   // R20 — wykrycie "łapania pociągu z drugiej strony peronu": rezerwowy
   // oddaje pociąg (koniec poprzedniej podmiany) → musi przejść na drugi
   // peron → zdążyć na wsiadanie do następnej, w oknie ≤ bufor.
-  final xfer = opts.xferBufferMin * 60;
   final jobsByRes = <String, List<BreakAssignment>>{};
   for (final list in assignments.values) {
     for (final a in list) {
@@ -669,6 +1010,8 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {PlanOpt
     for (var i = 1; i < jobs.length; i++) {
       final prev = jobs[i - 1];
       final cur = jobs[i];
+      // Krańcówki (A1, A23): oba kierunki odjeżdżają z krańca, pociąg i tak
+      // tam zawraca — nie ma "przeskoku na drugi tor".
       if (cur.station == BreakStation.a1 || cur.station == BreakStation.a23) continue;
       final handoverDir = returnsOppositeTrack(prev.kind) ? prev.dir.opposite : prev.dir;
       final gap = cur.startT - prev.endT;

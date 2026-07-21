@@ -32,6 +32,17 @@ class ReliefScheduleAdapter {
     return result;
   }
 
+  /// Czy którykolwiek przystanek obiegu ma notatkę o sprzątaniu/odstawieniu
+  /// (zamiast zwykłego zjazdu na STP) — dotyczy tylko obiegów S/D.
+  bool _hasCleaningNote(List<TrainRun> runs) {
+    for (final run in runs) {
+      for (final stop in run.stopTimes) {
+        if (stop.note != null && stop.note!.toLowerCase().contains('sprz')) return true;
+      }
+    }
+    return false;
+  }
+
   ObiegType _classify(String id) {
     if (id.startsWith('S')) return ObiegType.s;
     if (id.startsWith('D')) return ObiegType.d;
@@ -94,9 +105,12 @@ class ReliefScheduleAdapter {
     final lastT = events.last.t;
     final loops = _countLoops2nd(events, lapSec, entry2nd, lastT);
 
+    final type = _classify(id);
+    final cleaning = type != ObiegType.full && _hasCleaningNote(runs);
+
     return ReliefObieg(
       id: id,
-      type: _classify(id),
+      type: type,
       events: events,
       firstT: events.first.t,
       lastT: lastT,
@@ -105,6 +119,7 @@ class ReliefScheduleAdapter {
       lapSec: lapSec,
       throughShift: lastT >= _reliefOnLine,
       entry2nd: entry2nd,
+      cleaning: cleaning,
     );
   }
 
