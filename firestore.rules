@@ -35,12 +35,12 @@ service cloud.firestore {
                     && (
                       (request.auth.uid == userId
                         && request.resource.data.role == resource.data.role
-                        && request.resource.data.approved == resource.data.get('approved', true)
-                        && request.resource.data.firstName == resource.data.get('firstName', '')
-                        && request.resource.data.lastName == resource.data.get('lastName', '')
-                        && request.resource.data.serviceNumber == resource.data.get('serviceNumber', '')
-                        && request.resource.data.licenseNumber == resource.data.get('licenseNumber', '')
-                        && request.resource.data.licenseStatus == resource.data.get('licenseStatus', ''))
+                        && request.resource.data.get('approved', true) == resource.data.get('approved', true)
+                        && request.resource.data.get('firstName', '') == resource.data.get('firstName', '')
+                        && request.resource.data.get('lastName', '') == resource.data.get('lastName', '')
+                        && request.resource.data.get('serviceNumber', '') == resource.data.get('serviceNumber', '')
+                        && request.resource.data.get('licenseNumber', '') == resource.data.get('licenseNumber', '')
+                        && request.resource.data.get('licenseStatus', '') == resource.data.get('licenseStatus', ''))
                       || isAdmin()
                     );
     }
