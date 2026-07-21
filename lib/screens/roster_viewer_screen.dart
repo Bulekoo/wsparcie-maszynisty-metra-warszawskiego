@@ -48,12 +48,70 @@ class _RosterViewerScreenState extends State<RosterViewerScreen> {
           ? const Center(
               child: Text('Ten grafik nie zawiera żadnych plików', style: TextStyle(color: Colors.white)),
             )
-          : PageView.builder(
-              controller: _pageController,
-              itemCount: pages.length,
-              onPageChanged: (index) => setState(() => _currentPage = index),
-              itemBuilder: (context, index) => _RosterPageView(page: pages[index]),
+          : Stack(
+              children: [
+                PageView.builder(
+                  controller: _pageController,
+                  itemCount: pages.length,
+                  onPageChanged: (index) => setState(() => _currentPage = index),
+                  itemBuilder: (context, index) => _RosterPageView(page: pages[index]),
+                ),
+                // Powiększanie zdjęcia (InteractiveViewer) przechwytuje gesty
+                // przeciągania, więc przełączanie stron między nimi wymaga
+                // osobnych przycisków zamiast przesuwania palcem.
+                if (pages.length > 1) ...[
+                  if (_currentPage > 0)
+                    Positioned(
+                      left: 8,
+                      top: 0,
+                      bottom: 0,
+                      child: Center(
+                        child: _PageNavButton(
+                          icon: Icons.chevron_left,
+                          onPressed: () => _pageController.previousPage(
+                            duration: const Duration(milliseconds: 200),
+                            curve: Curves.easeOut,
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (_currentPage < pages.length - 1)
+                    Positioned(
+                      right: 8,
+                      top: 0,
+                      bottom: 0,
+                      child: Center(
+                        child: _PageNavButton(
+                          icon: Icons.chevron_right,
+                          onPressed: () => _pageController.nextPage(
+                            duration: const Duration(milliseconds: 200),
+                            curve: Curves.easeOut,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ],
             ),
+    );
+  }
+}
+
+class _PageNavButton extends StatelessWidget {
+  final IconData icon;
+  final VoidCallback onPressed;
+
+  const _PageNavButton({required this.icon, required this.onPressed});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.black45,
+      shape: const CircleBorder(),
+      child: IconButton(
+        icon: Icon(icon, color: Colors.white),
+        onPressed: onPressed,
+      ),
     );
   }
 }

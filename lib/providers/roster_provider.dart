@@ -39,7 +39,7 @@ class RosterProvider extends ChangeNotifier {
       await loadRosters();
       return true;
     } catch (e) {
-      errorMessage = 'Nie udało się wgrać grafiku (tylko administrator może dodawać)';
+      errorMessage = 'Nie udało się wgrać grafiku. Spróbuj ponownie.';
       notifyListeners();
       return false;
     }
