@@ -20,7 +20,7 @@ class DatabaseHelper {
       databaseFactory = databaseFactoryFfiWeb;
       return openDatabase(
         'maszynista_metra.db',
-        version: 4,
+        version: 5,
         onCreate: _onCreate,
         onUpgrade: (db, oldVersion, newVersion) async {
           await _dropAll(db);
@@ -114,6 +114,8 @@ class DatabaseHelper {
         confirmationDate TEXT NOT NULL,
         actualSeconds INTEGER NOT NULL,
         deltaSeconds INTEGER NOT NULL,
+        shiftId TEXT,
+        stationName TEXT NOT NULL DEFAULT '',
         FOREIGN KEY (runId) REFERENCES train_runs (id)
       )
     ''');
@@ -130,7 +132,8 @@ class DatabaseHelper {
         severity TEXT NOT NULL,
         location TEXT NOT NULL,
         description TEXT NOT NULL,
-        synced INTEGER NOT NULL DEFAULT 0
+        synced INTEGER NOT NULL DEFAULT 0,
+        shiftId TEXT
       )
     ''');
 

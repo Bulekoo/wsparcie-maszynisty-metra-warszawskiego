@@ -12,4 +12,15 @@ class IncidentRepository {
     final rows = await db.query('incidents', orderBy: 'timestamp DESC');
     return rows.map(Incident.fromMap).toList();
   }
+
+  Future<List<Incident>> getIncidentsForShift(String shiftId) async {
+    final db = await DatabaseHelper.instance.database;
+    final rows = await db.query(
+      'incidents',
+      where: 'shiftId = ?',
+      whereArgs: [shiftId],
+      orderBy: 'timestamp',
+    );
+    return rows.map(Incident.fromMap).toList();
+  }
 }

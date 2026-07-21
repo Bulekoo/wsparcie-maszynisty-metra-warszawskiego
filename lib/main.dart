@@ -10,6 +10,7 @@ import 'providers/directory_provider.dart';
 import 'providers/incident_provider.dart';
 import 'providers/roster_provider.dart';
 import 'providers/schedule_provider.dart';
+import 'providers/shift_provider.dart';
 import 'screens/auth_gate.dart';
 
 Future<void> main() async {
@@ -32,6 +33,7 @@ class MaszynistaApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => IncidentProvider()..loadIncidents()),
         ChangeNotifierProvider(create: (_) => ChecklistProvider()..loadChecklists()),
         ChangeNotifierProvider(create: (_) => RosterProvider()),
+        ChangeNotifierProvider(create: (_) => ShiftProvider()),
       ],
       child: MaterialApp(
         title: 'Maszynista Metra',

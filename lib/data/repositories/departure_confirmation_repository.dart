@@ -14,6 +14,8 @@ class DepartureConfirmationRepository {
     required int stopSequence,
     required int actualSeconds,
     required int deltaSeconds,
+    required String stationName,
+    String? shiftId,
   }) async {
     final db = await DatabaseHelper.instance.database;
     await db.insert(
@@ -24,6 +26,8 @@ class DepartureConfirmationRepository {
         confirmationDate: todayKey(),
         actualSeconds: actualSeconds,
         deltaSeconds: deltaSeconds,
+        shiftId: shiftId,
+        stationName: stationName,
       ).toMap(),
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
@@ -43,5 +47,17 @@ class DepartureConfirmationRepository {
       result[c.stopSequence] = c;
     }
     return result;
+  }
+
+  /// Zwraca wszystkie potwierdzenia zarejestrowane podczas danej zmiany, w kolejności chronologicznej.
+  Future<List<DepartureConfirmation>> getConfirmationsForShift(String shiftId) async {
+    final db = await DatabaseHelper.instance.database;
+    final rows = await db.query(
+      'departure_confirmations',
+      where: 'shiftId = ?',
+      whereArgs: [shiftId],
+      orderBy: 'actualSeconds',
+    );
+    return rows.map(DepartureConfirmation.fromMap).toList();
   }
 }

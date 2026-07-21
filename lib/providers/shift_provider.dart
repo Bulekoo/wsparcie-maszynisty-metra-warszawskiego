@@ -1,0 +1,118 @@
+import 'package:flutter/foundation.dart';
+import 'package:intl/intl.dart';
+
+import '../data/repositories/departure_confirmation_repository.dart';
+import '../data/repositories/incident_repository.dart';
+import '../data/repositories/shift_repository.dart';
+import '../models/incident.dart';
+import '../models/shift.dart';
+import '../models/user_role.dart';
+
+class ShiftProvider extends ChangeNotifier {
+  final _repository = ShiftRepository();
+  final _confirmationRepo = DepartureConfirmationRepository();
+  final _incidentRepo = IncidentRepository();
+  static final _timeFormat = DateFormat('HH:mm:ss');
+
+  Shift? activeShift;
+  bool isLoading = false;
+  String? errorMessage;
+
+  Future<void> loadActiveShift(String uid) async {
+    isLoading = true;
+    notifyListeners();
+    try {
+      activeShift = await _repository.getActiveShiftForUser(uid);
+    } catch (e) {
+      errorMessage = 'Nie udało się wczytać aktywnej służby';
+    }
+    isLoading = false;
+    notifyListeners();
+  }
+
+  Future<bool> startShift({
+    required String uid,
+    required String driverName,
+    required UserRole role,
+    required int lineId,
+    required String lineName,
+    String? dayTypeCode,
+    String? obiegNumber,
+    String? trainNumber,
+    int? preChecklistDone,
+    int? preChecklistTotal,
+  }) async {
+    errorMessage = null;
+    try {
+      final id = await _repository.startShift(
+        uid: uid,
+        driverName: driverName,
+        role: role,
+        lineId: lineId,
+        lineName: lineName,
+        dayTypeCode: dayTypeCode,
+        obiegNumber: obiegNumber,
+        trainNumber: trainNumber,
+        preChecklistDone: preChecklistDone,
+        preChecklistTotal: preChecklistTotal,
+      );
+      activeShift = await _repository.getShift(id);
+      notifyListeners();
+      return true;
+    } catch (e) {
+      errorMessage = 'Nie udało się rozpocząć służby';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<Shift?> endShift({int? postChecklistDone, int? postChecklistTotal}) async {
+    final shift = activeShift;
+    if (shift == null) return null;
+    errorMessage = null;
+    try {
+      final confirmations = await _confirmationRepo.getConfirmationsForShift(shift.id);
+      final departures = confirmations
+          .map((c) => ShiftDeparture(
+                stationName: c.stationName,
+                scheduledLabel: _timeFormat.format(
+                  DateTime(2000).add(
+                    Duration(seconds: (c.actualSeconds - c.deltaSeconds) % 86400),
+                  ),
+                ),
+                actualLabel: _timeFormat.format(
+                  DateTime(2000).add(Duration(seconds: c.actualSeconds % 86400)),
+                ),
+                deltaSeconds: c.deltaSeconds,
+              ))
+          .toList();
+
+      final localIncidents = await _incidentRepo.getIncidentsForShift(shift.id);
+      final incidents = localIncidents
+          .map((i) => ShiftIncidentSummary(
+                categoryLabel: i.category.label,
+                severityLabel: i.severity.label,
+                location: i.location,
+                description: i.description,
+                timestamp: i.timestamp,
+              ))
+          .toList();
+
+      await _repository.endShift(
+        shiftId: shift.id,
+        departures: departures,
+        incidents: incidents,
+        postChecklistDone: postChecklistDone,
+        postChecklistTotal: postChecklistTotal,
+      );
+      final ended = await _repository.getShift(shift.id);
+      activeShift = null;
+      notifyListeners();
+      return ended;
+    } catch (e) {
+      errorMessage = 'Nie udało się zakończyć służby';
+      notifyListeners();
+      return null;
+    }
+  }
+}

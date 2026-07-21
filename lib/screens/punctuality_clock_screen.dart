@@ -10,6 +10,7 @@ import '../models/obieg_type.dart';
 import '../models/stop_time.dart';
 import '../models/train_run.dart';
 import '../providers/schedule_provider.dart';
+import '../providers/shift_provider.dart';
 
 class PunctualityClockScreen extends StatefulWidget {
   const PunctualityClockScreen({super.key});
@@ -104,11 +105,17 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     final delta = _deltaSeconds;
     if (run?.id == null || stop == null || delta == null) return;
 
+    final schedule = context.read<ScheduleProvider>();
+    final stationName = schedule.stationName(stop.stationCode);
+    final shiftId = context.read<ShiftProvider>().activeShift?.id;
+
     await _confirmationRepo.confirmDeparture(
       runId: run!.id!,
       stopSequence: stop.sequence,
       actualSeconds: _nowSeconds,
       deltaSeconds: delta,
+      stationName: stationName,
+      shiftId: shiftId,
     );
     if (!mounted) return;
 
@@ -118,10 +125,14 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       confirmationDate: DepartureConfirmationRepository.todayKey(),
       actualSeconds: _nowSeconds,
       deltaSeconds: delta,
+      stationName: stationName,
+      shiftId: shiftId,
     );
 
-    // Automatyczny wybór kolejnego przystanku, żeby maszynista mógł od razu
-    // potwierdzić następny odjazd bez dodatkowego szukania na liście.
+    // Automatyczny wybór kolejnego przystanku w tym samym kursie, żeby
+    // maszynista mógł od razu potwierdzić następny odjazd bez dodatkowego
+    // szukania na liście. Jeśli to był ostatni przystanek kursu —
+    // przechodzimy do pierwszego przystanku kolejnego kursu na tym obiegu.
     final stops = run.stopTimes;
     final currentIndex = stops.indexWhere((s) => s.sequence == stop.sequence);
     StopTime? nextStop;
@@ -132,10 +143,32 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       }
     }
 
-    setState(() {
-      _confirmations = {..._confirmations, stop.sequence: confirmed};
-      _selectedStop = nextStop;
-    });
+    if (nextStop != null) {
+      setState(() {
+        _confirmations = {..._confirmations, stop.sequence: confirmed};
+        _selectedStop = nextStop;
+      });
+    } else {
+      final runs = schedule.runsForObieg;
+      final runIndex = runs.indexWhere((r) => r.id == run.id);
+      final nextRun = (runIndex != -1 && runIndex + 1 < runs.length) ? runs[runIndex + 1] : null;
+      final nextRunFirstStop = nextRun?.stopTimes.firstWhere(
+        (s) => s.scheduledSeconds != null,
+        orElse: () => nextRun.stopTimes.first,
+      );
+
+      setState(() {
+        if (nextRun != null) {
+          _selectedRun = nextRun;
+          _selectedStop = nextRunFirstStop;
+          _confirmations = {};
+        } else {
+          _confirmations = {..._confirmations, stop.sequence: confirmed};
+          _selectedStop = null;
+        }
+      });
+      if (nextRun != null) _loadConfirmations(nextRun);
+    }
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('Potwierdzono odjazd — ${_shortDeltaLabel(delta)}')),

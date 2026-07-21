@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../models/incident.dart';
 import '../providers/incident_provider.dart';
+import '../providers/shift_provider.dart';
 
 class IncidentFormScreen extends StatefulWidget {
   const IncidentFormScreen({super.key});
@@ -36,6 +37,7 @@ class _IncidentFormScreenState extends State<IncidentFormScreen> {
       severity: _severity,
       location: _locationController.text.trim(),
       description: _descriptionController.text.trim(),
+      shiftId: context.read<ShiftProvider>().activeShift?.id,
     );
 
     await context.read<IncidentProvider>().addIncident(incident);

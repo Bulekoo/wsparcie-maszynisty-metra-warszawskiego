@@ -38,6 +38,7 @@ class Incident {
   final String location;
   final String description;
   final bool synced;
+  final String? shiftId;
 
   Incident({
     this.id,
@@ -47,6 +48,7 @@ class Incident {
     required this.location,
     required this.description,
     this.synced = false,
+    this.shiftId,
   });
 
   Map<String, dynamic> toMap() => {
@@ -57,6 +59,7 @@ class Incident {
         'location': location,
         'description': description,
         'synced': synced ? 1 : 0,
+        'shiftId': shiftId,
       };
 
   factory Incident.fromMap(Map<String, dynamic> map) => Incident(
@@ -67,5 +70,6 @@ class Incident {
         location: map['location'] as String,
         description: map['description'] as String,
         synced: (map['synced'] as int) == 1,
+        shiftId: map['shiftId'] as String?,
       );
 }

@@ -5,12 +5,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 
 import 'package:maszynista_metra/providers/auth_provider.dart';
+import 'package:maszynista_metra/providers/shift_provider.dart';
 import 'package:maszynista_metra/screens/auth_gate.dart';
 import 'package:maszynista_metra/services/auth_service.dart';
 
 Widget _wrap(AuthProvider authProvider) {
-  return ChangeNotifierProvider<AuthProvider>.value(
-    value: authProvider,
+  return MultiProvider(
+    providers: [
+      ChangeNotifierProvider<AuthProvider>.value(value: authProvider),
+      ChangeNotifierProvider(create: (_) => ShiftProvider()),
+    ],
     child: const MaterialApp(home: AuthGate()),
   );
 }
