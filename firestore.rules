@@ -19,18 +19,15 @@ service cloud.firestore {
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('approved', true) == true;
     }
 
-    // Profil użytkownika: każdy zalogowany może odczytać i utworzyć własny
-    // dokument (rola domyślna "maszynista", nowe konto nie jest zatwierdzone).
-    // Sam użytkownik może edytować swoje dane, ale nie zmienić sobie roli ani
-    // samodzielnie się zatwierdzić — to robi administrator z panelu
-    // administracyjnego, który ma pełny dostęp do odczytu/zapisu wszystkich kont.
+    // Profil użytkownika: samodzielna rejestracja jest wyłączona — konta
+    // zakłada wyłącznie administrator (patrz AccountProvisioningService), od
+    // razu zatwierdzone, z wymuszoną zmianą hasła tymczasowego. Sam
+    // użytkownik może odczytać i edytować swoje dane, ale nie zmienić sobie
+    // roli ani samodzielnie się zatwierdzić.
     match /users/{userId} {
       allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
       allow list: if isAdmin();
-      allow create: if request.auth != null
-                    && request.auth.uid == userId
-                    && request.resource.data.role == 'maszynista'
-                    && request.resource.data.approved == false;
+      allow create: if isAdmin();
       allow update: if request.auth != null
                     && (
                       (request.auth.uid == userId
@@ -38,6 +35,20 @@ service cloud.firestore {
                         && request.resource.data.approved == resource.data.get('approved', true))
                       || isAdmin()
                     );
+    }
+
+    // Mapowanie "numer służbowy -> aktualny e-mail logowania" dla kont
+    // zakładanych przez administratora (patrz AccountProvisioningService).
+    // Musi być czytelne BEZ zalogowania — ekran logowania odczytuje je, żeby
+    // zamienić wpisany numer służbowy na e-mail do Firebase Auth, zanim
+    // użytkownik jeszcze się zaloguje. Nie ma tu nic wrażliwego poza samym
+    // adresem e-mail powiązanym z numerem służbowym. Zapisuje właściciel
+    // konta (np. po dodaniu prawdziwego maila) albo administrator.
+    match /login_lookup/{serviceNumber} {
+      allow read: if true;
+      allow create: if isAdmin();
+      allow update: if request.auth != null &&
+        (resource.data.uid == request.auth.uid || isAdmin());
     }
 
     // Wspólny spis telefonów (jeden dokument z listą kontaktów). Czytają
@@ -82,6 +93,19 @@ service cloud.firestore {
     // administrator (w rzeczywistości robi to dyspozytor, który nie ma
     // dostępu do aplikacji).
     match /train_order_swaps/{docId} {
+      allow read: if isApproved();
+      allow write: if isInstruktorOrAdmin();
+    }
+
+    // Płachty (dzienny podział drużyn i stacji manewrowych) — czyta każdy
+    // zatwierdzony użytkownik (np. maszynista sprawdzający swoją drużynę),
+    // edytuje wyłącznie instruktor/administrator.
+    match /crew_rosters/{docId} {
+      allow read: if isApproved();
+      allow write: if isInstruktorOrAdmin();
+    }
+
+    match /relief_rosters/{docId} {
       allow read: if isApproved();
       allow write: if isInstruktorOrAdmin();
     }

@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/user_role.dart';
+import '../utils/service_number_login.dart';
 
 class AppUser {
   final String uid;
@@ -13,6 +16,8 @@ class AppUser {
   final String licenseNumber;
   final String phoneNumber;
   final bool approved;
+  final bool mustChangePassword;
+  final String recoveryEmail;
 
   AppUser({
     required this.uid,
@@ -24,21 +29,29 @@ class AppUser {
     this.licenseNumber = '',
     this.phoneNumber = '',
     this.approved = true,
+    this.mustChangePassword = false,
+    this.recoveryEmail = '',
   });
 
   bool get hasProfileData => firstName.isNotEmpty || lastName.isNotEmpty;
 
   String get displayName => hasProfileData ? '$firstName $lastName'.trim() : email;
+
+  /// Konto założone przez administratora z listy kontaktów loguje się
+  /// numerem służbowym, a Firebase Auth ma pod spodem pseudo-e-mail w tej
+  /// domenie — dopóki właściciel nie doda i nie potwierdzi prawdziwego maila,
+  /// przypomnienie hasła nie zadziała (patrz AddRecoveryEmailScreen).
+  bool get hasProvisionedLogin => email.endsWith('@$pseudoEmailDomain');
 }
 
-/// Warstwa nad Firebase Auth + Firestore. Rola użytkownika trzymana jest
-/// w dokumencie `users/{uid}` (pole `role`) — nowi użytkownicy dostają
-/// domyślnie rolę "maszynista"; zmienia ją administrator w panelu.
+/// Warstwa nad Firebase Auth + Firestore. Samodzielna rejestracja jest
+/// wyłączona — jedyny sposób założenia konta to AccountProvisioningService
+/// (Panel administratora), więc tu zostało tylko logowanie i zarządzanie
+/// istniejącym kontem. Rola użytkownika trzymana jest w dokumencie
+/// `users/{uid}` (pole `role`); zmienia ją administrator w panelu.
 ///
-/// Nowo zarejestrowane konto ma `approved: false` — dostęp do aplikacji
-/// odblokowuje dopiero administrator (AuthGate pokazuje ekran oczekiwania).
-/// Konta istniejące sprzed wprowadzenia tej flagi (bez pola `approved`
-/// w dokumencie) są traktowane jako już zatwierdzone.
+/// Konta istniejące sprzed wprowadzenia flagi `approved` (bez tego pola w
+/// dokumencie) są traktowane jako już zatwierdzone.
 class AuthService {
   AuthService({FirebaseAuth? auth, FirebaseFirestore? firestore})
       : _auth = auth ?? FirebaseAuth.instance,
@@ -54,23 +67,6 @@ class AuthService {
   Future<AppUser> signIn(String email, String password) async {
     final credential = await _auth.signInWithEmailAndPassword(email: email, password: password);
     return _loadAppUser(credential.user!);
-  }
-
-  Future<AppUser> register(String email, String password) async {
-    final credential = await _auth.createUserWithEmailAndPassword(email: email, password: password);
-    final user = credential.user!;
-    await _firestore.collection('users').doc(user.uid).set({
-      'email': user.email,
-      'role': UserRole.maszynista.code,
-      'approved': false,
-      'createdAt': FieldValue.serverTimestamp(),
-    });
-    return AppUser(
-      uid: user.uid,
-      email: user.email ?? email,
-      role: UserRole.maszynista,
-      approved: false,
-    );
   }
 
   Future<void> signOut() => _auth.signOut();
@@ -92,11 +88,26 @@ class AuthService {
     );
     await user.reauthenticateWithCredential(credential);
     await user.updatePassword(newPassword);
+    // Konta zakładane przez administratora z hasłem tymczasowym mają tę flagę
+    // ustawioną na true — po udanej zmianie hasła już nie blokujemy dostępu.
+    await _firestore.collection('users').doc(user.uid).update({'mustChangePassword': false});
   }
 
   Future<AppUser?> loadCurrentAppUser() async {
     final user = _auth.currentUser;
     if (user == null) return null;
+    return _loadAppUser(user);
+  }
+
+  /// Wysyła link weryfikacyjny na prawdziwy adres e-mail i zapisuje go w
+  /// profilu — od tego momentu login numerem służbowym nadal działa
+  /// (Firebase nie zmienia faktycznego e-maila konta, dopóki użytkownik nie
+  /// kliknie linku), ale wpis w profilu daje znać, że e-mail do
+  /// przypomnienia hasła już czeka na potwierdzenie.
+  Future<AppUser> addRecoveryEmail(String newEmail) async {
+    final user = _auth.currentUser!;
+    await user.verifyBeforeUpdateEmail(newEmail);
+    await _firestore.collection('users').doc(user.uid).update({'recoveryEmail': newEmail});
     return _loadAppUser(user);
   }
 
@@ -119,19 +130,46 @@ class AuthService {
   }
 
   Future<AppUser> _loadAppUser(User user) async {
-    final doc = await _firestore.collection('users').doc(user.uid).get();
+    // Offline (np. pod ziemią) reload po prostu się nie uda — zostajemy przy
+    // ostatnio znanym, lokalnie zapamiętanym stanie konta, zamiast wywalać
+    // cały ekran logowania na braku sieci.
+    try {
+      await user.reload();
+    } catch (_) {
+      // ignorujemy — patrz komentarz wyżej
+    }
+    final refreshedUser = _auth.currentUser ?? user;
+
+    final doc = await _firestore.collection('users').doc(refreshedUser.uid).get();
     final data = doc.data() ?? {};
     final role = UserRoleCode.fromCode(data['role'] as String?);
+    final serviceNumber = data['serviceNumber'] as String? ?? '';
+    final recoveryEmail = data['recoveryEmail'] as String? ?? '';
+
+    // Użytkownik kliknął link weryfikacyjny wysłany przez addRecoveryEmail —
+    // Firebase już zmienił faktyczny e-mail konta. Zaktualizuj mapowanie
+    // numeru służbowego, żeby kolejne logowanie trafiało pod nowy adres.
+    if (recoveryEmail.isNotEmpty &&
+        refreshedUser.email == recoveryEmail &&
+        serviceNumber.isNotEmpty) {
+      unawaited(_firestore.collection('login_lookup').doc(serviceNumber).set(
+        {'uid': refreshedUser.uid, 'email': recoveryEmail},
+        SetOptions(merge: true),
+      ));
+    }
+
     return AppUser(
-      uid: user.uid,
-      email: user.email ?? '',
+      uid: refreshedUser.uid,
+      email: refreshedUser.email ?? '',
       role: role,
       firstName: data['firstName'] as String? ?? '',
       lastName: data['lastName'] as String? ?? '',
-      serviceNumber: data['serviceNumber'] as String? ?? '',
+      serviceNumber: serviceNumber,
       licenseNumber: data['licenseNumber'] as String? ?? '',
       phoneNumber: data['phoneNumber'] as String? ?? '',
       approved: data['approved'] as bool? ?? true,
+      mustChangePassword: data['mustChangePassword'] as bool? ?? false,
+      recoveryEmail: recoveryEmail,
     );
   }
 }

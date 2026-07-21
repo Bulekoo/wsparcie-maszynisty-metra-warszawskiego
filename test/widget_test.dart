@@ -32,7 +32,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Maszynista Metra'), findsOneWidget);
-    expect(find.text('E-mail'), findsOneWidget);
+    expect(find.text('E-mail lub numer służbowy'), findsOneWidget);
     expect(find.text('Hasło'), findsOneWidget);
   });
 

@@ -37,8 +37,6 @@ class AuthProvider extends ChangeNotifier {
 
   Future<bool> signIn(String email, String password) => _submit(() => _authService.signIn(email, password));
 
-  Future<bool> register(String email, String password) => _submit(() => _authService.register(email, password));
-
   Future<bool> updateProfile({
     required String firstName,
     required String lastName,
@@ -105,6 +103,7 @@ class AuthProvider extends ChangeNotifier {
         currentPassword: currentPassword,
         newPassword: newPassword,
       );
+      appUser = await _authService.loadCurrentAppUser();
       isSubmitting = false;
       notifyListeners();
       return true;
@@ -118,6 +117,9 @@ class AuthProvider extends ChangeNotifier {
       return false;
     }
   }
+
+  Future<bool> addRecoveryEmail(String newEmail) =>
+      _submit(() => _authService.addRecoveryEmail(newEmail));
 
   /// Ponownie wczytuje dane konta z Firestore (np. by sprawdzić, czy
   /// administrator już zatwierdził dostęp). Zwraca true, jeśli konto jest

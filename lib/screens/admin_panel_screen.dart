@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'admin_provision_accounts_screen.dart';
 import 'admin_users_screen.dart';
 import 'directory_screen.dart';
 import 'roster_screen.dart';
@@ -23,6 +24,20 @@ class AdminPanelScreen extends StatelessWidget {
               onTap: () => Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => const AdminUsersScreen()),
+              ),
+            ),
+          ),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.person_add),
+              title: const Text('Zakładanie kont z listy kontaktów'),
+              subtitle: const Text(
+                'Utwórz login (numer służbowy) i hasło tymczasowe dla osób ze spisu telefonów',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const AdminProvisionAccountsScreen()),
               ),
             ),
           ),

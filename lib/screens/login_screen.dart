@@ -3,7 +3,11 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/auth_provider.dart';
+import '../utils/service_number_login.dart';
 
+/// Samodzielna rejestracja jest wyłączona — konta zakłada wyłącznie
+/// administrator (Panel administratora -> Zakładanie kont z listy
+/// kontaktów), więc ten ekran obsługuje tylko logowanie.
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
@@ -15,7 +19,6 @@ class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
-  bool _isRegisterMode = false;
 
   @override
   void dispose() {
@@ -26,17 +29,12 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _submit(AuthProvider auth) async {
     if (!_formKey.currentState!.validate()) return;
-    final email = _emailController.text.trim();
-    final password = _passwordController.text;
-    final success = _isRegisterMode
-        ? await auth.register(email, password)
-        : await auth.signIn(email, password);
+    final identifier = await resolveLoginIdentifier(_emailController.text);
+    final success = await auth.signIn(identifier, _passwordController.text);
     if (success) {
       TextInput.finishAutofillContext();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(_isRegisterMode ? 'Konto utworzone' : 'Zalogowano')),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Zalogowano')));
       }
     }
   }
@@ -119,11 +117,13 @@ class _LoginScreenState extends State<LoginScreen> {
                       children: [
                         TextFormField(
                           controller: _emailController,
-                          decoration: const InputDecoration(labelText: 'E-mail'),
-                          keyboardType: TextInputType.emailAddress,
+                          decoration: const InputDecoration(
+                            labelText: 'E-mail lub numer służbowy',
+                          ),
                           autofillHints: const [AutofillHints.username, AutofillHints.email],
-                          validator: (v) =>
-                              (v == null || v.trim().isEmpty) ? 'Podaj e-mail' : null,
+                          validator: (v) => (v == null || v.trim().isEmpty)
+                              ? 'Podaj e-mail lub numer służbowy'
+                              : null,
                         ),
                         const SizedBox(height: 16),
                         TextFormField(
@@ -131,21 +131,18 @@ class _LoginScreenState extends State<LoginScreen> {
                           decoration: const InputDecoration(labelText: 'Hasło'),
                           obscureText: true,
                           autofillHints: const [AutofillHints.password],
-                          validator: (v) => (v == null || v.length < 6)
-                              ? 'Hasło musi mieć min. 6 znaków'
-                              : null,
+                          validator: (v) => (v == null || v.isEmpty) ? 'Podaj hasło' : null,
                         ),
                       ],
                     ),
                   ),
-                  if (!_isRegisterMode)
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
-                        onPressed: auth.isSubmitting ? null : () => _showResetPasswordDialog(auth),
-                        child: const Text('Zapomniałeś hasła?'),
-                      ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: auth.isSubmitting ? null : () => _showResetPasswordDialog(auth),
+                      child: const Text('Zapomniałeś hasła?'),
                     ),
+                  ),
                   if (auth.errorMessage != null) ...[
                     const SizedBox(height: 16),
                     Text(
@@ -157,22 +154,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   const SizedBox(height: 24),
                   FilledButton(
                     onPressed: auth.isSubmitting ? null : () => _submit(auth),
-                    child: Text(
-                      auth.isSubmitting
-                          ? 'Proszę czekać...'
-                          : (_isRegisterMode ? 'Utwórz konto' : 'Zaloguj się'),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextButton(
-                    onPressed: auth.isSubmitting
-                        ? null
-                        : () => setState(() => _isRegisterMode = !_isRegisterMode),
-                    child: Text(
-                      _isRegisterMode
-                          ? 'Masz już konto? Zaloguj się'
-                          : 'Nie masz konta? Zarejestruj się',
-                    ),
+                    child: Text(auth.isSubmitting ? 'Proszę czekać...' : 'Zaloguj się'),
                   ),
                 ],
               ),
