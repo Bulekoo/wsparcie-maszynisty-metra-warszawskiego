@@ -132,25 +132,26 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
         ),
-        bottom: appUser == null
-            ? null
-            : PreferredSize(
-                preferredSize: const Size.fromHeight(20),
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: GestureDetector(
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => const ProfileScreen()),
-                    ),
-                    child: Text(
-                      '${appUser.displayName} · ${appUser.role.label}',
-                      style: const TextStyle(fontSize: 12, decoration: TextDecoration.underline),
-                    ),
-                  ),
-                ),
-              ),
         actions: [
+          if (appUser != null)
+            GestureDetector(
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const ProfileScreen()),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(appUser.displayName, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                  Text(
+                    appUser.role.label,
+                    style: const TextStyle(fontSize: 11, color: Colors.grey),
+                  ),
+                ],
+              ),
+            ),
+          const SizedBox(width: 8),
           IconButton(
             icon: const Icon(Icons.person),
             tooltip: 'Mój profil',
