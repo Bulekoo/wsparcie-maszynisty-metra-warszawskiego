@@ -19,7 +19,7 @@ extension UserRoleCode on UserRole {
       case UserRole.maszynista:
         return 'Maszynista';
       case UserRole.starszyMaszynista:
-        return 'Starszy maszynista';
+        return 'Starszy Maszynista';
       case UserRole.instruktor:
         return 'Instruktor';
       case UserRole.administrator:
