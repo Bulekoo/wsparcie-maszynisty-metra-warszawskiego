@@ -91,6 +91,13 @@ class Shift {
   final List<ShiftDeparture> departures;
   final List<ShiftIncidentSummary> incidents;
 
+  /// Dodatkowe informacje wpisywane przez instruktora/administratora przy
+  /// zakończeniu SWOJEJ służby (np. kto danego dnia wyjeżdżał na STP) — nie
+  /// ma innego miejsca, gdzie ta informacja jest odnotowywana, więc trafia
+  /// tu jako wolny tekst do ręcznego wykorzystania przy aktualizacji
+  /// autoryzacji STP (patrz AuthorizationsEditor).
+  final String? instructorNotes;
+
   Shift({
     required this.id,
     required this.uid,
@@ -110,6 +117,7 @@ class Shift {
     this.postChecklistTotal,
     this.departures = const [],
     this.incidents = const [],
+    this.instructorNotes,
   });
 
   factory Shift.fromMap(String id, Map<String, dynamic> map) => Shift(
@@ -135,5 +143,6 @@ class Shift {
         incidents: ((map['incidents'] as List<dynamic>?) ?? [])
             .map((i) => ShiftIncidentSummary.fromMap(i as Map<String, dynamic>))
             .toList(),
+        instructorNotes: map['instructorNotes'] as String?,
       );
 }

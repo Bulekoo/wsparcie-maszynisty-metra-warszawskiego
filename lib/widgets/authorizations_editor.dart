@@ -48,12 +48,43 @@ class AuthorizationsEditor extends StatelessWidget {
     onChanged(authorizations.where((a) => a != authorization).toList());
   }
 
-  /// Odświeża datę ostatniej jazdy na dziś — szybka ścieżka, gdy
-  /// instruktor/administrator wie, że dana osoba właśnie jeździła.
-  void _refresh(BuildContext context, MachinistAuthorization authorization) {
+  /// Dotknięcie chipa: szybkie odświeżenie na dziś albo ręczne ustawienie
+  /// dowolnej daty ostatniej jazdy (np. korekta administratora po fakcie).
+  Future<void> _editDate(BuildContext context, MachinistAuthorization authorization) async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (_) => SimpleDialog(
+        title: Text('${authorization.type.label} — ostatnia jazda'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'today'),
+            child: const Text('Dziś'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'pick'),
+            child: const Text('Wybierz inną datę'),
+          ),
+        ],
+      ),
+    );
+    if (choice == null || !context.mounted) return;
+
+    DateTime? newDate;
+    if (choice == 'today') {
+      newDate = DateTime.now();
+    } else if (choice == 'pick') {
+      newDate = await showDatePicker(
+        context: context,
+        initialDate: authorization.lastRideAt,
+        firstDate: DateTime.now().subtract(const Duration(days: 3650)),
+        lastDate: DateTime.now(),
+      );
+    }
+    if (newDate == null || !context.mounted) return;
+
     final updated = MachinistAuthorization(
       type: authorization.type,
-      lastRideAt: DateTime.now(),
+      lastRideAt: newDate,
       updatedBy: _currentUid(context),
     );
     onChanged([
@@ -73,7 +104,7 @@ class AuthorizationsEditor extends StatelessWidget {
           padding: EdgeInsets.only(top: 2, bottom: 8),
           child: Text(
             'Traci ważność po $authorizationValidityMonths miesiącach bez jazdy danym typem/linią. '
-            'Dotknij chip, żeby odświeżyć datę ostatniej jazdy na dziś.',
+            'Dotknij chip, żeby ustawić datę ostatniej jazdy (dziś lub inną).',
             style: TextStyle(fontSize: 11, color: Colors.grey),
           ),
         ),
@@ -92,7 +123,7 @@ class AuthorizationsEditor extends StatelessWidget {
                 label: Text(label),
                 backgroundColor: a.isExpired ? Colors.red.withValues(alpha: 0.15) : null,
                 side: a.isExpired ? const BorderSide(color: Colors.red) : null,
-                onPressed: () => _refresh(context, a),
+                onPressed: () => _editDate(context, a),
                 onDeleted: () => _remove(a),
               );
             }).toList(),

@@ -85,6 +85,22 @@ class ShiftReportScreen extends StatelessWidget {
               ),
             ),
           ],
+          if (shift.instructorNotes != null && shift.instructorNotes!.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Dodatkowe informacje', style: TextStyle(fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 8),
+                    Text(shift.instructorNotes!),
+                  ],
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           Card(
             child: Padding(

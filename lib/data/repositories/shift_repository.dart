@@ -53,6 +53,7 @@ class ShiftRepository {
     required List<ShiftIncidentSummary> incidents,
     int? postChecklistDone,
     int? postChecklistTotal,
+    String? instructorNotes,
   }) async {
     await _collection.doc(shiftId).update({
       'status': ShiftStatus.ended.code,
@@ -61,6 +62,7 @@ class ShiftRepository {
       'incidents': incidents.map((i) => i.toMap()).toList(),
       'postChecklistDone': postChecklistDone,
       'postChecklistTotal': postChecklistTotal,
+      if (instructorNotes != null && instructorNotes.isNotEmpty) 'instructorNotes': instructorNotes,
     });
   }
 
@@ -92,5 +94,13 @@ class ShiftRepository {
     final doc = await _collection.doc(shiftId).get();
     if (!doc.exists) return null;
     return Shift.fromMap(doc.id, doc.data()!);
+  }
+
+  /// Wszystkie aktualnie trwające służby (dowolnej linii/osoby) — używane do
+  /// pokazania instruktorowi, kto jest teraz aktywny na zmianie (patrz
+  /// AuthorizationsScreen).
+  Future<List<Shift>> getAllActiveShifts() async {
+    final snap = await _collection.where('status', isEqualTo: ShiftStatus.active.code).get();
+    return snap.docs.map((d) => Shift.fromMap(d.id, d.data())).toList();
   }
 }

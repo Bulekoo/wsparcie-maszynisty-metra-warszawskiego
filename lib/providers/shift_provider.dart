@@ -66,7 +66,11 @@ class ShiftProvider extends ChangeNotifier {
     }
   }
 
-  Future<Shift?> endShift({int? postChecklistDone, int? postChecklistTotal}) async {
+  Future<Shift?> endShift({
+    int? postChecklistDone,
+    int? postChecklistTotal,
+    String? instructorNotes,
+  }) async {
     final shift = activeShift;
     if (shift == null) return null;
     errorMessage = null;
@@ -104,6 +108,7 @@ class ShiftProvider extends ChangeNotifier {
         incidents: incidents,
         postChecklistDone: postChecklistDone,
         postChecklistTotal: postChecklistTotal,
+        instructorNotes: instructorNotes,
       );
       final ended = await _repository.getShift(shift.id);
       activeShift = null;

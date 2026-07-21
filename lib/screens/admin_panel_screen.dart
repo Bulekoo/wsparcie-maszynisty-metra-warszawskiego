@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../services/app_settings_service.dart';
 import 'admin_provision_accounts_screen.dart';
 import 'admin_users_screen.dart';
 import 'directory_screen.dart';
@@ -7,6 +8,23 @@ import 'roster_screen.dart';
 
 class AdminPanelScreen extends StatelessWidget {
   const AdminPanelScreen({super.key});
+
+  Future<void> _openNotificationSettings(BuildContext context) async {
+    final service = AppSettingsService();
+    final current = await service.getAuthorizationWarningDays();
+    if (!context.mounted) return;
+    final selected = await showDialog<int>(
+      context: context,
+      builder: (_) => _AuthorizationWarningDaysDialog(initial: current),
+    );
+    if (selected == null) return;
+    await service.setAuthorizationWarningDays(selected);
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Ostrzeżenie: $selected dni przed wygaśnięciem autoryzacji')),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -67,6 +85,15 @@ class AdminPanelScreen extends StatelessWidget {
           ),
           Card(
             child: ListTile(
+              leading: const Icon(Icons.notifications_active),
+              title: const Text('Powiadomienia o autoryzacjach'),
+              subtitle: const Text('Ile dni przed wygaśnięciem ostrzegać maszynistę'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _openNotificationSettings(context),
+            ),
+          ),
+          Card(
+            child: ListTile(
               leading: const Icon(Icons.schedule),
               title: const Text('Rozkłady jazdy i tabelki nocne'),
               subtitle: const Text(
@@ -78,6 +105,51 @@ class AdminPanelScreen extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _AuthorizationWarningDaysDialog extends StatefulWidget {
+  final int initial;
+
+  const _AuthorizationWarningDaysDialog({required this.initial});
+
+  @override
+  State<_AuthorizationWarningDaysDialog> createState() => _AuthorizationWarningDaysDialogState();
+}
+
+class _AuthorizationWarningDaysDialogState extends State<_AuthorizationWarningDaysDialog> {
+  late int _selected = widget.initial;
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Powiadomienia o kończącej się autoryzacji'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Ile dni przed wygaśnięciem ostrzegać maszynistę (baner na ekranie głównym i powiadomienie)?'),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            children: AppSettingsService.authorizationWarningDayOptions.map((d) {
+              return ChoiceChip(
+                label: Text('$d dni'),
+                selected: _selected == d,
+                onSelected: (_) => setState(() => _selected = d),
+              );
+            }).toList(),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Anuluj')),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _selected),
+          child: const Text('Zapisz'),
+        ),
+      ],
     );
   }
 }

@@ -5,18 +5,26 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../models/machinist_authorization.dart';
 import '../models/shift.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/checklist_provider.dart';
 import '../providers/shift_provider.dart';
+import '../services/admin_service.dart';
+import '../services/app_settings_service.dart';
+import '../services/auth_service.dart';
+import '../services/notification_service.dart';
+import '../widgets/stp_trip_picker.dart';
 import 'admin_panel_screen.dart';
+import 'authorizations_screen.dart';
 import 'checklist_screen.dart';
 import 'directory_screen.dart';
 import 'duty_roster_screen.dart';
 import 'incident_form_screen.dart';
 import 'incident_list_screen.dart';
 import 'instructor_reports_screen.dart';
+import 'my_authorizations_screen.dart';
 import 'my_shifts_screen.dart';
 import 'profile_screen.dart';
 import 'punctuality_clock_screen.dart';
@@ -49,19 +57,55 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Timer? _clockTimer;
   DateTime _now = DateTime.now();
+  List<MachinistAuthorization> _expiringSoon = const [];
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final auth = context.read<AuthProvider>();
-      if (auth.appUser != null) {
-        context.read<ShiftProvider>().loadActiveShift(auth.appUser!.uid);
+      final appUser = auth.appUser;
+      if (appUser != null) {
+        context.read<ShiftProvider>().loadActiveShift(appUser.uid);
+        _loadExpiringAuthorizations(appUser);
       }
     });
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _now = DateTime.now());
     });
+  }
+
+  /// Sprawdza WŁASNE autoryzacje względem progu ostrzeżenia ustawionego przez
+  /// administratora (patrz AppSettingsService) — jeśli któraś kończy się w
+  /// tym okresie (albo już wygasła), pokazuje baner na górze ekranu i próbuje
+  /// pokazać powiadomienie przeglądarki (patrz notification_service.dart —
+  /// to nie jest prawdziwy push w tle, tylko przy otwarciu apki).
+  Future<void> _loadExpiringAuthorizations(AppUser appUser) async {
+    try {
+      final days = await AppSettingsService().getAuthorizationWarningDays();
+      if (!mounted) return;
+      final now = DateTime.now();
+      final expiring = appUser.authorizations
+          .where((a) => a.expiresAt.difference(now).inDays <= days)
+          .toList()
+        ..sort((a, b) => a.expiresAt.compareTo(b.expiresAt));
+      if (!mounted) return;
+      setState(() => _expiringSoon = expiring);
+      if (expiring.isEmpty) return;
+
+      final dateFormat = DateFormat('dd.MM.yyyy');
+      final body = expiring
+          .map((a) => a.isExpired
+              ? '${a.type.label}: wygasła ${dateFormat.format(a.expiresAt)}'
+              : '${a.type.label}: do ${dateFormat.format(a.expiresAt)}')
+          .join(', ');
+      await AuthorizationNotificationService().showExpiryWarning(
+        title: 'Kończąca się autoryzacja',
+        body: body,
+      );
+    } catch (_) {
+      // Brak sieci/dostępu — baner po prostu się nie pokaże.
+    }
   }
 
   @override
@@ -78,6 +122,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _endShift(ShiftProvider shiftProvider) async {
+    final activeLineName = shiftProvider.activeShift?.lineName;
     final checklistResult = await Navigator.push<Map<String, int>>(
       context,
       MaterialPageRoute(
@@ -90,9 +135,20 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     if (!mounted || checklistResult == null) return;
 
+    final appUser = context.read<AuthProvider>().appUser;
+    final isInstructorOrAdmin =
+        appUser?.role == UserRole.instruktor || appUser?.role == UserRole.administrator;
+    String? instructorNotes;
+    if (isInstructorOrAdmin && activeLineName != null) {
+      if (!mounted) return;
+      instructorNotes = await _recordStpTrips(lineName: activeLineName);
+    }
+    if (!mounted) return;
+
     final ended = await shiftProvider.endShift(
       postChecklistDone: checklistResult['done'],
       postChecklistTotal: checklistResult['total'],
+      instructorNotes: instructorNotes,
     );
     if (!mounted) return;
 
@@ -111,6 +167,48 @@ class _HomeScreenState extends State<HomeScreen> {
         SnackBar(content: Text(shiftProvider.errorMessage ?? 'Nie udało się zakończyć zmiany')),
       );
     }
+  }
+
+  /// Tylko dla instruktora/administratora, przy zakończeniu WŁASNEJ służby —
+  /// wybór osób z dzisiejszej płachty (drużyny + stacje manewrowe) danej
+  /// linii, które wyjeżdżały na STP. W przeciwieństwie do wolnego tekstu
+  /// każdy wybór jest od razu powiązany z realnym numerem ewidencyjnym, więc
+  /// od razu odświeżamy tej osobie autoryzację STP (jeśli ma konto w
+  /// aplikacji) — nie tylko dopisujemy notatkę do raportu.
+  Future<String?> _recordStpTrips({required String lineName}) async {
+    final dateKey = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    final selected = await showStpTripPicker(context, lineName: lineName, date: dateKey);
+    if (selected == null || selected.isEmpty) return null;
+    if (!mounted) return null;
+
+    final linked = selected.where((c) => c.evidenceNumber.isNotEmpty).toList();
+    if (linked.isNotEmpty) {
+      try {
+        final adminService = AdminService();
+        final currentUid = context.read<AuthProvider>().appUser?.uid ?? '';
+        final users = await adminService.listUsers();
+        final byServiceNumber = {for (final u in users) if (u.serviceNumber.isNotEmpty) u.serviceNumber: u};
+        for (final candidate in linked) {
+          final user = byServiceNumber[candidate.evidenceNumber];
+          if (user == null) continue;
+          final updated = [
+            for (final a in user.authorizations)
+              if (a.type != AuthorizationType.stp) a,
+            MachinistAuthorization(
+              type: AuthorizationType.stp,
+              lastRideAt: DateTime.now(),
+              updatedBy: currentUid,
+            ),
+          ];
+          await adminService.updateAuthorizations(user.uid, updated);
+        }
+      } catch (_) {
+        // Brak sieci/dostępu — nazwiska i tak trafią do raportu poniżej,
+        // autoryzacje da się odświeżyć ręcznie później w Autoryzacjach.
+      }
+    }
+
+    return 'Wyjazd na STP: ${selected.map((c) => c.name.isEmpty ? c.evidenceNumber : c.name).join(', ')}';
   }
 
   /// Osobne, samodzielne narzędzie (Przerwy Metro M1) wdrożone jako własna
@@ -190,6 +288,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       body: Column(
         children: [
+          if (_expiringSoon.isNotEmpty) _buildAuthorizationBanner(context),
           _buildShiftBanner(context, activeShift, shiftProvider),
           Expanded(
             child: GridView(
@@ -287,7 +386,10 @@ class _HomeScreenState extends State<HomeScreen> {
                       MaterialPageRoute(builder: (_) => const InstructorReportsScreen()),
                     ),
                   ),
-                if (canSeeReports)
+                // Płachty ogląda każdy zatwierdzony użytkownik (maszynista
+                // wzwyż) — edycja i tak jest ograniczona do instruktora i
+                // administratora wewnątrz DutyRosterScreen.
+                if (appUser != null)
                   _HomeTile(
                     icon: Icons.groups,
                     label: 'Płachty',
@@ -295,6 +397,29 @@ class _HomeScreenState extends State<HomeScreen> {
                     onTap: () => Navigator.push(
                       context,
                       MaterialPageRoute(builder: (_) => const DutyRosterScreen()),
+                    ),
+                  ),
+                if (canSeeReports)
+                  _HomeTile(
+                    icon: Icons.verified_user,
+                    label: 'Autoryzacje',
+                    color: Colors.lightBlueAccent,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const AuthorizationsScreen()),
+                    ),
+                  ),
+                // Podgląd WŁASNYCH autoryzacji — dla każdego zatwierdzonego
+                // konta, nie tylko instruktora/administratora (ci mają
+                // dodatkowo kafelek "Autoryzacje" do zarządzania wszystkimi).
+                if (appUser != null)
+                  _HomeTile(
+                    icon: Icons.badge,
+                    label: 'Moje autoryzacje',
+                    color: Colors.lightBlue,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const MyAuthorizationsScreen()),
                     ),
                   ),
                 if (isAdmin)
@@ -346,6 +471,58 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         icon: const Icon(Icons.list_alt),
         label: const Text('Historia zgłoszeń'),
+      ),
+    );
+  }
+
+  Widget _buildAuthorizationBanner(BuildContext context) {
+    final dateFormat = DateFormat('dd.MM.yyyy');
+    final hasExpired = _expiringSoon.any((a) => a.isExpired);
+    final color = hasExpired ? Colors.red : Colors.orange;
+    final text = _expiringSoon
+        .map((a) => a.isExpired
+            ? '${a.type.label} (wygasła ${dateFormat.format(a.expiresAt)})'
+            : '${a.type.label} (do ${dateFormat.format(a.expiresAt)})')
+        .join(' · ');
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Material(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const MyAuthorizationsScreen()),
+          ),
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: color),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.warning_amber_rounded, color: color),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        hasExpired ? 'Wygasła autoryzacja' : 'Kończąca się autoryzacja',
+                        style: TextStyle(fontWeight: FontWeight.bold, color: color),
+                      ),
+                      Text(text, style: const TextStyle(fontSize: 12)),
+                    ],
+                  ),
+                ),
+                Icon(Icons.chevron_right, color: color),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

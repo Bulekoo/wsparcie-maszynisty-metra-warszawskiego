@@ -29,7 +29,10 @@ service cloud.firestore {
     // roli ani samodzielnie się zatwierdzić.
     match /users/{userId} {
       allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
-      allow list: if isAdmin();
+      // Instruktor musi móc przejrzeć listę kont, żeby wybrać komu nadać
+      // autoryzację (patrz AuthorizationsScreen) — samego zapisu poza
+      // `authorizations` mu to nie daje, patrz reguła update poniżej.
+      allow list: if isInstruktorOrAdmin();
       allow create: if isAdmin();
       allow update: if request.auth != null
                     && (
@@ -42,6 +45,11 @@ service cloud.firestore {
                         && request.resource.data.get('licenseNumber', '') == resource.data.get('licenseNumber', '')
                         && request.resource.data.get('licenseStatus', '') == resource.data.get('licenseStatus', ''))
                       || isAdmin()
+                      // Instruktor może edytować cudze konto tylko po to, by
+                      // nadać/zmienić autoryzacje (patrz
+                      // AdminService.updateAuthorizations) — żadne inne pole.
+                      || (isInstruktorOrAdmin()
+                          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['authorizations']))
                     );
       allow delete: if isAdmin();
     }
@@ -120,6 +128,15 @@ service cloud.firestore {
     match /relief_rosters/{docId} {
       allow read: if isApproved();
       allow write: if isInstruktorOrAdmin();
+    }
+
+    // Globalne ustawienia aplikacji (np. po ilu dniach przed wygaśnięciem
+    // autoryzacji ostrzegać maszynistę) — czyta każdy zatwierdzony
+    // użytkownik, zapisuje wyłącznie administrator (patrz
+    // AppSettingsService).
+    match /settings/{docId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
     }
 
     // Współdzielona kopia zgłoszeń usterek/incydentów (lokalny SQLite
