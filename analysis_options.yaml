@@ -9,6 +9,15 @@
 # packages, and plugins designed to encourage good coding practices.
 include: package:flutter_lints/flutter.yaml
 
+analyzer:
+  # build/ contains generated native-build artifacts (e.g. vendored CocoaPods
+  # package sources for macOS/iOS), not our code — without this, a local
+  # `flutter build macos` run can make `flutter analyze` pick up other
+  # packages' own test suites and report their missing dev-dependencies as
+  # errors in this project.
+  exclude:
+    - build/**
+
 linter:
   # The lint rules applied to this project can be customized in the
   # section below to disable rules from the `package:flutter_lints/flutter.yaml`

@@ -206,7 +206,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
                 return TextField(
                   controller: _searchController,
                   decoration: InputDecoration(
-                    labelText: 'Szukaj (nazwisko, imię, numer)',
+                    labelText: 'Szukaj (nazwisko, imię, nr służbowy, nr M-sty)',
                     prefixIcon: const Icon(Icons.search),
                     border: const OutlineInputBorder(),
                     suffixIcon: _searchController.text.isEmpty

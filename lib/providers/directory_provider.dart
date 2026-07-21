@@ -21,8 +21,7 @@ class DirectoryProvider extends ChangeNotifier {
       return c.lastName.toLowerCase().contains(q) ||
           c.firstName.toLowerCase().contains(q) ||
           c.evidenceNumber.contains(q) ||
-          (c.driverNumber?.contains(q) ?? false) ||
-          c.mobile.contains(q);
+          (c.driverNumber?.contains(q) ?? false);
     }).toList();
   }
 
