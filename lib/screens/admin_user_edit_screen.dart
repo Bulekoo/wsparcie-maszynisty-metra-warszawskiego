@@ -211,6 +211,7 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
             ),
             const SizedBox(height: 24),
             AuthorizationsEditor(
+              userUid: widget.user.uid,
               authorizations: _authorizations,
               onChanged: (list) => setState(() => _authorizations = list),
             ),

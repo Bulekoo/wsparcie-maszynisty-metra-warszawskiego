@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import '../models/machinist_authorization.dart';
 import '../models/user_role.dart';
 import '../utils/service_number_login.dart';
 
@@ -36,6 +37,10 @@ class AppUser {
   /// się nim już nigdzie zalogować.
   final bool exists;
 
+  /// Autoryzacje (linie/stacja/seria taboru) — edytowalne przez
+  /// administratora lub instruktora, patrz AuthorizationEditScreen.
+  final List<MachinistAuthorization> authorizations;
+
   /// Ustawiane wyłącznie przez administratora (AdminUserEditScreen) — daje
   /// dostęp do funkcji eksperymentalnych (np. auto-wykrywanie odjazdu na
   /// Zegarze punktualności) bez konieczności nadawania roli administratora.
@@ -58,6 +63,7 @@ class AppUser {
     this.recoveryEmail = '',
     this.licenseStatus = '',
     this.exists = true,
+    this.authorizations = const [],
     this.isBetaTester = false,
   });
 
@@ -207,6 +213,7 @@ class AuthService {
       mustChangePassword: data['mustChangePassword'] as bool? ?? false,
       recoveryEmail: recoveryEmail,
       licenseStatus: data['licenseStatus'] as String? ?? '',
+      authorizations: MachinistAuthorization.listFromDynamic(data['authorizations']),
       isBetaTester: data['isBetaTester'] as bool? ?? false,
     );
   }

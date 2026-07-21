@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../models/machinist_authorization.dart';
 import '../models/user_role.dart';
 import 'auth_service.dart';
 
@@ -15,21 +16,6 @@ class AdminService {
     final snapshot = await _firestore.collection('users').get();
     return snapshot.docs.map((doc) => _fromDoc(doc.id, doc.data())).toList()
       ..sort((a, b) => a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
-  }
-
-  /// Kasuje profil konta (i wpis w `login_lookup`, jeśli logowało się
-  /// numerem służbowym) i tym samym trwale blokuje dostęp do aplikacji —
-  /// patrz komentarz przy [AppUser.exists] i AuthProvider. Samo konto
-  /// logowania w Firebase Auth technicznie zostaje (klient nie może
-  /// skasować cudzego konta bez jego hasła), ale nie da się nim już nigdzie
-  /// zalogować w aplikacji.
-  Future<void> deleteUser(AppUser user) async {
-    final batch = _firestore.batch();
-    batch.delete(_firestore.collection('users').doc(user.uid));
-    if (user.serviceNumber.isNotEmpty) {
-      batch.delete(_firestore.collection('login_lookup').doc(user.serviceNumber));
-    }
-    await batch.commit();
   }
 
   Future<void> updateUser(
@@ -59,6 +45,30 @@ class AdminService {
     await _firestore.collection('users').doc(uid).update({'approved': true});
   }
 
+  /// Osobna metoda (nie część [updateUser]) — reguły Firestore pozwalają
+  /// instruktorowi zapisać wyłącznie to pole (patrz firestore.rules), więc
+  /// wysyłamy tylko je, bez reszty profilu.
+  Future<void> updateAuthorizations(String uid, List<MachinistAuthorization> authorizations) async {
+    await _firestore.collection('users').doc(uid).update({
+      'authorizations': authorizations.map((a) => a.toMap()).toList(),
+    });
+  }
+
+  /// Kasuje profil konta (i wpis w `login_lookup`, jeśli logowało się
+  /// numerem służbowym) i tym samym trwale blokuje dostęp do aplikacji —
+  /// patrz komentarz przy [AppUser.exists] i AuthProvider. Samo konto
+  /// logowania w Firebase Auth technicznie zostaje (klient nie może
+  /// skasować cudzego konta bez jego hasła), ale nie da się nim już nigdzie
+  /// zalogować w aplikacji.
+  Future<void> deleteUser(AppUser user) async {
+    final batch = _firestore.batch();
+    batch.delete(_firestore.collection('users').doc(user.uid));
+    if (user.serviceNumber.isNotEmpty) {
+      batch.delete(_firestore.collection('login_lookup').doc(user.serviceNumber));
+    }
+    await batch.commit();
+  }
+
   AppUser _fromDoc(String uid, Map<String, dynamic> data) => AppUser(
         uid: uid,
         email: data['email'] as String? ?? '',
@@ -69,6 +79,7 @@ class AdminService {
         licenseNumber: data['licenseNumber'] as String? ?? '',
         phoneNumber: data['phoneNumber'] as String? ?? '',
         approved: data['approved'] as bool? ?? true,
+        authorizations: MachinistAuthorization.listFromDynamic(data['authorizations']),
         isBetaTester: data['isBetaTester'] as bool? ?? false,
       );
 }
