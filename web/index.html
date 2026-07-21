@@ -41,6 +41,22 @@
     For more details:
     * https://docs.flutter.dev/platform-integration/web/initialization
   -->
+  <script>
+    // Usuwamy service workera z poprzednich wersji builda — inaczej stara,
+    // już zainstalowana wersja może dalej przechwytywać żądania i serwować
+    // nieaktualne pliki, nawet po zwykłym odświeżeniu strony (nowe buildy nie
+    // rejestrują już service workera wcale — patrz --pwa-strategy=none).
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistrations().then((registrations) => {
+        for (const registration of registrations) {
+          registration.unregister();
+        }
+      });
+      if (window.caches) {
+        caches.keys().then((keys) => keys.forEach((key) => caches.delete(key)));
+      }
+    }
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>
