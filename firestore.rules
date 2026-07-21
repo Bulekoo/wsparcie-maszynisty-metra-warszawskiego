@@ -76,6 +76,16 @@ service cloud.firestore {
       allow write: if isApproved() && request.resource.data.reporterId == request.auth.uid;
     }
 
+    // Ręczne zamiany kolejności dwóch kursów na "Sytuacji ruchowej" (np. gdy
+    // uszkodzony skład zostaje wyprzedzony na stacji końcowej) — czyta każdy
+    // zatwierdzony użytkownik, ale zapisuje/kasuje wyłącznie instruktor lub
+    // administrator (w rzeczywistości robi to dyspozytor, który nie ma
+    // dostępu do aplikacji).
+    match /train_order_swaps/{docId} {
+      allow read: if isApproved();
+      allow write: if isInstruktorOrAdmin();
+    }
+
     // Współdzielona kopia zgłoszeń usterek/incydentów (lokalny SQLite
     // pozostaje źródłem prawdy na urządzeniu, to tylko synchronizacja).
     // Maszynista widzi/tworzy wyłącznie własne zgłoszenia; instruktor i

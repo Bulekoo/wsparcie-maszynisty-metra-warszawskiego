@@ -10,9 +10,13 @@ import '../models/metro_line.dart';
 import '../models/obieg_type.dart';
 import '../models/run_confirmation.dart';
 import '../models/station.dart';
+import '../models/train_order_swap.dart';
 import '../models/train_run.dart';
+import '../models/user_role.dart';
+import '../providers/auth_provider.dart';
 import '../providers/schedule_provider.dart';
 import '../services/run_confirmation_sync_service.dart';
+import '../services/train_order_swap_sync_service.dart';
 
 /// Symulacja ruchu pociągów na wybranej linii "na żywo": pozycje kursów są
 /// szacowane wg rozkładu, a gdy ktoś (na dowolnym urządzeniu) potwierdzi
@@ -34,12 +38,23 @@ class _ActiveTrain {
   final bool movingForward;
   final RunConfirmation? lastConfirmation;
 
+  /// Czy [deltaSeconds] wynika z jakichkolwiek zgłoszeń (własnych dla tego
+  /// kursu albo — w ich braku — z najnowszego zgłoszenia na tej linii), czy
+  /// jest to czysta pozycja z rozkładu bez żadnej informacji o opóźnieniu.
+  final bool hasDelayInfo;
+
+  /// Numer obiegu, z którym instruktor/administrator ręcznie zamienił
+  /// pozycję tego kursu (patrz [TrainOrderSwap]) — null, gdy bez zmian.
+  final String? swappedWithObieg;
+
   _ActiveTrain({
     required this.run,
     required this.position,
     required this.deltaSeconds,
     required this.movingForward,
     required this.lastConfirmation,
+    required this.hasDelayInfo,
+    this.swappedWithObieg,
   });
 
   bool get hasLiveConfirmation => lastConfirmation != null;
@@ -53,15 +68,23 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
 
   final _scheduleRepository = ScheduleRepository();
   final _syncService = RunConfirmationSyncService();
+  final _swapSyncService = TrainOrderSwapSyncService();
 
   int? _lineId;
+  String? _lineName;
   List<Station> _stations = [];
   List<TrainRun> _candidateRuns = [];
   List<RunConfirmation> _confirmations = [];
+  List<TrainOrderSwap> _swaps = [];
   bool _isLoading = false;
   Timer? _tickTimer;
   StreamSubscription<List<RunConfirmation>>? _confirmationsSub;
+  StreamSubscription<List<TrainOrderSwap>>? _swapsSub;
   DateTime _now = DateTime.now();
+
+  /// Numer obiegu wybranego jako pierwszy do zamiany kolejności — czekamy na
+  /// wskazanie drugiego pociągu na schemacie, żeby dokończyć zamianę.
+  String? _swapSourceObieg;
 
   @override
   void initState() {
@@ -76,6 +99,7 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
   void dispose() {
     _tickTimer?.cancel();
     _confirmationsSub?.cancel();
+    _swapsSub?.cancel();
     super.dispose();
   }
 
@@ -89,9 +113,15 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
   Future<void> _selectLine(MetroLine line) async {
     setState(() {
       _lineId = line.id;
+      _lineName = line.name;
       _isLoading = true;
+      _swapSourceObieg = null;
     });
-    final stations = await _scheduleRepository.getStations(line.id!);
+    // Odwracamy kolejność względem tego, jak stacje są zapisane w bazie
+    // (rosnąco wg sekwencji), żeby schemat na ekranie odpowiadał kierunkowi,
+    // w jakim maszyniści faktycznie widzą linię, a pociągi jechały na ekranie
+    // w tę samą stronę, co w rzeczywistości.
+    final stations = (await _scheduleRepository.getStations(line.id!)).reversed.toList();
     final runs = await _loadCandidateRuns(line.id!);
     if (!mounted) return;
     setState(() {
@@ -106,6 +136,14 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
         .listen((confirmations) {
       if (!mounted) return;
       setState(() => _confirmations = confirmations);
+    }, onError: (_) {});
+
+    await _swapsSub?.cancel();
+    _swapsSub = _swapSyncService
+        .watchToday(line: line.name, confirmationDate: DepartureConfirmationRepository.todayKey())
+        .listen((swaps) {
+      if (!mounted) return;
+      setState(() => _swaps = swaps);
     }, onError: (_) {});
   }
 
@@ -131,19 +169,69 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
     final stationIndex = {for (var i = 0; i < _stations.length; i++) _stations[i].code: i};
 
     final confirmationsByRun = <String, List<RunConfirmation>>{};
+    RunConfirmation? mostRecentOnLine;
     for (final c in _confirmations) {
       final key = '${c.dayType}|${c.obiegNumber}|${c.isNight}|${c.runStartSeconds}';
       confirmationsByRun.putIfAbsent(key, () => []).add(c);
+      if (mostRecentOnLine == null || c.actualSeconds > mostRecentOnLine.actualSeconds) {
+        mostRecentOnLine = c;
+      }
     }
+    // Pociągi na tej samej linii jadą jeden za drugim w stałej kolejności i
+    // nie mogą się wyprzedzać — jeśli najnowsze zgłoszenie z linii pokazuje
+    // opóźnienie/wyprzedzenie, przyjmujemy je jako domyślne dla kursów, które
+    // nie mają jeszcze własnego zgłoszenia, zamiast zakładać, że jadą
+    // idealnie na czas.
+    final fallbackDelta = mostRecentOnLine?.deltaSeconds;
 
-    final result = <_ActiveTrain>[];
+    // Ten sam obieg nie może fizycznie jechać w dwóch miejscach naraz —
+    // zostawiamy tylko jednego kandydata na obieg, preferując kurs z
+    // własnym, bezpośrednim zgłoszeniem nad czystym oszacowaniem.
+    final byObieg = <String, _ActiveTrain>{};
     for (final run in _candidateRuns) {
       if (run.startSeconds == null) continue;
       final key = '${run.dayType}|${run.obiegNumber}|${run.isNight}|${run.startSeconds}';
-      final active = _computeActiveTrain(run, stationIndex, confirmationsByRun[key] ?? const []);
-      if (active != null) result.add(active);
+      final active = _computeActiveTrain(
+        run,
+        stationIndex,
+        confirmationsByRun[key] ?? const [],
+        fallbackDelta,
+      );
+      if (active == null) continue;
+      final existing = byObieg[run.obiegNumber];
+      if (existing == null || (active.hasLiveConfirmation && !existing.hasLiveConfirmation)) {
+        byObieg[run.obiegNumber] = active;
+      }
     }
-    return result;
+
+    // Ręczne zamiany kolejności (instruktor/administrator) — wymieniamy całą
+    // wyliczoną pozycję/status między dwoma obiegami, zostawiając każdemu
+    // tylko jego własną tożsamość (numer obiegu, typ, kierunek z [TrainRun]).
+    for (final swap in _swaps) {
+      final a = byObieg[swap.obiegA];
+      final b = byObieg[swap.obiegB];
+      if (a == null || b == null) continue;
+      byObieg[swap.obiegA] = _ActiveTrain(
+        run: a.run,
+        position: b.position,
+        deltaSeconds: b.deltaSeconds,
+        movingForward: b.movingForward,
+        lastConfirmation: b.lastConfirmation,
+        hasDelayInfo: b.hasDelayInfo,
+        swappedWithObieg: swap.obiegB,
+      );
+      byObieg[swap.obiegB] = _ActiveTrain(
+        run: b.run,
+        position: a.position,
+        deltaSeconds: a.deltaSeconds,
+        movingForward: a.movingForward,
+        lastConfirmation: a.lastConfirmation,
+        hasDelayInfo: a.hasDelayInfo,
+        swappedWithObieg: swap.obiegA,
+      );
+    }
+
+    return byObieg.values.toList();
   }
 
   /// Wyznacza aktualną pozycję kursu na linii, jeśli w tej chwili jedzie.
@@ -154,6 +242,7 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
     TrainRun run,
     Map<String, int> stationIndex,
     List<RunConfirmation> confirmations,
+    int? fallbackDelta,
   ) {
     final stops = run.stopTimes.where((s) => s.scheduledSeconds != null).toList();
     if (stops.length < 2) return null;
@@ -173,7 +262,8 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
     for (final c in confirmations) {
       if (last == null || c.stopSequence > last.stopSequence) last = c;
     }
-    final delta = last?.deltaSeconds ?? 0;
+    final delta = last?.deltaSeconds ?? fallbackDelta ?? 0;
+    final hasDelayInfo = last != null || fallbackDelta != null;
     final estimated = normalized.map((s) => s + delta).toList();
 
     final rawNow = _now.hour * 3600 + _now.minute * 60 + _now.second;
@@ -207,11 +297,12 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
       deltaSeconds: delta,
       movingForward: idxB >= idxA,
       lastConfirmation: last,
+      hasDelayInfo: hasDelayInfo,
     );
   }
 
   Color _colorForTrain(_ActiveTrain train) {
-    if (!train.hasLiveConfirmation) return Colors.grey;
+    if (!train.hasDelayInfo) return Colors.grey;
     final absDelta = train.deltaSeconds.abs();
     if (absDelta <= 30) return Colors.green;
     if (train.deltaSeconds < 0) return Colors.lightBlue;
@@ -220,7 +311,7 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
   }
 
   String _labelForTrain(_ActiveTrain train) {
-    if (!train.hasLiveConfirmation) return 'Szacowane wg rozkładu';
+    if (!train.hasDelayInfo) return 'Szacowane wg rozkładu';
     final abs = train.deltaSeconds.abs();
     if (abs <= 30) return 'Punktualnie';
     final mins = abs ~/ 60;
@@ -238,13 +329,19 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
     return '${two(h)}:${two(m)}:${two(sec)}';
   }
 
+  bool get _canReorderTrains {
+    final role = context.read<AuthProvider>().appUser?.role;
+    return role == UserRole.instruktor || role == UserRole.administrator;
+  }
+
   void _showTrainDetails(_ActiveTrain train) {
     final run = train.run;
     final last = train.lastConfirmation;
     final typeLabel = run.obiegNumber.obiegType.label;
+    final canReorder = _canReorderTrains;
     showModalBottomSheet(
       context: context,
-      builder: (context) => SafeArea(
+      builder: (sheetContext) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(20),
           child: Column(
@@ -273,13 +370,78 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
                   'Ostatnie potwierdzenie: ${last.stationName} o ${_formatSeconds(last.actualSeconds)}'
                   '${last.reporterName.isNotEmpty ? ' — zgłosił ${last.reporterName}' : ''}',
                 )
+              else if (train.hasDelayInfo)
+                const Text(
+                  'Brak własnego zgłoszenia dla tego kursu — przyjęto opóźnienie '
+                  'z najnowszego zgłoszenia na tej linii (pociągi jadą jeden za drugim '
+                  'i nie mogą się wyprzedzać).',
+                )
               else
                 const Text('Brak zgłoszeń od maszynistów — pozycja jest tylko szacowana wg rozkładu.'),
+              if (train.swappedWithObieg != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Kolejność ręcznie zamieniona z obiegiem ${train.swappedWithObieg}.',
+                  style: const TextStyle(fontStyle: FontStyle.italic, color: Colors.grey),
+                ),
+              ],
+              if (canReorder) ...[
+                const SizedBox(height: 16),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.pop(sheetContext);
+                    _startSwapSelection(run.obiegNumber);
+                  },
+                  icon: const Icon(Icons.swap_horiz),
+                  label: const Text('Zamień kolejność z innym pociągiem'),
+                ),
+              ],
             ],
           ),
         ),
       ),
     );
+  }
+
+  void _startSwapSelection(String obiegNumber) {
+    setState(() => _swapSourceObieg = obiegNumber);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Wybierz drugi pociąg na schemacie, żeby zamienić kolejność z obiegiem $obiegNumber'),
+        action: SnackBarAction(label: 'Anuluj', onPressed: () => setState(() => _swapSourceObieg = null)),
+        duration: const Duration(seconds: 8),
+      ),
+    );
+  }
+
+  Future<void> _completeSwap(String targetObieg) async {
+    final source = _swapSourceObieg;
+    final lineName = _lineName;
+    if (source == null || lineName == null) return;
+    setState(() => _swapSourceObieg = null);
+    if (source == targetObieg) return;
+
+    final appUser = context.read<AuthProvider>().appUser;
+    if (appUser == null) return;
+    try {
+      await _swapSyncService.toggle(
+        line: lineName,
+        confirmationDate: DepartureConfirmationRepository.todayKey(),
+        obiegA: source,
+        obiegB: targetObieg,
+        reporterId: appUser.uid,
+        reporterName: appUser.hasProfileData ? appUser.displayName : appUser.email,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Zamieniono kolejność: obieg $source ↔ obieg $targetObieg')),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nie udało się zapisać zamiany kolejności')),
+      );
+    }
   }
 
   @override
@@ -307,6 +469,27 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
               }).toList(),
             ),
           ),
+          if (_swapSourceObieg != null)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.primaryContainer,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text('Wybierz drugi pociąg, żeby zamienić kolejność z obiegiem $_swapSourceObieg'),
+                  ),
+                  TextButton(
+                    onPressed: () => setState(() => _swapSourceObieg = null),
+                    child: const Text('Anuluj'),
+                  ),
+                ],
+              ),
+            ),
           if (_isLoading)
             const Expanded(child: Center(child: CircularProgressIndicator()))
           else if (_stations.isEmpty)
@@ -374,7 +557,13 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
                 left: 20 + train.position * _stationSpacing - 16,
                 top: train.movingForward ? trackY - 34 : trackY + 34,
                 child: GestureDetector(
-                  onTap: () => _showTrainDetails(train),
+                  onTap: () {
+                    if (_swapSourceObieg != null) {
+                      _completeSwap(train.run.obiegNumber);
+                    } else {
+                      _showTrainDetails(train);
+                    }
+                  },
                   child: Container(
                     width: 32,
                     height: 32,
@@ -383,6 +572,9 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
                       shape: BoxShape.circle,
                       color: _colorForTrain(train),
                       boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 3)],
+                      border: train.run.obiegNumber == _swapSourceObieg
+                          ? Border.all(color: Colors.white, width: 3)
+                          : null,
                     ),
                     child: Text(
                       train.run.obiegNumber,
