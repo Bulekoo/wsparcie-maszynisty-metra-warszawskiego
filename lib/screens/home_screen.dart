@@ -12,6 +12,7 @@ import '../providers/shift_provider.dart';
 import 'admin_panel_screen.dart';
 import 'checklist_screen.dart';
 import 'directory_screen.dart';
+import 'duty_roster_screen.dart';
 import 'incident_form_screen.dart';
 import 'incident_list_screen.dart';
 import 'instructor_reports_screen.dart';
@@ -266,6 +267,16 @@ class _HomeScreenState extends State<HomeScreen> {
                     onTap: () => Navigator.push(
                       context,
                       MaterialPageRoute(builder: (_) => const InstructorReportsScreen()),
+                    ),
+                  ),
+                if (canSeeReports)
+                  _HomeTile(
+                    icon: Icons.groups,
+                    label: 'Płachty',
+                    color: Colors.pink,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const DutyRosterScreen()),
                     ),
                   ),
                 if (isAdmin)

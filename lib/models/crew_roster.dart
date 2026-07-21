@@ -1,0 +1,151 @@
+/// Przydział jednej zmiany w drużynie — maszynista (obowiązkowy, gdy zmiana
+/// jest obsadzona) i opcjonalnie kursant (nie zawsze jest).
+class ShiftAssignment {
+  final String machinistName;
+  final String machinistEvidenceNumber;
+  final String traineeName;
+  final String traineeEvidenceNumber;
+
+  const ShiftAssignment({
+    this.machinistName = '',
+    this.machinistEvidenceNumber = '',
+    this.traineeName = '',
+    this.traineeEvidenceNumber = '',
+  });
+
+  bool get isEmpty =>
+      machinistName.isEmpty &&
+      machinistEvidenceNumber.isEmpty &&
+      traineeName.isEmpty &&
+      traineeEvidenceNumber.isEmpty;
+
+  Map<String, dynamic> toMap() => {
+        'machinistName': machinistName,
+        'machinistEvidenceNumber': machinistEvidenceNumber,
+        'traineeName': traineeName,
+        'traineeEvidenceNumber': traineeEvidenceNumber,
+      };
+
+  factory ShiftAssignment.fromMap(Map<String, dynamic>? map) => ShiftAssignment(
+        machinistName: map?['machinistName'] as String? ?? '',
+        machinistEvidenceNumber: map?['machinistEvidenceNumber'] as String? ?? '',
+        traineeName: map?['traineeName'] as String? ?? '',
+        traineeEvidenceNumber: map?['traineeEvidenceNumber'] as String? ?? '',
+      );
+}
+
+/// Jedna drużyna na "płachcie" — obsługuje jeden obieg/skład w ciągu dnia,
+/// przekazywany kolejno między maszynistami trzech zmian. Numer drużyny
+/// (np. "I", "D14", "S26") jest stały wg przyjętej numeracji — patrz
+/// [defaultTeamIds] — a resztę pól wypełnia/zmienia instruktor w ciągu dnia.
+class CrewTeam {
+  final String id; // "I".."XIII", "D14".."D25", "S26".."S36"
+
+  /// Skrócony kod obiegu i pociągu wpisywany przez instruktora, np. "01082"
+  /// = obieg 01, pociąg 082.
+  final String obiegAndTrain;
+  final ShiftAssignment shift1;
+  final ShiftAssignment shift2;
+  final ShiftAssignment shift3;
+
+  const CrewTeam({
+    required this.id,
+    this.obiegAndTrain = '',
+    this.shift1 = const ShiftAssignment(),
+    this.shift2 = const ShiftAssignment(),
+    this.shift3 = const ShiftAssignment(),
+  });
+
+  CrewTeam copyWith({
+    String? obiegAndTrain,
+    ShiftAssignment? shift1,
+    ShiftAssignment? shift2,
+    ShiftAssignment? shift3,
+  }) =>
+      CrewTeam(
+        id: id,
+        obiegAndTrain: obiegAndTrain ?? this.obiegAndTrain,
+        shift1: shift1 ?? this.shift1,
+        shift2: shift2 ?? this.shift2,
+        shift3: shift3 ?? this.shift3,
+      );
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'obiegAndTrain': obiegAndTrain,
+        'shift1': shift1.toMap(),
+        'shift2': shift2.toMap(),
+        'shift3': shift3.toMap(),
+      };
+
+  factory CrewTeam.fromMap(Map<String, dynamic> map) => CrewTeam(
+        id: map['id'] as String? ?? '',
+        obiegAndTrain: map['obiegAndTrain'] as String? ?? '',
+        shift1: ShiftAssignment.fromMap(map['shift1'] as Map<String, dynamic>?),
+        shift2: ShiftAssignment.fromMap(map['shift2'] as Map<String, dynamic>?),
+        shift3: ShiftAssignment.fromMap(map['shift3'] as Map<String, dynamic>?),
+      );
+}
+
+/// Standardowa numeracja drużyn: 1-13 cyfrą rzymską, D14-D25 (dodatki),
+/// S26-S36 (szczytowe) — w okresie wakacyjnym pociągów szczytowych jest
+/// mniej, więc numeracja S kończy się wcześniej (do S31 zamiast S36).
+List<String> defaultTeamIds({required bool wakacyjny}) {
+  const roman = [
+    'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII', 'XIII', //
+  ];
+  final ids = <String>[...roman];
+  for (var n = 14; n <= 25; n++) {
+    ids.add('D$n');
+  }
+  final sEnd = wakacyjny ? 31 : 36;
+  for (var n = 26; n <= sEnd; n++) {
+    ids.add('S$n');
+  }
+  return ids;
+}
+
+const _romanTeamOrder = [
+  'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII', 'XIII', //
+];
+
+int _teamSortRank(String id) {
+  final romanIndex = _romanTeamOrder.indexOf(id);
+  if (romanIndex != -1) return romanIndex;
+  if (id.startsWith('D')) {
+    return 100 + (int.tryParse(id.substring(1)) ?? 999);
+  }
+  if (id.startsWith('S')) {
+    return 200 + (int.tryParse(id.substring(1)) ?? 999);
+  }
+  return 900;
+}
+
+/// Sortuje numery drużyn w przyjętej kolejności (I..XIII, D14..D25, S26..),
+/// z nietypowymi/dodatkowymi numerami na końcu.
+int compareTeamIds(String a, String b) => _teamSortRank(a).compareTo(_teamSortRank(b));
+
+/// Płachta drużyn dla jednej linii i jednego dnia.
+class CrewRoster {
+  final String line;
+  final String date; // yyyy-MM-dd
+  final List<CrewTeam> teams;
+
+  CrewRoster({required this.line, required this.date, required this.teams});
+
+  Map<String, dynamic> toFirestore() => {
+        'line': line,
+        'date': date,
+        'teams': teams.map((t) => t.toMap()).toList(),
+      };
+
+  factory CrewRoster.fromFirestore(Map<String, dynamic> data) => CrewRoster(
+        line: data['line'] as String,
+        date: data['date'] as String,
+        teams: ((data['teams'] as List?) ?? [])
+            .map((t) => CrewTeam.fromMap(Map<String, dynamic>.from(t as Map)))
+            .toList(),
+      );
+
+  static String docIdFor(String line, String date) => '${line}_$date';
+}
