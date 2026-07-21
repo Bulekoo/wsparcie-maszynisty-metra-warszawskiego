@@ -295,7 +295,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       MaterialPageRoute(builder: (_) => const DutyRosterScreen()),
                     ),
                   ),
-                if (canSeeReports)
+                if (isAdmin)
                   _HomeTile(
                     icon: Icons.free_breakfast,
                     label: 'Przerwy',
