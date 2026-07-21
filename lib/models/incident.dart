@@ -38,6 +38,7 @@ class Incident {
   final String location;
   final String description;
   final bool synced;
+  final String? shiftId;
 
   /// Wypełnione tylko dla zgłoszeń wczytanych ze współdzielonej bazy
   /// (widok instruktora/administratora) — nieużywane w lokalnym SQLite.
@@ -52,6 +53,7 @@ class Incident {
     required this.location,
     required this.description,
     this.synced = false,
+    this.shiftId,
     this.reporterId,
     this.reporterName,
   });
@@ -64,6 +66,7 @@ class Incident {
         'location': location,
         'description': description,
         'synced': synced ? 1 : 0,
+        'shiftId': shiftId,
       };
 
   factory Incident.fromMap(Map<String, dynamic> map) => Incident(
@@ -74,6 +77,7 @@ class Incident {
         location: map['location'] as String,
         description: map['description'] as String,
         synced: (map['synced'] as int) == 1,
+        shiftId: map['shiftId'] as String?,
       );
 
   Map<String, dynamic> toFirestore({required String reporterId, required String reporterName}) => {

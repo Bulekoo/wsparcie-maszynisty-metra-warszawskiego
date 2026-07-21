@@ -5,6 +5,8 @@ class DepartureConfirmation {
   final String confirmationDate; // yyyy-MM-dd
   final int actualSeconds;
   final int deltaSeconds; // dodatnie = opóźnienie, ujemne = wyprzedzenie
+  final String? shiftId;
+  final String stationName;
 
   DepartureConfirmation({
     this.id,
@@ -13,6 +15,8 @@ class DepartureConfirmation {
     required this.confirmationDate,
     required this.actualSeconds,
     required this.deltaSeconds,
+    this.shiftId,
+    this.stationName = '',
   });
 
   Map<String, dynamic> toMap() => {
@@ -22,6 +26,8 @@ class DepartureConfirmation {
         'confirmationDate': confirmationDate,
         'actualSeconds': actualSeconds,
         'deltaSeconds': deltaSeconds,
+        'shiftId': shiftId,
+        'stationName': stationName,
       };
 
   factory DepartureConfirmation.fromMap(Map<String, dynamic> map) => DepartureConfirmation(
@@ -31,5 +37,7 @@ class DepartureConfirmation {
         confirmationDate: map['confirmationDate'] as String,
         actualSeconds: map['actualSeconds'] as int,
         deltaSeconds: map['deltaSeconds'] as int,
+        shiftId: map['shiftId'] as String?,
+        stationName: map['stationName'] as String? ?? '',
       );
 }

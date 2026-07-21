@@ -1,29 +1,88 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
+import '../models/shift.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
+import '../providers/shift_provider.dart';
 import 'admin_panel_screen.dart';
 import 'checklist_screen.dart';
 import 'directory_screen.dart';
 import 'incident_form_screen.dart';
 import 'incident_list_screen.dart';
 import 'instructor_reports_screen.dart';
+import 'my_shifts_screen.dart';
 import 'profile_screen.dart';
 import 'punctuality_clock_screen.dart';
 import 'roster_screen.dart';
 import 'schedules_screen.dart';
+import 'shift_checklist_gate_screen.dart';
+import 'shift_report_screen.dart';
+import 'start_shift_screen.dart';
 
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final auth = context.read<AuthProvider>();
+      if (auth.appUser != null) {
+        context.read<ShiftProvider>().loadActiveShift(auth.appUser!.uid);
+      }
+    });
+  }
+
+  Future<void> _endShift(ShiftProvider shiftProvider) async {
+    final checklistResult = await Navigator.push<Map<String, int>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const ShiftChecklistGateScreen(
+          category: 'po_jezdzie',
+          title: 'Po zakończeniu służby',
+          ctaLabel: 'Zakończ zmianę',
+        ),
+      ),
+    );
+    if (!mounted || checklistResult == null) return;
+
+    final ended = await shiftProvider.endShift(
+      postChecklistDone: checklistResult['done'],
+      postChecklistTotal: checklistResult['total'],
+    );
+    if (!mounted) return;
+
+    if (ended != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Zmiana zakończona — raport gotowy')),
+      );
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => ShiftReportScreen(shift: ended)),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(shiftProvider.errorMessage ?? 'Nie udało się zakończyć zmiany')),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
+    final shiftProvider = context.watch<ShiftProvider>();
     final appUser = auth.appUser;
     final canSeeReports = appUser != null &&
         (appUser.role == UserRole.instruktor || appUser.role == UserRole.administrator);
     final isAdmin = appUser?.role == UserRole.administrator;
+    final activeShift = shiftProvider.activeShift;
 
     return Scaffold(
       appBar: AppBar(
@@ -64,86 +123,102 @@ class HomeScreen extends StatelessWidget {
           ),
         ],
       ),
-      body: GridView.count(
-        padding: const EdgeInsets.all(16),
-        crossAxisCount: 2,
-        mainAxisSpacing: 16,
-        crossAxisSpacing: 16,
+      body: Column(
         children: [
-          _HomeTile(
-            icon: Icons.access_time_filled,
-            label: 'Zegar punktualności',
-            color: Colors.blueAccent,
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const PunctualityClockScreen()),
+          _buildShiftBanner(context, activeShift, shiftProvider),
+          Expanded(
+            child: GridView.count(
+              padding: const EdgeInsets.all(16),
+              crossAxisCount: 2,
+              mainAxisSpacing: 16,
+              crossAxisSpacing: 16,
+              children: [
+                _HomeTile(
+                  icon: Icons.access_time_filled,
+                  label: 'Zegar punktualności',
+                  color: Colors.blueAccent,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const PunctualityClockScreen()),
+                  ),
+                ),
+                _HomeTile(
+                  icon: Icons.map,
+                  label: 'Rozkłady i trasy',
+                  color: Colors.teal,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const SchedulesScreen()),
+                  ),
+                ),
+                _HomeTile(
+                  icon: Icons.report_problem,
+                  label: 'Zgłoś usterkę',
+                  color: Colors.orangeAccent,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const IncidentFormScreen()),
+                  ),
+                ),
+                _HomeTile(
+                  icon: Icons.checklist,
+                  label: 'Checklisty',
+                  color: Colors.purpleAccent,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const ChecklistScreen()),
+                  ),
+                ),
+                _HomeTile(
+                  icon: Icons.contact_phone,
+                  label: 'Spis telefonów',
+                  color: Colors.lightGreen,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const DirectoryScreen()),
+                  ),
+                ),
+                _HomeTile(
+                  icon: Icons.event_note,
+                  label: 'Grafiki',
+                  color: Colors.indigoAccent,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const RosterScreen()),
+                  ),
+                ),
+                _HomeTile(
+                  icon: Icons.history_edu,
+                  label: 'Moje zmiany',
+                  color: Colors.cyan,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const MyShiftsScreen()),
+                  ),
+                ),
+                if (canSeeReports)
+                  _HomeTile(
+                    icon: Icons.assignment_ind,
+                    label: 'Zgłoszenia maszynistów',
+                    color: Colors.redAccent,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const InstructorReportsScreen()),
+                    ),
+                  ),
+                if (isAdmin)
+                  _HomeTile(
+                    icon: Icons.admin_panel_settings,
+                    label: 'Panel administratora',
+                    color: Colors.amber,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const AdminPanelScreen()),
+                    ),
+                  ),
+              ],
             ),
           ),
-          _HomeTile(
-            icon: Icons.map,
-            label: 'Rozkłady i trasy',
-            color: Colors.teal,
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const SchedulesScreen()),
-            ),
-          ),
-          _HomeTile(
-            icon: Icons.report_problem,
-            label: 'Zgłoś usterkę',
-            color: Colors.orangeAccent,
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const IncidentFormScreen()),
-            ),
-          ),
-          _HomeTile(
-            icon: Icons.checklist,
-            label: 'Checklisty',
-            color: Colors.purpleAccent,
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const ChecklistScreen()),
-            ),
-          ),
-          _HomeTile(
-            icon: Icons.contact_phone,
-            label: 'Spis telefonów',
-            color: Colors.lightGreen,
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const DirectoryScreen()),
-            ),
-          ),
-          _HomeTile(
-            icon: Icons.event_note,
-            label: 'Grafiki',
-            color: Colors.indigoAccent,
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const RosterScreen()),
-            ),
-          ),
-          if (canSeeReports)
-            _HomeTile(
-              icon: Icons.assignment_ind,
-              label: 'Zgłoszenia maszynistów',
-              color: Colors.redAccent,
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const InstructorReportsScreen()),
-              ),
-            ),
-          if (isAdmin)
-            _HomeTile(
-              icon: Icons.admin_panel_settings,
-              label: 'Panel administratora',
-              color: Colors.amber,
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const AdminPanelScreen()),
-              ),
-            ),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
@@ -153,6 +228,65 @@ class HomeScreen extends StatelessWidget {
         ),
         icon: const Icon(Icons.list_alt),
         label: const Text('Historia zgłoszeń'),
+      ),
+    );
+  }
+
+  Widget _buildShiftBanner(BuildContext context, Shift? activeShift, ShiftProvider shiftProvider) {
+    if (activeShift == null) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+        child: SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const StartShiftScreen()),
+            ),
+            icon: const Icon(Icons.play_circle_fill),
+            label: const Text('Rozpocznij służbę'),
+          ),
+        ),
+      );
+    }
+
+    final details = [
+      'Linia ${activeShift.lineName}',
+      if (activeShift.obiegNumber != null) 'Obieg ${activeShift.obiegNumber}',
+      if (activeShift.trainNumber != null) 'Pociąg ${activeShift.trainNumber}',
+    ].join(' · ');
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.green.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.green),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.play_circle, color: Colors.green),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Na służbie',
+                    style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
+                Text(details, style: const TextStyle(fontSize: 12)),
+                Text(
+                  'Od ${DateFormat('HH:mm').format(activeShift.startedAt)}',
+                  style: const TextStyle(fontSize: 11, color: Colors.grey),
+                ),
+              ],
+            ),
+          ),
+          TextButton(
+            onPressed: () => _endShift(shiftProvider),
+            child: const Text('Zakończ zmianę'),
+          ),
+        ],
       ),
     );
   }
