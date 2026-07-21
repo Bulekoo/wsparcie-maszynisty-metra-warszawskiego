@@ -25,32 +25,34 @@ class ChecklistRepository {
     return checklists;
   }
 
-  Future<Set<int>> getCompletedItemIds(int checklistId, DateTime date) async {
+  /// Pozycja liczy się jako zaznaczona, jeśli była odhaczona po [since] —
+  /// czyli od ostatniego zakończenia służby (patrz ChecklistProvider). Dzięki
+  /// temu zaznaczenia przetrwają cały czas trwania służby (w tym ewentualne
+  /// odświeżenie strony), a nie tylko do końca bieżącego dnia kalendarzowego.
+  Future<Set<int>> getCompletedItemIds(int checklistId, DateTime since) async {
     final db = await DatabaseHelper.instance.database;
-    final dateStr = _dateFormat.format(date);
     final rows = await db.rawQuery('''
       SELECT cc.checklistItemId AS itemId
       FROM checklist_completions cc
       INNER JOIN checklist_items ci ON ci.id = cc.checklistItemId
-      WHERE ci.checklistId = ? AND cc.completionDate = ?
-    ''', [checklistId, dateStr]);
+      WHERE ci.checklistId = ? AND cc.checkedAt >= ?
+    ''', [checklistId, since.toIso8601String()]);
     return rows.map((r) => r['itemId'] as int).toSet();
   }
 
-  Future<void> setItemChecked(int itemId, DateTime date, bool checked) async {
+  Future<void> setItemChecked(int itemId, bool checked) async {
     final db = await DatabaseHelper.instance.database;
-    final dateStr = _dateFormat.format(date);
     if (checked) {
       await db.insert('checklist_completions', {
         'checklistItemId': itemId,
-        'completionDate': dateStr,
+        'completionDate': _dateFormat.format(DateTime.now()),
         'checkedAt': DateTime.now().toIso8601String(),
       });
     } else {
       await db.delete(
         'checklist_completions',
-        where: 'checklistItemId = ? AND completionDate = ?',
-        whereArgs: [itemId, dateStr],
+        where: 'checklistItemId = ?',
+        whereArgs: [itemId],
       );
     }
   }

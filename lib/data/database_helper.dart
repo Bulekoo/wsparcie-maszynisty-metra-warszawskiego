@@ -20,7 +20,7 @@ class DatabaseHelper {
       databaseFactory = databaseFactoryFfiWeb;
       return openDatabase(
         'maszynista_metra.db',
-        version: 5,
+        version: 7,
         onCreate: _onCreate,
         onUpgrade: (db, oldVersion, newVersion) async {
           await _dropAll(db);
@@ -34,7 +34,7 @@ class DatabaseHelper {
 
     return openDatabase(
       path,
-      version: 4,
+      version: 6,
       onCreate: _onCreate,
       onUpgrade: (db, oldVersion, newVersion) async {
         await _dropAll(db);
@@ -133,7 +133,12 @@ class DatabaseHelper {
         location TEXT NOT NULL,
         description TEXT NOT NULL,
         synced INTEGER NOT NULL DEFAULT 0,
-        shiftId TEXT
+        shiftId TEXT,
+        isRollingStockFault INTEGER NOT NULL DEFAULT 0,
+        trainModelGroup TEXT,
+        trainNumber TEXT,
+        affectedCars TEXT,
+        faultCode TEXT
       )
     ''');
 

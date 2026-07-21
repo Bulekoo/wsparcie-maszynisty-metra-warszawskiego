@@ -80,6 +80,7 @@ flutter:
 
   assets:
     - assets/schedules.json
+    - assets/fleet.json
     - assets/images/metro_logo.png
 
   # An image asset can refer to one or more resolution-specific "variants", see

@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../data/repositories/shift_repository.dart';
+import '../models/fleet_train.dart';
 import '../models/incident.dart';
 import '../models/shift.dart';
 import '../providers/shift_provider.dart';
@@ -85,6 +86,16 @@ class _InstructorReportsScreenState extends State<InstructorReportsScreen> {
       case IncidentSeverity.high:
         return Colors.red;
     }
+  }
+
+  String? _trainInfo(Incident incident) {
+    if (!incident.isRollingStockFault || incident.trainNumber == null) return null;
+    final modelLabel = FleetModelGroup.knownLabels[incident.trainModelGroup] ?? incident.trainModelGroup;
+    final carsPart = incident.affectedCars.isNotEmpty
+        ? ' · ${incident.affectedCars.length == 1 ? 'wagon' : 'wagony'} ${incident.affectedCars.join(', ')}'
+        : '';
+    final faultPart = incident.faultCode != null ? ' · kategoria ${incident.faultCode}' : '';
+    return 'Skład ${incident.trainNumber} ($modelLabel)$carsPart$faultPart';
   }
 
   Widget _buildShiftsTab(BuildContext context) {
@@ -186,6 +197,7 @@ class _InstructorReportsScreenState extends State<InstructorReportsScreen> {
             itemCount: incidents.length,
             itemBuilder: (context, index) {
               final incident = incidents[index];
+              final trainInfo = _trainInfo(incident);
               return ListTile(
                 leading: CircleAvatar(
                   backgroundColor: _colorFor(incident.severity).withValues(alpha: 0.2),
@@ -195,7 +207,11 @@ class _InstructorReportsScreenState extends State<InstructorReportsScreen> {
                   '${incident.category.label}'
                   '${incident.reporterName != null ? ' — ${incident.reporterName}' : ''}',
                 ),
-                subtitle: Text('${incident.location}\n${incident.description}'),
+                subtitle: Text(
+                  '${incident.location}'
+                  '${trainInfo != null ? '\n$trainInfo' : ''}'
+                  '\n${incident.description}',
+                ),
                 isThreeLine: true,
                 trailing: Text(dateFormat.format(incident.timestamp)),
               );

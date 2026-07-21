@@ -40,6 +40,16 @@ class Incident {
   final bool synced;
   final String? shiftId;
 
+  /// Czy zgłoszenie dotyczy konkretnego składu (a nie np. infrastruktury).
+  /// Gdy true, poniższe pola opisują który skład, ewentualnie które
+  /// konkretne wagony (numery z tego składu) i jaka kategoria usterki
+  /// (dla taboru z diagnostyką pokładową — Inspiro/Škoda).
+  final bool isRollingStockFault;
+  final String? trainModelGroup;
+  final String? trainNumber;
+  final List<String> affectedCars;
+  final String? faultCode;
+
   /// Wypełnione tylko dla zgłoszeń wczytanych ze współdzielonej bazy
   /// (widok instruktora/administratora) — nieużywane w lokalnym SQLite.
   final String? reporterId;
@@ -54,6 +64,11 @@ class Incident {
     required this.description,
     this.synced = false,
     this.shiftId,
+    this.isRollingStockFault = false,
+    this.trainModelGroup,
+    this.trainNumber,
+    this.affectedCars = const [],
+    this.faultCode,
     this.reporterId,
     this.reporterName,
   });
@@ -67,6 +82,11 @@ class Incident {
         'description': description,
         'synced': synced ? 1 : 0,
         'shiftId': shiftId,
+        'isRollingStockFault': isRollingStockFault ? 1 : 0,
+        'trainModelGroup': trainModelGroup,
+        'trainNumber': trainNumber,
+        'affectedCars': affectedCars.join(','),
+        'faultCode': faultCode,
       };
 
   factory Incident.fromMap(Map<String, dynamic> map) => Incident(
@@ -78,6 +98,14 @@ class Incident {
         description: map['description'] as String,
         synced: (map['synced'] as int) == 1,
         shiftId: map['shiftId'] as String?,
+        isRollingStockFault: (map['isRollingStockFault'] as int? ?? 0) == 1,
+        trainModelGroup: map['trainModelGroup'] as String?,
+        trainNumber: map['trainNumber'] as String?,
+        affectedCars: ((map['affectedCars'] as String?) ?? '')
+            .split(',')
+            .where((c) => c.isNotEmpty)
+            .toList(),
+        faultCode: map['faultCode'] as String?,
       );
 
   Map<String, dynamic> toFirestore({required String reporterId, required String reporterName}) => {
@@ -88,6 +116,11 @@ class Incident {
         'severity': severity.name,
         'location': location,
         'description': description,
+        'isRollingStockFault': isRollingStockFault,
+        'trainModelGroup': trainModelGroup,
+        'trainNumber': trainNumber,
+        'affectedCars': affectedCars,
+        'faultCode': faultCode,
       };
 
   factory Incident.fromFirestore(Map<String, dynamic> data) => Incident(
@@ -97,6 +130,11 @@ class Incident {
         location: data['location'] as String,
         description: data['description'] as String,
         synced: true,
+        isRollingStockFault: data['isRollingStockFault'] as bool? ?? false,
+        trainModelGroup: data['trainModelGroup'] as String?,
+        trainNumber: data['trainNumber'] as String?,
+        affectedCars: ((data['affectedCars'] as List?)?.cast<String>()) ?? const [],
+        faultCode: data['faultCode'] as String?,
         reporterId: data['reporterId'] as String?,
         reporterName: data['reporterName'] as String?,
       );
