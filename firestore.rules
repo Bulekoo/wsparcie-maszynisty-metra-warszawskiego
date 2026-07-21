@@ -66,6 +66,16 @@ service cloud.firestore {
       allow update: if request.auth != null && resource.data.uid == request.auth.uid;
     }
 
+    // Potwierdzenia odjazdu współdzielone między maszynistami — zasilają
+    // widok "Sytuacja ruchowa". Dokument ma deterministyczne id (patrz
+    // RunConfirmation.docId), więc kolejne potwierdzenie tego samego
+    // przystanku po prostu nadpisuje poprzednie; czyta każdy zatwierdzony
+    // użytkownik, zapisuje tylko we własnym imieniu.
+    match /run_confirmations/{docId} {
+      allow read: if isApproved();
+      allow write: if isApproved() && request.resource.data.reporterId == request.auth.uid;
+    }
+
     // Współdzielona kopia zgłoszeń usterek/incydentów (lokalny SQLite
     // pozostaje źródłem prawdy na urządzeniu, to tylko synchronizacja).
     // Maszynista widzi/tworzy wyłącznie własne zgłoszenia; instruktor i

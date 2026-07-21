@@ -22,6 +22,7 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
   DayType _dayType = DayTypeCode.fromDate(DateTime.now());
   String? _obiegNumber;
   bool _isStarting = false;
+  UserRole? _actingRole;
 
   @override
   void initState() {
@@ -38,10 +39,27 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
     super.dispose();
   }
 
-  bool get _isDriver {
-    final role = context.read<AuthProvider>().appUser?.role;
-    return role == UserRole.maszynista || role == UserRole.starszyMaszynista;
+  UserRole get _accountRole => context.read<AuthProvider>().appUser?.role ?? UserRole.maszynista;
+
+  /// Instruktor bywa danego dnia maszynistą, a administrator powinien móc
+  /// przetestować obie ścieżki — dlatego dla tych kont pokazujemy wybór roli
+  /// "na dziś", zamiast sztywno trzymać się roli przypisanej do konta.
+  List<UserRole> get _selectableRoles {
+    switch (_accountRole) {
+      case UserRole.instruktor:
+        return [UserRole.instruktor, UserRole.maszynista];
+      case UserRole.administrator:
+        return [UserRole.administrator, UserRole.maszynista, UserRole.instruktor];
+      case UserRole.maszynista:
+      case UserRole.starszyMaszynista:
+        return const [];
+    }
   }
+
+  UserRole get _effectiveRole => _actingRole ?? _accountRole;
+
+  bool get _isDriver =>
+      _effectiveRole == UserRole.maszynista || _effectiveRole == UserRole.starszyMaszynista;
 
   Future<void> _onLineChanged(ScheduleProvider schedule, int? lineId) async {
     if (lineId == null) return;
@@ -61,6 +79,19 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
       _obiegNumber = null;
     });
     await schedule.selectDayType(dayType);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _onRoleChanged(ScheduleProvider schedule, UserRole? role) async {
+    if (role == null) return;
+    setState(() {
+      _actingRole = role;
+      _obiegNumber = null;
+    });
+    // Dopiero teraz mogło się okazać, że rola "na dziś" to maszynista —
+    // trzeba doładować obiegi dla już wybranej linii, bo wcześniej (jako
+    // instruktor/administrator) nie były pobierane.
+    if (_isDriver && _lineId != null) await schedule.selectDayType(_dayType);
     if (mounted) setState(() {});
   }
 
@@ -98,7 +129,7 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
     final success = await shift.startShift(
       uid: appUser.uid,
       driverName: appUser.displayName,
-      role: appUser.role,
+      role: _effectiveRole,
       lineId: line.id!,
       lineName: line.name,
       dayTypeCode: isDriver ? _dayType.code : null,
@@ -124,6 +155,7 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
   Widget build(BuildContext context) {
     final schedule = context.watch<ScheduleProvider>();
     final isDriver = _isDriver;
+    final selectableRoles = _selectableRoles;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Rozpocznij służbę')),
@@ -132,6 +164,17 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            if (selectableRoles.isNotEmpty) ...[
+              DropdownButtonFormField<UserRole>(
+                decoration: const InputDecoration(labelText: 'Dzisiaj pełnię funkcję'),
+                initialValue: _effectiveRole,
+                items: selectableRoles
+                    .map((r) => DropdownMenuItem(value: r, child: Text(r.label)))
+                    .toList(),
+                onChanged: (role) => _onRoleChanged(schedule, role),
+              ),
+              const SizedBox(height: 16),
+            ],
             DropdownButtonFormField<int>(
               decoration: const InputDecoration(labelText: 'Linia'),
               initialValue: _lineId,

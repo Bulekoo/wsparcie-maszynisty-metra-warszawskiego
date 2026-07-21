@@ -65,6 +65,25 @@ class ScheduleRepository {
     return runs;
   }
 
+  /// Zwraca wszystkie kursy danej linii i typu dnia, niezależnie od obiegu —
+  /// używane przez widok "Sytuacja ruchowa", który pokazuje wszystkie
+  /// aktualnie jeżdżące składy naraz.
+  Future<List<TrainRun>> getAllRunsForDay(int lineId, String dayType) async {
+    final db = await DatabaseHelper.instance.database;
+    final rows = await db.query(
+      'train_runs',
+      where: 'lineId = ? AND dayType = ?',
+      whereArgs: [lineId, dayType],
+      orderBy: 'startSeconds',
+    );
+    final runs = <TrainRun>[];
+    for (final row in rows) {
+      final run = TrainRun.fromMap(row);
+      runs.add(await _withStops(db, run));
+    }
+    return runs;
+  }
+
   Future<TrainRun> getRunWithStops(int runId) async {
     final db = await DatabaseHelper.instance.database;
     final runRows = await db.query('train_runs', where: 'id = ?', whereArgs: [runId]);

@@ -56,7 +56,15 @@ void main() {
 
     expect(find.text('Zegar punktualności'), findsOneWidget);
     expect(find.text('Rozkłady i trasy'), findsOneWidget);
+    expect(find.text('Sytuacja ruchowa'), findsOneWidget);
     expect(find.text('Zgłoś usterkę'), findsOneWidget);
+    // Kafelek jest niżej w przewijalnej siatce.
+    await tester.scrollUntilVisible(
+      find.text('Checklisty'),
+      200,
+      scrollable: find.byType(Scrollable),
+    );
+    await tester.pumpAndSettle();
     expect(find.text('Checklisty'), findsOneWidget);
     // Maszynista nie widzi zakładki zgłoszeń instruktorskich.
     expect(find.text('Zgłoszenia maszynistów'), findsNothing);

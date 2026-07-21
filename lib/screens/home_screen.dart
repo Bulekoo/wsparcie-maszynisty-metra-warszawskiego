@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../models/shift.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
+import '../providers/checklist_provider.dart';
 import '../providers/shift_provider.dart';
 import 'admin_panel_screen.dart';
 import 'checklist_screen.dart';
@@ -20,6 +21,7 @@ import 'schedules_screen.dart';
 import 'shift_checklist_gate_screen.dart';
 import 'shift_report_screen.dart';
 import 'start_shift_screen.dart';
+import 'traffic_situation_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -60,6 +62,8 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
 
     if (ended != null) {
+      await context.read<ChecklistProvider>().resetForNewShiftCycle();
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Zmiana zakończona — raport gotowy')),
       );
@@ -149,6 +153,15 @@ class _HomeScreenState extends State<HomeScreen> {
                   onTap: () => Navigator.push(
                     context,
                     MaterialPageRoute(builder: (_) => const SchedulesScreen()),
+                  ),
+                ),
+                _HomeTile(
+                  icon: Icons.route,
+                  label: 'Sytuacja ruchowa',
+                  color: Colors.deepPurpleAccent,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const TrafficSituationScreen()),
                   ),
                 ),
                 _HomeTile(

@@ -7,6 +7,7 @@ import '../data/repositories/departure_confirmation_repository.dart';
 import '../models/day_type.dart';
 import '../models/departure_confirmation.dart';
 import '../models/obieg_type.dart';
+import '../models/run_confirmation.dart';
 import '../models/stop_time.dart';
 import '../models/train_run.dart';
 import '../models/user_role.dart';
@@ -16,6 +17,7 @@ import '../providers/shift_provider.dart';
 import '../services/motion_detection_service.dart';
 import '../services/motion_permission_service.dart';
 import '../services/motion_settings_service.dart';
+import '../services/run_confirmation_sync_service.dart';
 
 class PunctualityClockScreen extends StatefulWidget {
   const PunctualityClockScreen({super.key});
@@ -26,6 +28,7 @@ class PunctualityClockScreen extends StatefulWidget {
 
 class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   final _confirmationRepo = DepartureConfirmationRepository();
+  final _runConfirmationSync = RunConfirmationSyncService();
   final _motionService = MotionDetectionService();
   final _motionSettings = MotionSettingsService();
   final _motionPermission = MotionPermissionService();
@@ -158,6 +161,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     final schedule = context.read<ScheduleProvider>();
     final stationName = schedule.stationName(stop.stationCode);
     final shiftId = context.read<ShiftProvider>().activeShift?.id;
+    final appUser = context.read<AuthProvider>().appUser;
+    final line = schedule.lines.firstWhere((l) => l.id == run!.lineId);
 
     await _confirmationRepo.confirmDeparture(
       runId: run!.id!,
@@ -168,6 +173,31 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       shiftId: shiftId,
     );
     if (!mounted) return;
+
+    // Best-effort: zasila widok "Sytuacja ruchowa" na wszystkich urządzeniach.
+    // Kurs jest identyfikowany naturalnym kluczem (nie lokalnym id z SQLite),
+    // bo id różnią się między urządzeniami — patrz RunConfirmation.
+    if (run.startSeconds != null && appUser != null) {
+      unawaited(
+        _runConfirmationSync
+            .push(RunConfirmation(
+              line: line.name,
+              dayType: run.dayType,
+              obiegNumber: run.obiegNumber,
+              isNight: run.isNight,
+              runStartSeconds: run.startSeconds!,
+              stopSequence: stop.sequence,
+              stationCode: stop.stationCode,
+              stationName: stationName,
+              confirmationDate: DepartureConfirmationRepository.todayKey(),
+              actualSeconds: _nowSeconds,
+              deltaSeconds: delta,
+              reporterId: appUser.uid,
+              reporterName: appUser.displayName,
+            ))
+            .catchError((_) {}),
+      );
+    }
 
     final confirmed = DepartureConfirmation(
       runId: run.id!,
