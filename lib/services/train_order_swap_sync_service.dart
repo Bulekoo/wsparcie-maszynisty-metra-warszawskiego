@@ -41,6 +41,21 @@ class TrainOrderSwapSyncService {
     }
   }
 
+  /// Kasuje wszystkie ręczne zamiany kolejności dla danej linii i dnia —
+  /// część resetu "Sytuacji ruchowej" wykonywanego przez administratora.
+  Future<void> clearForLine({required String line, required String confirmationDate}) async {
+    final docs = await _firestore
+        .collection('train_order_swaps')
+        .where('line', isEqualTo: line)
+        .where('confirmationDate', isEqualTo: confirmationDate)
+        .get();
+    final batch = _firestore.batch();
+    for (final doc in docs.docs) {
+      batch.delete(doc.reference);
+    }
+    await batch.commit();
+  }
+
   Stream<List<TrainOrderSwap>> watchToday({
     required String line,
     required String confirmationDate,

@@ -376,6 +376,48 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
     return role == UserRole.instruktor || role == UserRole.administrator;
   }
 
+  bool get _isAdmin => context.read<AuthProvider>().appUser?.role == UserRole.administrator;
+
+  Future<void> _confirmReset() async {
+    final lineName = _lineName;
+    if (lineName == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Resetuj sytuację ruchową'),
+        content: Text(
+          'Usunie wszystkie dzisiejsze zgłoszenia odjazdów i ręczne zamiany kolejności '
+          'dla linii $lineName. Pozycje pociągów wrócą do czystego rozkładu i zaktualizują '
+          'się dopiero po kolejnym potwierdzeniu odjazdu przez maszynistę.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Anuluj')),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Resetuj'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      final today = DepartureConfirmationRepository.todayKey();
+      await Future.wait([
+        _syncService.clearForLine(line: lineName, confirmationDate: today),
+        _swapSyncService.clearForLine(line: lineName, confirmationDate: today),
+      ]);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Zresetowano sytuację ruchową dla linii $lineName')),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nie udało się zresetować sytuacji ruchowej')),
+      );
+    }
+  }
+
   void _showTrainDetails(_ActiveTrain train) {
     final run = train.run;
     final last = train.lastConfirmation;
@@ -502,7 +544,17 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
     final trains = _activeTrains;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Sytuacja ruchowa')),
+      appBar: AppBar(
+        title: const Text('Sytuacja ruchowa'),
+        actions: [
+          if (_isAdmin && _lineName != null)
+            IconButton(
+              icon: const Icon(Icons.restart_alt),
+              tooltip: 'Resetuj sytuację ruchową',
+              onPressed: _confirmReset,
+            ),
+        ],
+      ),
       body: Column(
         children: [
           Padding(

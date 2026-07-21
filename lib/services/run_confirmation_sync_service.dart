@@ -21,6 +21,23 @@ class RunConfirmationSyncService {
         .set(confirmation.toFirestore());
   }
 
+  /// Kasuje wszystkie potwierdzenia dla danej linii i dnia — używane przez
+  /// przycisk administratora "Resetuj sytuację ruchową". Pozycje pociągów
+  /// wrócą do czystego rozkładu, dopóki ktoś nie potwierdzi kolejnego
+  /// odjazdu (patrz firestore.rules — kasować może tylko administrator).
+  Future<void> clearForLine({required String line, required String confirmationDate}) async {
+    final docs = await _firestore
+        .collection('run_confirmations')
+        .where('line', isEqualTo: line)
+        .where('confirmationDate', isEqualTo: confirmationDate)
+        .get();
+    final batch = _firestore.batch();
+    for (final doc in docs.docs) {
+      batch.delete(doc.reference);
+    }
+    await batch.commit();
+  }
+
   /// Wszystkie potwierdzenia dla danej linii i dzisiejszej daty, na żywo —
   /// odświeża się automatycznie, gdy ktoś inny potwierdzi odjazd.
   Stream<List<RunConfirmation>> watchToday({

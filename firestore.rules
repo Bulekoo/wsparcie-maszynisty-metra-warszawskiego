@@ -89,10 +89,12 @@ service cloud.firestore {
     // widok "Sytuacja ruchowa". Dokument ma deterministyczne id (patrz
     // RunConfirmation.docId), więc kolejne potwierdzenie tego samego
     // przystanku po prostu nadpisuje poprzednie; czyta każdy zatwierdzony
-    // użytkownik, zapisuje tylko we własnym imieniu.
+    // użytkownik, zapisuje tylko we własnym imieniu. Kasować (np. przycisk
+    // "Resetuj sytuację ruchową" na danej linii) może tylko administrator.
     match /run_confirmations/{docId} {
       allow read: if isApproved();
-      allow write: if isApproved() && request.resource.data.reporterId == request.auth.uid;
+      allow create, update: if isApproved() && request.resource.data.reporterId == request.auth.uid;
+      allow delete: if isAdmin();
     }
 
     // Ręczne zamiany kolejności dwóch kursów na "Sytuacji ruchowej" (np. gdy
