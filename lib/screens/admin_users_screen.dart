@@ -27,6 +27,16 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
     setState(() => _usersFuture = _adminService.listUsers());
   }
 
+  Future<void> _approve(AppUser user) async {
+    await _adminService.approveUser(user.uid);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Zatwierdzono konto ${user.hasProfileData ? user.displayName : user.email}')),
+      );
+      _reload();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -60,7 +70,11 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                     : users.where((u) {
                         return u.displayName.toLowerCase().contains(_query) ||
                             u.email.toLowerCase().contains(_query);
-                      }).toList();
+                      }).toList()
+                  ..sort((a, b) {
+                    if (a.approved == b.approved) return 0;
+                    return a.approved ? 1 : -1;
+                  });
                 if (filtered.isEmpty) {
                   return const Center(child: Text('Brak kont pasujących do wyszukiwania'));
                 }
@@ -68,11 +82,24 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                   itemCount: filtered.length,
                   itemBuilder: (context, index) {
                     final u = filtered[index];
+                    final pending = !u.approved;
                     return ListTile(
-                      leading: const CircleAvatar(child: Icon(Icons.person)),
+                      leading: CircleAvatar(
+                        backgroundColor: pending ? Colors.amber.withValues(alpha: 0.3) : null,
+                        child: Icon(pending ? Icons.hourglass_top : Icons.person),
+                      ),
                       title: Text(u.hasProfileData ? u.displayName : u.email),
-                      subtitle: Text(u.hasProfileData ? '${u.email} · ${u.role.label}' : u.role.label),
-                      trailing: const Icon(Icons.chevron_right),
+                      subtitle: Text(
+                        pending
+                            ? '${u.hasProfileData ? u.email : ''}${u.hasProfileData ? ' · ' : ''}${u.role.label} · oczekuje na zatwierdzenie'
+                            : (u.hasProfileData ? '${u.email} · ${u.role.label}' : u.role.label),
+                      ),
+                      trailing: pending
+                          ? TextButton(
+                              onPressed: () => _approve(u),
+                              child: const Text('Zatwierdź'),
+                            )
+                          : const Icon(Icons.chevron_right),
                       onTap: () async {
                         final changed = await Navigator.push<bool>(
                           context,

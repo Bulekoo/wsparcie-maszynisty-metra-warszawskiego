@@ -13,6 +13,7 @@ import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/schedule_provider.dart';
 import '../services/motion_detection_service.dart';
+import '../services/motion_permission_service.dart';
 import '../services/motion_settings_service.dart';
 
 class PunctualityClockScreen extends StatefulWidget {
@@ -26,6 +27,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   final _confirmationRepo = DepartureConfirmationRepository();
   final _motionService = MotionDetectionService();
   final _motionSettings = MotionSettingsService();
+  final _motionPermission = MotionPermissionService();
 
   Timer? _timer;
   DateTime _now = DateTime.now();
@@ -359,6 +361,19 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             title: const Text('Włącz auto-wykrywanie na tym urządzeniu'),
             value: _autoDetectEnabled,
             onChanged: (value) async {
+              if (value) {
+                final granted = await _motionPermission.requestIfNeeded();
+                if (!granted) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Brak zgody na dostęp do czujnika ruchu w przeglądarce'),
+                      ),
+                    );
+                  }
+                  return;
+                }
+              }
               await _motionSettings.setEnabled(value);
               setState(() => _autoDetectEnabled = value);
               _syncMotionDetection();

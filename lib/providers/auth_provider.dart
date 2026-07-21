@@ -76,6 +76,18 @@ class AuthProvider extends ChangeNotifier {
 
   Future<void> signOut() => _authService.signOut();
 
+  /// Ponownie wczytuje dane konta z Firestore (np. by sprawdzić, czy
+  /// administrator już zatwierdził dostęp). Zwraca true, jeśli konto jest
+  /// już zatwierdzone.
+  Future<bool> refreshAppUser() async {
+    final refreshed = await _authService.loadCurrentAppUser();
+    if (refreshed != null) {
+      appUser = refreshed;
+      notifyListeners();
+    }
+    return refreshed?.approved ?? false;
+  }
+
   String _friendlyError(Object e) {
     final message = e.toString();
     if (message.contains('invalid-credential') || message.contains('wrong-password')) {

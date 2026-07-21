@@ -25,6 +25,7 @@ class AdminService {
     required String serviceNumber,
     required String licenseNumber,
     required String phoneNumber,
+    required bool approved,
   }) async {
     await _firestore.collection('users').doc(uid).update({
       'role': role.code,
@@ -33,7 +34,12 @@ class AdminService {
       'serviceNumber': serviceNumber,
       'licenseNumber': licenseNumber,
       'phoneNumber': phoneNumber,
+      'approved': approved,
     });
+  }
+
+  Future<void> approveUser(String uid) async {
+    await _firestore.collection('users').doc(uid).update({'approved': true});
   }
 
   AppUser _fromDoc(String uid, Map<String, dynamic> data) => AppUser(
@@ -45,5 +51,6 @@ class AdminService {
         serviceNumber: data['serviceNumber'] as String? ?? '',
         licenseNumber: data['licenseNumber'] as String? ?? '',
         phoneNumber: data['phoneNumber'] as String? ?? '',
+        approved: data['approved'] as bool? ?? true,
       );
 }
