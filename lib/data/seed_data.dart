@@ -17,8 +17,19 @@ class SeedData {
     final lineCount = Sqflite.firstIntValue(
       await db.rawQuery('SELECT COUNT(*) FROM metro_lines'),
     );
-    if (lineCount == 0) {
-      await _seedSchedules(db);
+    final stopTimesCount = Sqflite.firstIntValue(
+      await db.rawQuery('SELECT COUNT(*) FROM stop_times'),
+    );
+    // Jeśli linie istnieją, ale nie ma do nich żadnych stacji/godzin, to
+    // poprzednie zasiewanie na tym urządzeniu zostało przerwane w połowie
+    // (np. przeglądarka ubita w trakcie pierwszego uruchomienia) — dane są
+    // uszkodzone i trzeba zasiać od nowa, a nie tylko "uzupełnić braki".
+    final needsSeed = lineCount == 0 || stopTimesCount == 0;
+    if (needsSeed) {
+      await db.transaction((txn) async {
+        if (lineCount! > 0) await _clearSchedules(txn);
+        await _seedSchedules(txn);
+      });
     }
 
     final checklistCount = Sqflite.firstIntValue(
@@ -29,7 +40,14 @@ class SeedData {
     }
   }
 
-  static Future<void> _seedSchedules(Database db) async {
+  static Future<void> _clearSchedules(DatabaseExecutor db) async {
+    await db.delete('stop_times');
+    await db.delete('train_runs');
+    await db.delete('stations');
+    await db.delete('metro_lines');
+  }
+
+  static Future<void> _seedSchedules(DatabaseExecutor db) async {
     final raw = await rootBundle.loadString('assets/schedules.json');
     final data = json.decode(raw) as Map<String, dynamic>;
     final stations = data['stations'] as Map<String, dynamic>;
