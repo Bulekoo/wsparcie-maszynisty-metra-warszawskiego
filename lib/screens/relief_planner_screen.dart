@@ -72,14 +72,33 @@ class _ReliefPlannerScreenState extends State<ReliefPlannerScreen> {
   }
 
   void _generatePlan() {
-    final plan = planBreaks(_obiegi, _reserves);
-    setState(() {
-      _plan = plan;
-      _hasManualEdits = false;
-    });
+    try {
+      final plan = planBreaks(_obiegi, _reserves);
+      setState(() {
+        _plan = plan;
+        _hasManualEdits = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Nie udało się wygenerować planu: $e')),
+      );
+    }
   }
 
   Future<void> _confirmGenerate() async {
+    if (_reserves.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Dodaj najpierw rezerwowych (ikonka osób w górnym pasku)')),
+      );
+      return;
+    }
+    if (_obiegi.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Brak obiegów dla wybranej linii/dnia')),
+      );
+      return;
+    }
     if (_hasManualEdits) {
       final ok = await showDialog<bool>(
         context: context,
@@ -175,7 +194,7 @@ class _ReliefPlannerScreenState extends State<ReliefPlannerScreen> {
               ],
             ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: _loading || _reserves.isEmpty ? null : _confirmGenerate,
+        onPressed: _loading ? null : _confirmGenerate,
         icon: const Icon(Icons.auto_awesome),
         label: const Text('Generuj plan'),
       ),
@@ -357,6 +376,28 @@ class _ReservesSheetState extends State<_ReservesSheet> {
     });
   }
 
+  /// Szybkie dodanie wielu rezerwowych naraz (placeholder, imię do
+  /// uzupełnienia później) — zamiast klikania "Dodaj" po jednym, gdy
+  /// dyspozytor zna tylko liczbę obsady na danej stacji.
+  Future<void> _bulkAdd() async {
+    final result = await showDialog<({BreakStation station, int count})>(
+      context: context,
+      builder: (context) => const _BulkAddDialog(),
+    );
+    if (result == null || result.count <= 0) return;
+    setState(() {
+      final existingAtStation = _reserves.where((r) => r.station == result.station).length;
+      for (var i = 1; i <= result.count; i++) {
+        final n = existingAtStation + i;
+        _reserves.add(Reserve(
+          id: '${DateTime.now().microsecondsSinceEpoch}_$i',
+          name: 'Rezerwowy ${result.station.code}-$n',
+          station: result.station,
+        ));
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return DraggableScrollableSheet(
@@ -371,6 +412,11 @@ class _ReservesSheetState extends State<_ReservesSheet> {
             child: Row(
               children: [
                 const Expanded(child: Text('Rezerwowi', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
+                IconButton(
+                  onPressed: _bulkAdd,
+                  icon: const Icon(Icons.group_add),
+                  tooltip: 'Dodaj wielu (wg liczby)',
+                ),
                 TextButton.icon(
                   onPressed: () => _addOrEdit(),
                   icon: const Icon(Icons.add),
@@ -409,6 +455,67 @@ class _ReservesSheetState extends State<_ReservesSheet> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _BulkAddDialog extends StatefulWidget {
+  const _BulkAddDialog();
+
+  @override
+  State<_BulkAddDialog> createState() => _BulkAddDialogState();
+}
+
+class _BulkAddDialogState extends State<_BulkAddDialog> {
+  BreakStation _station = BreakStation.a1;
+  final _countController = TextEditingController(text: '1');
+
+  @override
+  void dispose() {
+    _countController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Dodaj wielu rezerwowych'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text(
+            'Utworzy placeholdery ("Rezerwowy A1-1" itd.) na wybranej stacji — '
+            'imiona uzupełnisz później, dotykając poszczególnych wpisów.',
+            style: TextStyle(fontSize: 12, color: Colors.grey),
+          ),
+          const SizedBox(height: 16),
+          DropdownButtonFormField<BreakStation>(
+            decoration: const InputDecoration(labelText: 'Stacja'),
+            initialValue: _station,
+            items: BreakStation.values
+                .map((s) => DropdownMenuItem(value: s, child: Text('${s.code} ${kStations[s]!.name}')))
+                .toList(),
+            onChanged: (s) => setState(() => _station = s!),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _countController,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(labelText: 'Liczba rezerwowych'),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Anuluj')),
+        FilledButton(
+          onPressed: () {
+            final count = int.tryParse(_countController.text.trim()) ?? 0;
+            if (count <= 0) return;
+            Navigator.pop(context, (station: _station, count: count));
+          },
+          child: const Text('Dodaj'),
+        ),
+      ],
     );
   }
 }
