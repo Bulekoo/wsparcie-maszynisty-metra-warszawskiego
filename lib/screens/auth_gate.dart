@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../providers/auth_provider.dart';
 import 'home_screen.dart';
 import 'login_screen.dart';
+import 'pending_approval_screen.dart';
 
 class AuthGate extends StatelessWidget {
   const AuthGate({super.key});
@@ -18,6 +19,9 @@ class AuthGate extends StatelessWidget {
       case AuthStatus.signedOut:
         return const LoginScreen();
       case AuthStatus.signedIn:
+        if (auth.appUser?.approved == false) {
+          return const PendingApprovalScreen();
+        }
         return const HomeScreen();
     }
   }

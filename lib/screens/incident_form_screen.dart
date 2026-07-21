@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/incident.dart';
+import '../providers/auth_provider.dart';
 import '../providers/incident_provider.dart';
 import '../providers/shift_provider.dart';
 
@@ -40,7 +41,12 @@ class _IncidentFormScreenState extends State<IncidentFormScreen> {
       shiftId: context.read<ShiftProvider>().activeShift?.id,
     );
 
-    await context.read<IncidentProvider>().addIncident(incident);
+    final appUser = context.read<AuthProvider>().appUser;
+    await context.read<IncidentProvider>().addIncident(
+          incident,
+          reporterId: appUser?.uid,
+          reporterName: appUser?.hasProfileData == true ? appUser!.displayName : appUser?.email,
+        );
 
     if (!mounted) return;
     setState(() => _isSaving = false);

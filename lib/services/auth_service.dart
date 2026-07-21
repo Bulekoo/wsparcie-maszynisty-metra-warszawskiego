@@ -12,6 +12,7 @@ class AppUser {
   final String serviceNumber;
   final String licenseNumber;
   final String phoneNumber;
+  final bool approved;
 
   AppUser({
     required this.uid,
@@ -22,6 +23,7 @@ class AppUser {
     this.serviceNumber = '',
     this.licenseNumber = '',
     this.phoneNumber = '',
+    this.approved = true,
   });
 
   bool get hasProfileData => firstName.isNotEmpty || lastName.isNotEmpty;
@@ -30,10 +32,13 @@ class AppUser {
 }
 
 /// Warstwa nad Firebase Auth + Firestore. Rola użytkownika trzymana jest
-/// w dokumencie `users/{uid}` (pole `role`); nowi użytkownicy dostają
-/// domyślnie rolę "maszynista" — instruktor/administrator nadaje rolę
-/// ręcznie (np. edytując dokument w konsoli Firebase) do czasu powstania
-/// panelu administracyjnego w aplikacji.
+/// w dokumencie `users/{uid}` (pole `role`) — nowi użytkownicy dostają
+/// domyślnie rolę "maszynista"; zmienia ją administrator w panelu.
+///
+/// Nowo zarejestrowane konto ma `approved: false` — dostęp do aplikacji
+/// odblokowuje dopiero administrator (AuthGate pokazuje ekran oczekiwania).
+/// Konta istniejące sprzed wprowadzenia tej flagi (bez pola `approved`
+/// w dokumencie) są traktowane jako już zatwierdzone.
 class AuthService {
   AuthService({FirebaseAuth? auth, FirebaseFirestore? firestore})
       : _auth = auth ?? FirebaseAuth.instance,
@@ -57,9 +62,15 @@ class AuthService {
     await _firestore.collection('users').doc(user.uid).set({
       'email': user.email,
       'role': UserRole.maszynista.code,
+      'approved': false,
       'createdAt': FieldValue.serverTimestamp(),
     });
-    return AppUser(uid: user.uid, email: user.email ?? email, role: UserRole.maszynista);
+    return AppUser(
+      uid: user.uid,
+      email: user.email ?? email,
+      role: UserRole.maszynista,
+      approved: false,
+    );
   }
 
   Future<void> signOut() => _auth.signOut();
@@ -104,6 +115,7 @@ class AuthService {
       serviceNumber: data['serviceNumber'] as String? ?? '',
       licenseNumber: data['licenseNumber'] as String? ?? '',
       phoneNumber: data['phoneNumber'] as String? ?? '',
+      approved: data['approved'] as bool? ?? true,
     );
   }
 }

@@ -9,8 +9,13 @@ import '../models/departure_confirmation.dart';
 import '../models/obieg_type.dart';
 import '../models/stop_time.dart';
 import '../models/train_run.dart';
+import '../models/user_role.dart';
+import '../providers/auth_provider.dart';
 import '../providers/schedule_provider.dart';
 import '../providers/shift_provider.dart';
+import '../services/motion_detection_service.dart';
+import '../services/motion_permission_service.dart';
+import '../services/motion_settings_service.dart';
 
 class PunctualityClockScreen extends StatefulWidget {
   const PunctualityClockScreen({super.key});
@@ -21,6 +26,9 @@ class PunctualityClockScreen extends StatefulWidget {
 
 class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   final _confirmationRepo = DepartureConfirmationRepository();
+  final _motionService = MotionDetectionService();
+  final _motionSettings = MotionSettingsService();
+  final _motionPermission = MotionPermissionService();
 
   Timer? _timer;
   DateTime _now = DateTime.now();
@@ -28,18 +36,60 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   StopTime? _selectedStop;
   Map<int, DepartureConfirmation> _confirmations = {};
 
+  bool _autoDetectEnabled = false;
+  double _autoDetectSensitivity = MotionSettingsService.defaultSensitivity;
+
   @override
   void initState() {
     super.initState();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       setState(() => _now = DateTime.now());
     });
+    _loadMotionSettings();
+  }
+
+  Future<void> _loadMotionSettings() async {
+    final enabled = await _motionSettings.isEnabled();
+    final sensitivity = await _motionSettings.getSensitivity();
+    if (!mounted) return;
+    setState(() {
+      _autoDetectEnabled = enabled;
+      _autoDetectSensitivity = sensitivity;
+    });
+    _syncMotionDetection();
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    _motionService.dispose();
     super.dispose();
+  }
+
+  /// Uruchamia albo zatrzymuje nasłuchiwanie czujnika ruchu w zależności od
+  /// tego, czy funkcja jest włączona i czy jest aktualnie wybrany przystanek
+  /// bez potwierdzonego jeszcze dzisiaj odjazdu.
+  void _syncMotionDetection() {
+    final stop = _selectedStop;
+    final alreadyConfirmed = stop != null && _confirmations[stop.sequence] != null;
+    if (_autoDetectEnabled && stop != null && !alreadyConfirmed) {
+      _motionService.start(
+        sensitivity: _autoDetectSensitivity,
+        onDepartureDetected: _onAutoDepartureDetected,
+      );
+    } else {
+      _motionService.stop();
+    }
+  }
+
+  void _onAutoDepartureDetected() {
+    if (!mounted) return;
+    _confirmDeparture(auto: true);
+  }
+
+  void _selectStop(StopTime? stop) {
+    setState(() => _selectedStop = stop);
+    _syncMotionDetection();
   }
 
   int get _nowSeconds => _now.hour * 3600 + _now.minute * 60 + _now.second;
@@ -99,7 +149,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     setState(() => _confirmations = confirmations);
   }
 
-  Future<void> _confirmDeparture() async {
+  Future<void> _confirmDeparture({bool auto = false}) async {
     final run = _selectedRun;
     final stop = _selectedStop;
     final delta = _deltaSeconds;
@@ -169,15 +219,21 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       });
       if (nextRun != null) _loadConfirmations(nextRun);
     }
+    _syncMotionDetection();
 
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Potwierdzono odjazd — ${_shortDeltaLabel(delta)}')),
+      SnackBar(
+        content: Text(
+          '${auto ? "Auto-wykryto odjazd" : "Potwierdzono odjazd"} — ${_shortDeltaLabel(delta)}',
+        ),
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final schedule = context.watch<ScheduleProvider>();
+    final isAdmin = context.watch<AuthProvider>().appUser?.role == UserRole.administrator;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Zegar punktualności')),
@@ -185,6 +241,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         children: [
           _buildPickers(schedule),
           if (schedule.runsForObieg.length > 1) _buildRunPicker(schedule),
+          if (isAdmin) _buildAutoDetectPanel(),
           if (_selectedRun != null && _selectedStop != null)
             _buildContextStrip(_selectedRun!.stopTimes, schedule),
           const Divider(height: 1),
@@ -221,6 +278,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                       _selectedStop = null;
                       _confirmations = {};
                     });
+                    _syncMotionDetection();
                   },
                 ),
               ),
@@ -244,6 +302,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                       _selectedStop = null;
                       _confirmations = {};
                     });
+                    _syncMotionDetection();
                   },
                 ),
               ),
@@ -295,11 +354,93 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                   _selectedStop = null;
                   _confirmations = {};
                 });
+                _syncMotionDetection();
                 _loadConfirmations(run);
               },
             ),
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildAutoDetectPanel() {
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      decoration: BoxDecoration(
+        border: Border.all(color: Colors.deepPurple.withValues(alpha: 0.4)),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        title: Row(
+          children: [
+            const Icon(Icons.science, size: 18, color: Colors.deepPurple),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text(
+                'Auto-wykrywanie odjazdu (eksperymentalne, admin)',
+                style: TextStyle(fontSize: 13),
+              ),
+            ),
+            if (_autoDetectEnabled && _motionService.isActive)
+              const Icon(Icons.sensors, size: 16, color: Colors.green),
+          ],
+        ),
+        children: [
+          SwitchListTile(
+            dense: true,
+            title: const Text('Włącz auto-wykrywanie na tym urządzeniu'),
+            value: _autoDetectEnabled,
+            onChanged: (value) async {
+              if (value) {
+                final granted = await _motionPermission.requestIfNeeded();
+                if (!granted) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Brak zgody na dostęp do czujnika ruchu w przeglądarce'),
+                      ),
+                    );
+                  }
+                  return;
+                }
+              }
+              await _motionSettings.setEnabled(value);
+              setState(() => _autoDetectEnabled = value);
+              _syncMotionDetection();
+            },
+          ),
+          if (_autoDetectEnabled) ...[
+            ListTile(
+              dense: true,
+              title: Text('Czułość: ${_autoDetectSensitivity.toStringAsFixed(1)} m/s²'),
+              subtitle: Slider(
+                min: MotionSettingsService.minSensitivity,
+                max: MotionSettingsService.maxSensitivity,
+                divisions: 14,
+                value: _autoDetectSensitivity,
+                label: _autoDetectSensitivity.toStringAsFixed(1),
+                onChanged: (value) => setState(() => _autoDetectSensitivity = value),
+                onChangeEnd: (value) async {
+                  await _motionSettings.setSensitivity(value);
+                  _syncMotionDetection();
+                },
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Text(
+                'Funkcja testowa: wymaga telefonu nieruchomo zamocowanego w kabinie. '
+                'Niższa czułość = łatwiej wywołać (ryzyko fałszywych potwierdzeń), '
+                'wyższa = trudniej (ryzyko przeoczenia odjazdu). Przycisk "Potwierdź '
+                'odjazd" działa zawsze jako pewny wariant.',
+                style: TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -333,9 +474,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
           final stop = stops[stopIndex];
           return Expanded(
             child: GestureDetector(
-              onTap: stop.scheduledSeconds != null
-                  ? () => setState(() => _selectedStop = stop)
-                  : null,
+              onTap: stop.scheduledSeconds != null ? () => _selectStop(stop) : null,
               child: Container(
                 margin: const EdgeInsets.symmetric(horizontal: 2),
                 padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
@@ -440,7 +579,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                   ],
                 )
               : null,
-          onTap: hasTime ? () => setState(() => _selectedStop = stop) : null,
+          onTap: hasTime ? () => _selectStop(stop) : null,
         );
       },
     );

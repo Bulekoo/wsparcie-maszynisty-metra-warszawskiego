@@ -23,6 +23,7 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
   late final TextEditingController _licenseNumberController;
   late final TextEditingController _phoneNumberController;
   late UserRole _role;
+  late bool _approved;
   bool _isSaving = false;
   String? _errorMessage;
 
@@ -35,6 +36,7 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
     _licenseNumberController = TextEditingController(text: widget.user.licenseNumber);
     _phoneNumberController = TextEditingController(text: widget.user.phoneNumber);
     _role = widget.user.role;
+    _approved = widget.user.approved;
   }
 
   @override
@@ -62,6 +64,7 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
         serviceNumber: _serviceNumberController.text.trim(),
         licenseNumber: _licenseNumberController.text.trim(),
         phoneNumber: _phoneNumberController.text.trim(),
+        approved: _approved,
       );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -92,6 +95,14 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
                   .map((r) => DropdownMenuItem(value: r, child: Text(r.label)))
                   .toList(),
               onChanged: (r) => setState(() => _role = r!),
+            ),
+            const SizedBox(height: 8),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Konto zatwierdzone'),
+              subtitle: const Text('Wyłącz, by ponownie zablokować dostęp do aplikacji'),
+              value: _approved,
+              onChanged: (v) => setState(() => _approved = v),
             ),
             const SizedBox(height: 16),
             TextFormField(
