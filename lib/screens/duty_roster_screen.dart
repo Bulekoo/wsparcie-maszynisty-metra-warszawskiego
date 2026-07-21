@@ -391,9 +391,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
                     style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                   ),
                 ),
-                _shiftCell(team.shift1.machinistName, team.shift1.machinistEvidenceNumber, () => _editShift(team, 1)),
-                _shiftCell(team.shift2.machinistName, team.shift2.machinistEvidenceNumber, () => _editShift(team, 2)),
-                _shiftCell(team.shift3.machinistName, team.shift3.machinistEvidenceNumber, () => _editShift(team, 3)),
+                _shiftCell(team.shift1.machinistName, team.shift1.machinistEvidenceNumber, team.shift1.machinistDriverNumber, () => _editShift(team, 1)),
+                _shiftCell(team.shift2.machinistName, team.shift2.machinistEvidenceNumber, team.shift2.machinistDriverNumber, () => _editShift(team, 2)),
+                _shiftCell(team.shift3.machinistName, team.shift3.machinistEvidenceNumber, team.shift3.machinistDriverNumber, () => _editShift(team, 3)),
               ],
             ),
             const Divider(height: 16),
@@ -410,9 +410,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
                     ),
                   ),
                 ),
-                _shiftCell(team.shift1.traineeName, team.shift1.traineeEvidenceNumber, () => _editShift(team, 1), muted: true),
-                _shiftCell(team.shift2.traineeName, team.shift2.traineeEvidenceNumber, () => _editShift(team, 2), muted: true),
-                _shiftCell(team.shift3.traineeName, team.shift3.traineeEvidenceNumber, () => _editShift(team, 3), muted: true),
+                _shiftCell(team.shift1.traineeName, team.shift1.traineeEvidenceNumber, team.shift1.traineeDriverNumber, () => _editShift(team, 1), muted: true),
+                _shiftCell(team.shift2.traineeName, team.shift2.traineeEvidenceNumber, team.shift2.traineeDriverNumber, () => _editShift(team, 2), muted: true),
+                _shiftCell(team.shift3.traineeName, team.shift3.traineeEvidenceNumber, team.shift3.traineeDriverNumber, () => _editShift(team, 3), muted: true),
               ],
             ),
             if (_canEdit)
@@ -429,7 +429,14 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     );
   }
 
-  Widget _shiftCell(String text, String evidenceNumber, VoidCallback onTap, {bool muted = false}) {
+  Widget _shiftCell(
+    String text,
+    String evidenceNumber,
+    String driverNumber,
+    VoidCallback onTap, {
+    bool muted = false,
+  }) {
+    final numberLabel = driverNumber.isNotEmpty ? '$evidenceNumber ($driverNumber)' : evidenceNumber;
     return Expanded(
       child: InkWell(
         onTap: _canEdit ? onTap : null,
@@ -447,9 +454,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
                 ),
                 overflow: TextOverflow.ellipsis,
               ),
-              if (text.isNotEmpty && evidenceNumber.isNotEmpty)
+              if (text.isNotEmpty && numberLabel.isNotEmpty)
                 Text(
-                  evidenceNumber,
+                  numberLabel,
                   textAlign: TextAlign.center,
                   style: const TextStyle(fontSize: 11, color: Colors.grey),
                   overflow: TextOverflow.ellipsis,
@@ -548,6 +555,12 @@ class _ShiftDialogState extends State<_ShiftDialog> {
   late final TextEditingController _traineeName;
   late final TextEditingController _traineeEvidence;
 
+  // Numer maszynisty nie ma własnego pola w formularzu — podstawia się po
+  // cichu razem z imieniem i nazwiskiem, gdy numer służbowy pasuje do spisu
+  // telefonów, i jest tylko wyświetlany na karcie drużyny.
+  late String _machinistDriverNumber;
+  late String _traineeDriverNumber;
+
   @override
   void initState() {
     super.initState();
@@ -555,8 +568,14 @@ class _ShiftDialogState extends State<_ShiftDialog> {
     _machinistEvidence = TextEditingController(text: widget.existing.machinistEvidenceNumber);
     _traineeName = TextEditingController(text: widget.existing.traineeName);
     _traineeEvidence = TextEditingController(text: widget.existing.traineeEvidenceNumber);
-    _machinistEvidence.addListener(() => _autofillName(_machinistEvidence, _machinistName));
-    _traineeEvidence.addListener(() => _autofillName(_traineeEvidence, _traineeName));
+    _machinistDriverNumber = widget.existing.machinistDriverNumber;
+    _traineeDriverNumber = widget.existing.traineeDriverNumber;
+    _machinistEvidence.addListener(
+      () => _autofill(_machinistEvidence, _machinistName, (n) => _machinistDriverNumber = n),
+    );
+    _traineeEvidence.addListener(
+      () => _autofill(_traineeEvidence, _traineeName, (n) => _traineeDriverNumber = n),
+    );
     _ensureDirectoryLoaded();
   }
 
@@ -565,12 +584,18 @@ class _ShiftDialogState extends State<_ShiftDialog> {
     if (directory.contacts.isEmpty) await directory.loadContacts();
   }
 
-  /// Po wpisaniu numeru służbowego/ewidencyjnego podstawia imię i nazwisko ze
-  /// spisu telefonów, żeby nie trzeba było wpisywać ich ręcznie.
-  void _autofillName(TextEditingController evidenceController, TextEditingController nameController) {
+  /// Po wpisaniu numeru służbowego/ewidencyjnego podstawia imię, nazwisko i
+  /// numer maszynisty ze spisu telefonów, żeby nie trzeba było wpisywać ich
+  /// ręcznie.
+  void _autofill(
+    TextEditingController evidenceController,
+    TextEditingController nameController,
+    void Function(String driverNumber) setDriverNumber,
+  ) {
     final contact = context.read<DirectoryProvider>().findByEvidenceNumber(evidenceController.text);
     if (contact != null) {
       nameController.text = contact.fullName;
+      setDriverNumber(contact.driverNumber ?? '');
     }
   }
 
@@ -589,8 +614,10 @@ class _ShiftDialogState extends State<_ShiftDialog> {
       ShiftAssignment(
         machinistName: _machinistName.text.trim(),
         machinistEvidenceNumber: _machinistEvidence.text.trim(),
+        machinistDriverNumber: _machinistDriverNumber,
         traineeName: _traineeName.text.trim(),
         traineeEvidenceNumber: _traineeEvidence.text.trim(),
+        traineeDriverNumber: _traineeDriverNumber,
       ),
     );
   }

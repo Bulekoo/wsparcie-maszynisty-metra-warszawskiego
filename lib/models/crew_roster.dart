@@ -3,14 +3,22 @@
 class ShiftAssignment {
   final String machinistName;
   final String machinistEvidenceNumber;
+
+  /// Numer maszynisty (numer prawa kierowania) — podstawiany automatycznie
+  /// razem z imieniem i nazwiskiem, gdy numer służbowy pasuje do spisu
+  /// telefonów; wyświetlany w nawiasie obok numeru służbowego.
+  final String machinistDriverNumber;
   final String traineeName;
   final String traineeEvidenceNumber;
+  final String traineeDriverNumber;
 
   const ShiftAssignment({
     this.machinistName = '',
     this.machinistEvidenceNumber = '',
+    this.machinistDriverNumber = '',
     this.traineeName = '',
     this.traineeEvidenceNumber = '',
+    this.traineeDriverNumber = '',
   });
 
   bool get isEmpty =>
@@ -22,15 +30,19 @@ class ShiftAssignment {
   Map<String, dynamic> toMap() => {
         'machinistName': machinistName,
         'machinistEvidenceNumber': machinistEvidenceNumber,
+        'machinistDriverNumber': machinistDriverNumber,
         'traineeName': traineeName,
         'traineeEvidenceNumber': traineeEvidenceNumber,
+        'traineeDriverNumber': traineeDriverNumber,
       };
 
   factory ShiftAssignment.fromMap(Map<String, dynamic>? map) => ShiftAssignment(
         machinistName: map?['machinistName'] as String? ?? '',
         machinistEvidenceNumber: map?['machinistEvidenceNumber'] as String? ?? '',
+        machinistDriverNumber: map?['machinistDriverNumber'] as String? ?? '',
         traineeName: map?['traineeName'] as String? ?? '',
         traineeEvidenceNumber: map?['traineeEvidenceNumber'] as String? ?? '',
+        traineeDriverNumber: map?['traineeDriverNumber'] as String? ?? '',
       );
 }
 
