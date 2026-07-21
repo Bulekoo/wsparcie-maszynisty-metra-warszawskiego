@@ -36,7 +36,7 @@ class ReliefSettings {
     this.peaksNotFirst = false,
     this.order = const [],
     this.globalDelayMin = 0,
-    this.columns = 4,
+    this.columns = 6,
     this.fontScale = 1,
   });
 
@@ -126,7 +126,7 @@ class ReliefSettings {
       peaksNotFirst: map['peaksNotFirst'] as bool? ?? false,
       order: (map['order'] as List?)?.cast<String>() ?? const [],
       globalDelayMin: map['globalDelayMin'] as int? ?? 0,
-      columns: map['columns'] as int? ?? 4,
+      columns: map['columns'] as int? ?? 6,
       fontScale: (map['fontScale'] as num?)?.toDouble() ?? 1,
     );
   }

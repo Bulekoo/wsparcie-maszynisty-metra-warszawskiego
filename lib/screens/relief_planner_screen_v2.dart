@@ -453,13 +453,15 @@ class _ReliefPlannerScreenV2State extends State<ReliefPlannerScreenV2> {
   }
 
   Widget _buildToolbar() {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
+    return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      child: Row(
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           SizedBox(
-            width: 140,
+            width: 130,
             child: DropdownButtonFormField<int>(
               decoration: const InputDecoration(labelText: 'Linia', isDense: true),
               initialValue: _lineId,
@@ -471,9 +473,8 @@ class _ReliefPlannerScreenV2State extends State<ReliefPlannerScreenV2> {
               },
             ),
           ),
-          const SizedBox(width: 8),
           SizedBox(
-            width: 170,
+            width: 150,
             child: DropdownButtonFormField<DayType>(
               decoration: const InputDecoration(labelText: 'Typ dnia', isDense: true),
               initialValue: _dayType,
@@ -487,47 +488,40 @@ class _ReliefPlannerScreenV2State extends State<ReliefPlannerScreenV2> {
               },
             ),
           ),
-          const SizedBox(width: 12),
           _numberField(
             label: '⏱ opóźnienie (min)',
             value: _settings.globalDelayMin,
             onChanged: (v) => _updateSettings((s) => s.copyWith(globalDelayMin: v), regenerate: true),
           ),
-          const SizedBox(width: 12),
           _timeField(
             label: '⏰ zacznij od',
             seconds: _settings.earliestStart,
             onChanged: (sec) => _updateSettings((s) => s.copyWith(earliestStart: sec), regenerate: true),
           ),
-          const SizedBox(width: 12),
           _numberField(
             label: '⚠ przeskok toru (min)',
             value: _settings.xferBufferMin,
             onChanged: (v) => _updateSettings((s) => s.copyWith(xferBufferMin: v < 0 ? 0 : v), regenerate: true),
           ),
-          const SizedBox(width: 12),
           FilterChip(
             label: const Text('nie zaczynaj od szczytów'),
             selected: _settings.peaksNotFirst,
             onSelected: (v) => _updateSettings((s) => s.copyWith(peaksNotFirst: v), regenerate: true),
           ),
-          const SizedBox(width: 12),
           _buildStationEarliestButton(),
-          const SizedBox(width: 12),
           SizedBox(
-            width: 110,
+            width: 100,
             child: DropdownButtonFormField<int>(
               decoration: const InputDecoration(labelText: '▦ kolumny', isDense: true),
               initialValue: _settings.columns,
-              items: [2, 3, 4, 5, 6].map((c) => DropdownMenuItem(value: c, child: Text('$c'))).toList(),
+              items: [3, 4, 5, 6, 8, 10].map((c) => DropdownMenuItem(value: c, child: Text('$c'))).toList(),
               onChanged: (c) {
                 if (c != null) _updateSettings((s) => s.copyWith(columns: c));
               },
             ),
           ),
-          const SizedBox(width: 12),
           SizedBox(
-            width: 120,
+            width: 110,
             child: DropdownButtonFormField<double>(
               decoration: const InputDecoration(labelText: '🔍 czcionka', isDense: true),
               initialValue: _settings.fontScale,
@@ -539,35 +533,26 @@ class _ReliefPlannerScreenV2State extends State<ReliefPlannerScreenV2> {
               },
             ),
           ),
-          const SizedBox(width: 12),
           if (_settings.manual.isNotEmpty)
             OutlinedButton(onPressed: _resetManual, child: const Text('Reset korekt')),
-          const SizedBox(width: 8),
           OutlinedButton.icon(
             onPressed: _copyPlan,
             icon: const Icon(Icons.copy_all, size: 16),
             label: const Text('Kopiuj plan'),
           ),
-          if (_copyMsg != null) ...[
-            const SizedBox(width: 8),
-            Text(_copyMsg!, style: const TextStyle(color: Colors.green)),
-          ],
-          const SizedBox(width: 8),
+          if (_copyMsg != null) Text(_copyMsg!, style: const TextStyle(color: Colors.green)),
           if (_orderChanged) OutlinedButton(onPressed: _resetOrder, child: const Text('Reset kolejności')),
-          const SizedBox(width: 8),
           OutlinedButton.icon(
             onPressed: _clearAllMemory,
             icon: const Icon(Icons.cleaning_services, size: 16),
             label: const Text('Wyczyść pamięć'),
           ),
-          if (!wide()) ...[
-            const SizedBox(width: 8),
+          if (!wide())
             OutlinedButton.icon(
               onPressed: _manageReserves,
               icon: const Icon(Icons.people, size: 16),
               label: Text('Rezerwowi (${_reserves.length})'),
             ),
-          ],
         ],
       ),
     );
@@ -658,12 +643,12 @@ class _ReliefPlannerScreenV2State extends State<ReliefPlannerScreenV2> {
     return MediaQuery(
       data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(_settings.fontScale)),
       child: GridView.builder(
-        padding: const EdgeInsets.all(8),
+        padding: const EdgeInsets.all(6),
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: _settings.columns,
-          mainAxisSpacing: 8,
-          crossAxisSpacing: 8,
-          childAspectRatio: 0.72,
+          mainAxisSpacing: 6,
+          crossAxisSpacing: 6,
+          childAspectRatio: 0.62,
         ),
         itemCount: ordered.length,
         itemBuilder: (context, index) {
@@ -848,32 +833,32 @@ class _ObiegCard extends StatelessWidget {
         onTap: dragging ? null : onTap,
         borderRadius: BorderRadius.circular(10),
         child: Padding(
-          padding: const EdgeInsets.all(6),
+          padding: const EdgeInsets.all(4),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
-                  Text(obieg.id, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                  const SizedBox(width: 4),
+                  Text(obieg.id, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                  const SizedBox(width: 3),
                   Expanded(
                     child: Text(
                       trainNo?.isNotEmpty == true ? trainNo! : '',
-                      style: const TextStyle(fontSize: 10, color: Colors.grey),
+                      style: const TextStyle(fontSize: 9, color: Colors.grey),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
                   InkWell(
                     onTap: onCycleKind,
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                      padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 0),
                       decoration: BoxDecoration(
                         color: forceKind != null ? Colors.deepPurple.withValues(alpha: 0.2) : null,
                         borderRadius: BorderRadius.circular(4),
                       ),
                       child: Text(
                         forceKind == BreakKind.polowka ? '½' : (forceKind == BreakKind.cala ? 'C' : '·'),
-                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                        style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold),
                       ),
                     ),
                   ),
@@ -913,15 +898,15 @@ class _ObiegCard extends StatelessWidget {
                               children: [
                                 Row(
                                   children: [
-                                    Text(_kindShort[a.kind]!, style: const TextStyle(fontSize: 9, fontWeight: FontWeight.bold)),
-                                    const SizedBox(width: 4),
-                                    Text(hhmm(a.startT), style: const TextStyle(fontSize: 10)),
-                                    const SizedBox(width: 4),
+                                    Text(_kindShort[a.kind]!, style: const TextStyle(fontSize: 8, fontWeight: FontWeight.bold)),
+                                    const SizedBox(width: 3),
+                                    Text(hhmm(a.startT), style: const TextStyle(fontSize: 9)),
+                                    const SizedBox(width: 3),
                                     Expanded(
                                       child: Text('${a.station.code} ${a.dir.label}',
-                                          style: const TextStyle(fontSize: 9, color: Colors.grey), overflow: TextOverflow.ellipsis),
+                                          style: const TextStyle(fontSize: 8, color: Colors.grey), overflow: TextOverflow.ellipsis),
                                     ),
-                                    if (a.crossTrack) const Text('⚠', style: TextStyle(fontSize: 10)),
+                                    if (a.crossTrack) const Text('⚠', style: TextStyle(fontSize: 9)),
                                   ],
                                 ),
                                 Row(
@@ -929,11 +914,11 @@ class _ObiegCard extends StatelessWidget {
                                     Expanded(
                                       child: Text(
                                         reserve?.name ?? '⚠ BRAK',
-                                        style: TextStyle(fontSize: 10, color: brak ? Colors.red : null),
+                                        style: TextStyle(fontSize: 9, color: brak ? Colors.red : null),
                                         overflow: TextOverflow.ellipsis,
                                       ),
                                     ),
-                                    if (a.manual) const Icon(Icons.edit, size: 9, color: Colors.grey),
+                                    if (a.manual) const Icon(Icons.edit, size: 8, color: Colors.grey),
                                   ],
                                 ),
                               ],
@@ -945,7 +930,7 @@ class _ObiegCard extends StatelessWidget {
               if (exit != null)
                 Text(
                   obieg.cleaning ? '🧹 sprzątanie ${exit.station.code} ${hhmm(exit.t)}' : 'zjazd ${hhmm(exit.t)}',
-                  style: const TextStyle(fontSize: 9, color: Colors.grey),
+                  style: const TextStyle(fontSize: 8, color: Colors.grey),
                   overflow: TextOverflow.ellipsis,
                 ),
             ],
