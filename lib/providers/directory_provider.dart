@@ -67,6 +67,27 @@ class DirectoryProvider extends ChangeNotifier {
     }
   }
 
+  /// Dodaje pojedynczy kontakt ręcznie z panelu administratora. Zwraca błąd,
+  /// jeśli numer ewidencyjny już istnieje w spisie (musi być unikalny —
+  /// to na nim opiera się m.in. zakładanie kont, patrz AccountProvisioningService).
+  Future<bool> addContact(Contact contact, {required String updatedByUid}) async {
+    final duplicate = contacts.any((c) => c.evidenceNumber.trim() == contact.evidenceNumber.trim());
+    if (duplicate) {
+      errorMessage = 'Kontakt z numerem ewidencyjnym ${contact.evidenceNumber} już istnieje';
+      notifyListeners();
+      return false;
+    }
+    try {
+      await _repository.addContact(contact, updatedByUid: updatedByUid);
+      await loadContacts();
+      return true;
+    } catch (e) {
+      errorMessage = 'Nie udało się dodać kontaktu (tylko administrator może edytować spis)';
+      notifyListeners();
+      return false;
+    }
+  }
+
   /// Szuka numeru telefonu po imieniu i nazwisku (na potrzeby auto-uzupełniania profilu).
   String? findMobileByName(String firstName, String lastName) {
     final key = '${firstName.trim().toLowerCase()}|${lastName.trim().toLowerCase()}';

@@ -1,0 +1,157 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../models/contact.dart';
+import '../providers/auth_provider.dart';
+import '../providers/directory_provider.dart';
+
+/// Ręczne dodanie pojedynczego kontaktu do spisu telefonów — obok
+/// hurtowego wgrywania pliku (patrz DirectoryUploadScreen), na wypadek
+/// pojedynczej nowej osoby, bez potrzeby przygotowywania całego arkusza.
+class AddContactScreen extends StatefulWidget {
+  const AddContactScreen({super.key});
+
+  @override
+  State<AddContactScreen> createState() => _AddContactScreenState();
+}
+
+class _AddContactScreenState extends State<AddContactScreen> {
+  final _formKey = GlobalKey<FormState>();
+  final _lastNameController = TextEditingController();
+  final _firstNameController = TextEditingController();
+  final _evidenceNumberController = TextEditingController();
+  final _driverNumberController = TextEditingController();
+  final _driverStatusController = TextEditingController();
+  final _mobileController = TextEditingController();
+  final _secondaryPhoneController = TextEditingController();
+
+  bool _isSaving = false;
+
+  @override
+  void dispose() {
+    _lastNameController.dispose();
+    _firstNameController.dispose();
+    _evidenceNumberController.dispose();
+    _driverNumberController.dispose();
+    _driverStatusController.dispose();
+    _mobileController.dispose();
+    _secondaryPhoneController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (!_formKey.currentState!.validate()) return;
+    setState(() => _isSaving = true);
+
+    final contact = Contact(
+      lastName: _lastNameController.text.trim(),
+      firstName: _firstNameController.text.trim(),
+      evidenceNumber: _evidenceNumberController.text.trim(),
+      driverNumber: _driverNumberController.text.trim().isEmpty
+          ? null
+          : _driverNumberController.text.trim(),
+      driverStatus: _driverStatusController.text.trim().isEmpty
+          ? null
+          : _driverStatusController.text.trim(),
+      mobile: _mobileController.text.trim(),
+      secondaryPhone:
+          _secondaryPhoneController.text.trim().isEmpty ? null : _secondaryPhoneController.text.trim(),
+    );
+
+    final uid = context.read<AuthProvider>().appUser!.uid;
+    final provider = context.read<DirectoryProvider>();
+    final success = await provider.addContact(contact, updatedByUid: uid);
+
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+
+    if (success) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Kontakt dodany')),
+      );
+      Navigator.pop(context, true);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(provider.errorMessage ?? 'Nie udało się dodać kontaktu')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Nowy kontakt')),
+      body: Form(
+        key: _formKey,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            TextFormField(
+              controller: _lastNameController,
+              decoration: const InputDecoration(labelText: 'Nazwisko'),
+              validator: (v) => (v == null || v.trim().isEmpty) ? 'Podaj nazwisko' : null,
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: _firstNameController,
+              decoration: const InputDecoration(labelText: 'Imię'),
+              validator: (v) => (v == null || v.trim().isEmpty) ? 'Podaj imię' : null,
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: _evidenceNumberController,
+              decoration: const InputDecoration(labelText: 'Nr ew. (numer służbowy)', counterText: ''),
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              validator: (v) => (v == null || !RegExp(r'^\d{3,6}$').hasMatch(v.trim()))
+                  ? 'Podaj 3–6 cyfr'
+                  : null,
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: _driverNumberController,
+              decoration: const InputDecoration(
+                labelText: 'Nr M-sty (jeśli maszynista)',
+                counterText: '',
+              ),
+              keyboardType: TextInputType.number,
+              maxLength: 3,
+              validator: (v) => (v == null || v.isEmpty || RegExp(r'^\d{3}$').hasMatch(v.trim()))
+                  ? null
+                  : 'Musi mieć 3 cyfry',
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: _driverStatusController,
+              decoration: const InputDecoration(
+                labelText: 'Status kursanta (jeśli brak nr M-sty)',
+                hintText: 'np. kursant od 11.05.2026',
+              ),
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: _mobileController,
+              decoration: const InputDecoration(labelText: 'Telefon komórkowy', counterText: ''),
+              keyboardType: TextInputType.phone,
+              maxLength: 9,
+              validator: (v) =>
+                  (v == null || !RegExp(r'^\d{9}$').hasMatch(v.trim())) ? 'Podaj 9-cyfrowy numer' : null,
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: _secondaryPhoneController,
+              decoration: const InputDecoration(labelText: 'Telefon dodatkowy (opcjonalnie)'),
+              keyboardType: TextInputType.phone,
+            ),
+            const SizedBox(height: 24),
+            FilledButton.icon(
+              onPressed: _isSaving ? null : _save,
+              icon: const Icon(Icons.save),
+              label: Text(_isSaving ? 'Zapisywanie...' : 'Dodaj kontakt'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

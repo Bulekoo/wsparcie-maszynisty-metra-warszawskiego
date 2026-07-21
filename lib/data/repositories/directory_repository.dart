@@ -42,4 +42,16 @@ class DirectoryRepository {
       'sourceFileName': sourceFileName,
     });
   }
+
+  /// Dokłada pojedynczy kontakt ręcznie dodany w panelu administratora, bez
+  /// nadpisywania całego spisu wgranego z pliku (patrz [replaceContacts]).
+  /// `sourceFileName` zostaje nietknięte — to tylko metadana ostatniego
+  /// wgranego pliku, nie dotyczy ręcznych dopisków.
+  Future<void> addContact(Contact contact, {required String updatedByUid}) async {
+    await _doc.set({
+      'contacts': FieldValue.arrayUnion([contact.toMap()]),
+      'updatedAt': FieldValue.serverTimestamp(),
+      'updatedBy': updatedByUid,
+    }, SetOptions(merge: true));
+  }
 }
