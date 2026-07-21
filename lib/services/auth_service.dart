@@ -28,6 +28,14 @@ class AppUser {
   /// konta, edytowalne tylko przez administratora.
   final String licenseStatus;
 
+  /// False, gdy dokument `users/{uid}` już nie istnieje — administrator
+  /// usunął konto. Firebase Auth nie pozwala klientowi skasować cudzego
+  /// konta bez jego hasła, więc "usunięcie" konta w tej aplikacji polega na
+  /// wykasowaniu profilu i zablokowaniu dostępu (patrz AuthProvider) —
+  /// samo konto logowania w Firebase Auth technicznie zostaje, ale nie da
+  /// się nim już nigdzie zalogować.
+  final bool exists;
+
   AppUser({
     required this.uid,
     required this.email,
@@ -44,6 +52,7 @@ class AppUser {
     this.mustChangePassword = false,
     this.recoveryEmail = '',
     this.licenseStatus = '',
+    this.exists = true,
   });
 
   bool get hasProfileData => firstName.isNotEmpty || lastName.isNotEmpty;
@@ -156,6 +165,9 @@ class AuthService {
     final refreshedUser = _auth.currentUser ?? user;
 
     final doc = await _firestore.collection('users').doc(refreshedUser.uid).get();
+    if (!doc.exists) {
+      return AppUser(uid: refreshedUser.uid, email: refreshedUser.email ?? '', role: UserRole.maszynista, exists: false);
+    }
     final data = doc.data() ?? {};
     final role = UserRoleCode.fromCode(data['role'] as String?);
     final serviceNumber = data['serviceNumber'] as String? ?? '';

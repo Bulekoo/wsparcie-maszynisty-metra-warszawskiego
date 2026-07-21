@@ -17,6 +17,21 @@ class AdminService {
       ..sort((a, b) => a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
   }
 
+  /// Kasuje profil konta (i wpis w `login_lookup`, jeśli logowało się
+  /// numerem służbowym) i tym samym trwale blokuje dostęp do aplikacji —
+  /// patrz komentarz przy [AppUser.exists] i AuthProvider. Samo konto
+  /// logowania w Firebase Auth technicznie zostaje (klient nie może
+  /// skasować cudzego konta bez jego hasła), ale nie da się nim już nigdzie
+  /// zalogować w aplikacji.
+  Future<void> deleteUser(AppUser user) async {
+    final batch = _firestore.batch();
+    batch.delete(_firestore.collection('users').doc(user.uid));
+    if (user.serviceNumber.isNotEmpty) {
+      batch.delete(_firestore.collection('login_lookup').doc(user.serviceNumber));
+    }
+    await batch.commit();
+  }
+
   Future<void> updateUser(
     String uid, {
     required UserRole role,

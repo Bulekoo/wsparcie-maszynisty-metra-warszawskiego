@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../models/machinist_authorization.dart';
 import '../models/user_role.dart';
 import '../services/admin_service.dart';
 import '../services/auth_service.dart';
+import '../widgets/authorizations_editor.dart';
 
 class AdminUserEditScreen extends StatefulWidget {
   final AppUser user;
@@ -15,6 +17,7 @@ class AdminUserEditScreen extends StatefulWidget {
 
 class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
   final _adminService = AdminService();
+  final _authService = AuthService();
   final _formKey = GlobalKey<FormState>();
 
   late final TextEditingController _firstNameController;
@@ -24,8 +27,12 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
   late final TextEditingController _phoneNumberController;
   late UserRole _role;
   late bool _approved;
+  late List<MachinistAuthorization> _authorizations;
   bool _isSaving = false;
+  bool _isDeleting = false;
   String? _errorMessage;
+
+  bool get _isOwnAccount => _authService.currentUser?.uid == widget.user.uid;
 
   @override
   void initState() {
@@ -37,6 +44,7 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
     _phoneNumberController = TextEditingController(text: widget.user.phoneNumber);
     _role = widget.user.role;
     _approved = widget.user.approved;
+    _authorizations = List.of(widget.user.authorizations);
   }
 
   @override
@@ -66,6 +74,7 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
         phoneNumber: _phoneNumberController.text.trim(),
         approved: _approved,
       );
+      await _adminService.updateAuthorizations(widget.user.uid, _authorizations);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Konto zaktualizowane')),
@@ -76,6 +85,47 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
       setState(() => _errorMessage = 'Nie udało się zapisać zmian');
     } finally {
       if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
+  Future<void> _confirmDelete() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Usunąć konto?'),
+        content: Text(
+          'Konto ${widget.user.hasProfileData ? widget.user.displayName : widget.user.email} '
+          'zostanie trwale usunięte z aplikacji — utraci dostęp i wszystkie dane profilu '
+          '(imię, numer służbowy, numer maszynisty, telefon). Tej operacji nie można cofnąć.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.error),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Usuń'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    setState(() {
+      _isDeleting = true;
+      _errorMessage = null;
+    });
+    try {
+      await _adminService.deleteUser(widget.user);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Konto usunięte')),
+        );
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      setState(() => _errorMessage = 'Nie udało się usunąć konta');
+    } finally {
+      if (mounted) setState(() => _isDeleting = false);
     }
   }
 
@@ -147,6 +197,11 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
                   : 'Podaj 9-cyfrowy numer',
             ),
             const SizedBox(height: 24),
+            AuthorizationsEditor(
+              authorizations: _authorizations,
+              onChanged: (list) => setState(() => _authorizations = list),
+            ),
+            const SizedBox(height: 24),
             FilledButton.icon(
               onPressed: _isSaving ? null : _save,
               icon: const Icon(Icons.save),
@@ -158,6 +213,23 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
                 _errorMessage!,
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
                 textAlign: TextAlign.center,
+              ),
+            ],
+            const SizedBox(height: 32),
+            const Divider(),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+              onPressed: (_isDeleting || _isOwnAccount) ? null : _confirmDelete,
+              icon: const Icon(Icons.delete_forever),
+              label: Text(_isDeleting ? 'Usuwanie...' : 'Usuń konto'),
+            ),
+            if (_isOwnAccount) ...[
+              const SizedBox(height: 8),
+              const Text(
+                'Nie możesz usunąć własnego konta',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.grey),
               ),
             ],
           ],

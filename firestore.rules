@@ -43,6 +43,7 @@ service cloud.firestore {
                         && request.resource.data.get('licenseStatus', '') == resource.data.get('licenseStatus', ''))
                       || isAdmin()
                     );
+      allow delete: if isAdmin();
     }
 
     // Mapowanie "numer służbowy -> aktualny e-mail logowania" dla kont
@@ -57,6 +58,7 @@ service cloud.firestore {
       allow create: if isAdmin();
       allow update: if request.auth != null &&
         (resource.data.uid == request.auth.uid || isAdmin());
+      allow delete: if isAdmin();
     }
 
     // Wspólny spis telefonów (jeden dokument z listą kontaktów). Czytają

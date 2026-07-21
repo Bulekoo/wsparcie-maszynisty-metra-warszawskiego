@@ -23,7 +23,19 @@ class AuthProvider extends ChangeNotifier {
         notifyListeners();
         return;
       }
-      appUser = await _authService.loadCurrentAppUser();
+      final loaded = await _authService.loadCurrentAppUser();
+      if (loaded == null || !loaded.exists) {
+        // Profil usunięty przez administratora — nie ma już czego pokazać,
+        // więc od razu wylogowujemy zamiast wpuszczać do aplikacji z pustym
+        // kontem (patrz komentarz przy AppUser.exists).
+        errorMessage = 'To konto zostało usunięte przez administratora.';
+        await _authService.signOut();
+        appUser = null;
+        status = AuthStatus.signedOut;
+        notifyListeners();
+        return;
+      }
+      appUser = loaded;
       status = AuthStatus.signedIn;
       notifyListeners();
     });
