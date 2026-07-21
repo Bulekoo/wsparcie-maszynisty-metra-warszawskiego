@@ -64,6 +64,9 @@ class AuthService {
 
   Future<void> signOut() => _auth.signOut();
 
+  Future<void> sendPasswordResetEmail(String email) =>
+      _auth.sendPasswordResetEmail(email: email);
+
   Future<AppUser?> loadCurrentAppUser() async {
     final user = _auth.currentUser;
     if (user == null) return null;

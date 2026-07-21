@@ -76,6 +76,23 @@ class AuthProvider extends ChangeNotifier {
 
   Future<void> signOut() => _authService.signOut();
 
+  Future<bool> sendPasswordResetEmail(String email) async {
+    isSubmitting = true;
+    errorMessage = null;
+    notifyListeners();
+    try {
+      await _authService.sendPasswordResetEmail(email);
+      isSubmitting = false;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      errorMessage = _friendlyError(e);
+      isSubmitting = false;
+      notifyListeners();
+      return false;
+    }
+  }
+
   String _friendlyError(Object e) {
     final message = e.toString();
     if (message.contains('invalid-credential') || message.contains('wrong-password')) {
