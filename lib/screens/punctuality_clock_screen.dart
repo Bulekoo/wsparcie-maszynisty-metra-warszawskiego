@@ -8,6 +8,7 @@ import '../models/day_type.dart';
 import '../models/departure_confirmation.dart';
 import '../models/obieg_type.dart';
 import '../models/run_confirmation.dart';
+import '../models/shift.dart';
 import '../models/stop_time.dart';
 import '../models/train_run.dart';
 import '../models/user_role.dart';
@@ -18,6 +19,7 @@ import '../services/motion_detection_service.dart';
 import '../services/motion_permission_service.dart';
 import '../services/motion_settings_service.dart';
 import '../services/run_confirmation_sync_service.dart';
+import 'start_shift_screen.dart';
 
 class PunctualityClockScreen extends StatefulWidget {
   const PunctualityClockScreen({super.key});
@@ -41,6 +43,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
 
   bool _autoDetectEnabled = false;
   double _autoDetectSensitivity = MotionSettingsService.defaultSensitivity;
+  String? _initializedForShiftId;
 
   @override
   void initState() {
@@ -260,16 +263,79 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     );
   }
 
+  /// Ustawia linię, typ dnia i (jeśli podany) obieg z aktywnej służby — raz na
+  /// każdą służbę, żeby maszynista potwierdzał odjazdy w kontekście tego, co
+  /// faktycznie zadeklarował przy jej rozpoczęciu, a nie dowolnego rozkładu.
+  Future<void> _applyShiftContext(Shift shift) async {
+    final schedule = context.read<ScheduleProvider>();
+    if (schedule.lines.isEmpty) await schedule.loadLines();
+    if (!mounted) return;
+    if (schedule.selectedLineId != shift.lineId) {
+      await schedule.selectLine(shift.lineId);
+    }
+    if (!mounted) return;
+
+    final lockedDayType = shift.dayTypeCode != null
+        ? DayTypeCode.fromCode(shift.dayTypeCode!)
+        : DayTypeCode.fromDate(DateTime.now());
+    if (schedule.selectedDayType != lockedDayType) {
+      await schedule.selectDayType(lockedDayType);
+    }
+    if (!mounted) return;
+
+    final obiegNumber = shift.obiegNumber;
+    if (obiegNumber != null && schedule.selectedObiegNumber != obiegNumber) {
+      _onObiegSelected(schedule, obiegNumber);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final schedule = context.watch<ScheduleProvider>();
     final isAdmin = context.watch<AuthProvider>().appUser?.role == UserRole.administrator;
+    final activeShift = context.watch<ShiftProvider>().activeShift;
+
+    if (activeShift == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Zegar punktualności')),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.play_circle_outline, size: 48, color: Colors.grey),
+                const SizedBox(height: 16),
+                const Text(
+                  'Żeby potwierdzać odjazdy, najpierw rozpocznij służbę.',
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const StartShiftScreen()),
+                  ),
+                  icon: const Icon(Icons.play_circle_fill),
+                  label: const Text('Rozpocznij służbę'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (_initializedForShiftId != activeShift.id) {
+      _initializedForShiftId = activeShift.id;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _applyShiftContext(activeShift));
+    }
 
     return Scaffold(
       appBar: AppBar(title: const Text('Zegar punktualności')),
       body: Column(
         children: [
-          _buildPickers(schedule),
+          _buildPickers(schedule, dayTypeLocked: true),
           if (schedule.runsForObieg.length > 1) _buildRunPicker(schedule),
           if (isAdmin) _buildAutoDetectPanel(),
           if (_selectedRun != null && _selectedStop != null)
@@ -286,7 +352,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     );
   }
 
-  Widget _buildPickers(ScheduleProvider schedule) {
+  Widget _buildPickers(ScheduleProvider schedule, {required bool dayTypeLocked}) {
     return Padding(
       padding: const EdgeInsets.all(12),
       child: Column(
@@ -315,7 +381,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
               const SizedBox(width: 12),
               Expanded(
                 child: DropdownButtonFormField<DayType>(
-                  decoration: const InputDecoration(labelText: 'Typ dnia'),
+                  decoration: InputDecoration(
+                    labelText: 'Typ dnia',
+                    helperText: dayTypeLocked ? 'Ustawiony przy rozpoczęciu służby' : null,
+                  ),
                   initialValue: schedule.selectedDayType,
                   isExpanded: true,
                   items: DayType.values
@@ -324,16 +393,18 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                             child: Text(d.label, overflow: TextOverflow.ellipsis),
                           ))
                       .toList(),
-                  onChanged: (dayType) async {
-                    if (dayType == null) return;
-                    await schedule.selectDayType(dayType);
-                    setState(() {
-                      _selectedRun = null;
-                      _selectedStop = null;
-                      _confirmations = {};
-                    });
-                    _syncMotionDetection();
-                  },
+                  onChanged: dayTypeLocked
+                      ? null
+                      : (dayType) async {
+                          if (dayType == null) return;
+                          await schedule.selectDayType(dayType);
+                          setState(() {
+                            _selectedRun = null;
+                            _selectedStop = null;
+                            _confirmations = {};
+                          });
+                          _syncMotionDetection();
+                        },
                 ),
               ),
             ],

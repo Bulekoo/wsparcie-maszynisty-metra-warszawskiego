@@ -47,6 +47,12 @@ class _ActiveTrain {
   /// pozycję tego kursu (patrz [TrainOrderSwap]) — null, gdy bez zmian.
   final String? swappedWithObieg;
 
+  /// True, gdy [lastConfirmation] istnieje, ale maszynista nie potwierdził
+  /// kolejnego przystanku na czas — pokazywana pozycja/opóźnienie NIE
+  /// pochodzi już z tego zgłoszenia, tylko wróciła do stanu regulowanego
+  /// przez system (na podstawie innych pociągów na linii).
+  final bool isStaleConfirmation;
+
   _ActiveTrain({
     required this.run,
     required this.position,
@@ -55,6 +61,7 @@ class _ActiveTrain {
     required this.lastConfirmation,
     required this.hasDelayInfo,
     this.swappedWithObieg,
+    this.isStaleConfirmation = false,
   });
 
   bool get hasLiveConfirmation => lastConfirmation != null;
@@ -219,6 +226,7 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
         lastConfirmation: b.lastConfirmation,
         hasDelayInfo: b.hasDelayInfo,
         swappedWithObieg: swap.obiegB,
+        isStaleConfirmation: b.isStaleConfirmation,
       );
       byObieg[swap.obiegB] = _ActiveTrain(
         run: b.run,
@@ -228,11 +236,17 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
         lastConfirmation: a.lastConfirmation,
         hasDelayInfo: a.hasDelayInfo,
         swappedWithObieg: swap.obiegA,
+        isStaleConfirmation: a.isStaleConfirmation,
       );
     }
 
     return byObieg.values.toList();
   }
+
+  /// Ile przystanków bez nowego zgłoszenia tolerujemy, zanim uznamy własne
+  /// zgłoszenie kursu za nieaktualne (maszynista przestał potwierdzać kolejne
+  /// odjazdy) i wrócimy do pozycji regulowanej przez system.
+  static const _staleAfterStops = 1;
 
   /// Wyznacza aktualną pozycję kursu na linii, jeśli w tej chwili jedzie.
   /// Sekundy przystanków są normalizowane tak, by rosły monotonicznie nawet
@@ -262,42 +276,70 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
     for (final c in confirmations) {
       if (last == null || c.stopSequence > last.stopSequence) last = c;
     }
-    final delta = last?.deltaSeconds ?? fallbackDelta ?? 0;
-    final hasDelayInfo = last != null || fallbackDelta != null;
-    final estimated = normalized.map((s) => s + delta).toList();
 
     final rawNow = _now.hour * 3600 + _now.minute * 60 + _now.second;
-    int? effectiveNow;
-    for (final candidate in [rawNow, rawNow + 86400]) {
-      if (candidate >= estimated.first && candidate <= estimated.last) {
-        effectiveNow = candidate;
-        break;
+
+    ({double position, bool movingForward, int segSequence})? locate(int delta) {
+      final estimated = normalized.map((s) => s + delta).toList();
+      int? effectiveNow;
+      for (final candidate in [rawNow, rawNow + 86400]) {
+        if (candidate >= estimated.first && candidate <= estimated.last) {
+          effectiveNow = candidate;
+          break;
+        }
+      }
+      if (effectiveNow == null) return null;
+
+      var segIndex = estimated.length - 2;
+      for (var i = 0; i < estimated.length - 1; i++) {
+        if (effectiveNow >= estimated[i] && effectiveNow <= estimated[i + 1]) {
+          segIndex = i;
+          break;
+        }
+      }
+      final segStart = estimated[segIndex];
+      final segEnd = estimated[segIndex + 1];
+      final frac = segEnd > segStart ? (effectiveNow - segStart) / (segEnd - segStart) : 0.0;
+
+      final idxA = stationIndex[stops[segIndex].stationCode];
+      final idxB = stationIndex[stops[segIndex + 1].stationCode];
+      if (idxA == null || idxB == null) return null;
+
+      return (
+        position: idxA + (idxB - idxA) * frac,
+        movingForward: idxB >= idxA,
+        segSequence: stops[segIndex].sequence,
+      );
+    }
+
+    if (last != null) {
+      final own = locate(last.deltaSeconds);
+      if (own != null && own.segSequence - last.stopSequence <= _staleAfterStops) {
+        return _ActiveTrain(
+          run: run,
+          position: own.position,
+          deltaSeconds: last.deltaSeconds,
+          movingForward: own.movingForward,
+          lastConfirmation: last,
+          hasDelayInfo: true,
+        );
       }
     }
-    if (effectiveNow == null) return null;
 
-    var segIndex = estimated.length - 2;
-    for (var i = 0; i < estimated.length - 1; i++) {
-      if (effectiveNow >= estimated[i] && effectiveNow <= estimated[i + 1]) {
-        segIndex = i;
-        break;
-      }
-    }
-    final segStart = estimated[segIndex];
-    final segEnd = estimated[segIndex + 1];
-    final frac = segEnd > segStart ? (effectiveNow - segStart) / (segEnd - segStart) : 0.0;
-
-    final idxA = stationIndex[stops[segIndex].stationCode];
-    final idxB = stationIndex[stops[segIndex + 1].stationCode];
-    if (idxA == null || idxB == null) return null;
-
+    // Brak własnego zgłoszenia albo jest już nieaktualne (maszynista
+    // przestał potwierdzać kolejne przystanki) — wracamy do stanu
+    // zasadniczego, regulowanego na podstawie innych pociągów na linii.
+    final delta = fallbackDelta ?? 0;
+    final fallback = locate(delta);
+    if (fallback == null) return null;
     return _ActiveTrain(
       run: run,
-      position: idxA + (idxB - idxA) * frac,
+      position: fallback.position,
       deltaSeconds: delta,
-      movingForward: idxB >= idxA,
+      movingForward: fallback.movingForward,
       lastConfirmation: last,
-      hasDelayInfo: hasDelayInfo,
+      hasDelayInfo: fallbackDelta != null,
+      isStaleConfirmation: last != null,
     );
   }
 
@@ -365,11 +407,21 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
                 ],
               ),
               const SizedBox(height: 8),
-              if (last != null)
+              if (last != null) ...[
                 Text(
                   'Ostatnie potwierdzenie: ${last.stationName} o ${_formatSeconds(last.actualSeconds)}'
                   '${last.reporterName.isNotEmpty ? ' — zgłosił ${last.reporterName}' : ''}',
-                )
+                ),
+                if (train.isStaleConfirmation) ...[
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Maszynista nie potwierdził kolejnego przystanku, więc pozycja '
+                    'wróciła do stanu regulowanego przez system (na podstawie innych '
+                    'pociągów na linii).',
+                    style: TextStyle(color: Colors.grey),
+                  ),
+                ],
+              ]
               else if (train.hasDelayInfo)
                 const Text(
                   'Brak własnego zgłoszenia dla tego kursu — przyjęto opóźnienie '
