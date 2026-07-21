@@ -1,10 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../data/repositories/schedule_repository.dart';
+import '../models/metro_line.dart';
+import '../models/station.dart';
 import '../providers/auth_provider.dart';
-import '../providers/directory_provider.dart';
 import 'change_password_screen.dart';
 
+/// Dane tożsamości (imię, nazwisko, numer służbowy, numer maszynisty)
+/// pochodzą ze spisu telefonów i ustawia je wyłącznie administrator — tu są
+/// tylko do odczytu (patrz firestore.rules). Maszynista edytuje sam siebie
+/// tylko w zakresie kontaktu i stacji macierzystej.
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
 
@@ -14,128 +20,63 @@ class ProfileScreen extends StatefulWidget {
 
 class _ProfileScreenState extends State<ProfileScreen> {
   final _formKey = GlobalKey<FormState>();
-  late final TextEditingController _firstNameController;
-  late final TextEditingController _lastNameController;
-  late final TextEditingController _serviceNumberController;
-  late final TextEditingController _licenseNumberController;
+  final _scheduleRepo = ScheduleRepository();
   late final TextEditingController _phoneNumberController;
+  late final TextEditingController _secondaryPhoneController;
 
-  bool _phoneAutoFilled = false;
-  bool _nameAutoFilledFromService = false;
-  bool _licenseAutoFilledFromService = false;
+  List<MetroLine> _lines = [];
+  int? _homeLineId;
+  List<Station> _homeStations = [];
+  String? _homeStationCode;
 
   @override
   void initState() {
     super.initState();
     final appUser = context.read<AuthProvider>().appUser!;
-    _firstNameController = TextEditingController(text: appUser.firstName);
-    _lastNameController = TextEditingController(text: appUser.lastName);
-    _serviceNumberController = TextEditingController(text: appUser.serviceNumber);
-    _licenseNumberController = TextEditingController(text: appUser.licenseNumber);
     _phoneNumberController = TextEditingController(text: appUser.phoneNumber);
-
-    _firstNameController.addListener(_tryAutoFillPhone);
-    _lastNameController.addListener(_tryAutoFillPhone);
-    _serviceNumberController.addListener(_tryAutoFillFromServiceNumber);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final directory = context.read<DirectoryProvider>();
-      if (directory.contacts.isEmpty) {
-        directory.loadContacts().then((_) {
-          _tryAutoFillFromServiceNumber();
-          _tryAutoFillPhone();
-        });
-      } else {
-        _tryAutoFillFromServiceNumber();
-        _tryAutoFillPhone();
-      }
-    });
+    _secondaryPhoneController = TextEditingController(text: appUser.secondaryPhone);
+    _loadLines(appUser.homeStationLine, appUser.homeStationCode);
   }
 
-  /// Podkłada numer ze spisu telefonów, gdy pole telefonu jest puste, a imię
-  /// i nazwisko pasują do wpisu w spisie. Maszynista może numer nadpisać.
-  void _tryAutoFillPhone() {
+  Future<void> _loadLines(String savedLineName, String savedStationCode) async {
+    final lines = await _scheduleRepo.getLines();
     if (!mounted) return;
-    if (_phoneNumberController.text.trim().isNotEmpty && !_phoneAutoFilled) return;
-    final directory = context.read<DirectoryProvider>();
-    final mobile = directory.findMobileByName(
-      _firstNameController.text,
-      _lastNameController.text,
+    setState(() => _lines = lines);
+    if (lines.isEmpty) return;
+    final match = lines.where((l) => l.name == savedLineName);
+    final selectedLine = match.isNotEmpty ? match.first : lines.first;
+    await _selectHomeLine(
+      selectedLine.id!,
+      initialStationCode: match.isNotEmpty ? savedStationCode : null,
     );
-    if (mobile != null && _phoneNumberController.text != mobile) {
-      setState(() {
-        _phoneNumberController.text = mobile;
-        _phoneAutoFilled = true;
-      });
-    } else if (mobile == null && _phoneAutoFilled) {
-      setState(() {
-        _phoneNumberController.text = '';
-        _phoneAutoFilled = false;
-      });
-    }
   }
 
-  /// Podkłada imię, nazwisko, numer prawa kierowania i telefon ze spisu
-  /// telefonów, gdy numer służbowy pasuje do numeru ewidencyjnego w spisie.
-  /// Pola wypełnione ręcznie przez maszynistę nie są nadpisywane.
-  void _tryAutoFillFromServiceNumber() {
+  Future<void> _selectHomeLine(int lineId, {String? initialStationCode}) async {
+    final stations = await _scheduleRepo.getStations(lineId);
     if (!mounted) return;
-    final directory = context.read<DirectoryProvider>();
-    final contact = directory.findByEvidenceNumber(_serviceNumberController.text);
-
-    if (contact == null) {
-      if (_nameAutoFilledFromService || _licenseAutoFilledFromService) {
-        setState(() {
-          if (_nameAutoFilledFromService) {
-            _firstNameController.text = '';
-            _lastNameController.text = '';
-            _nameAutoFilledFromService = false;
-          }
-          if (_licenseAutoFilledFromService) {
-            _licenseNumberController.text = '';
-            _licenseAutoFilledFromService = false;
-          }
-        });
-      }
-      return;
-    }
-
     setState(() {
-      if (_nameAutoFilledFromService ||
-          (_firstNameController.text.trim().isEmpty && _lastNameController.text.trim().isEmpty)) {
-        _firstNameController.text = contact.firstName;
-        _lastNameController.text = contact.lastName;
-        _nameAutoFilledFromService = true;
-      }
-      if (contact.driverNumber != null &&
-          (_licenseAutoFilledFromService || _licenseNumberController.text.trim().isEmpty)) {
-        _licenseNumberController.text = contact.driverNumber!;
-        _licenseAutoFilledFromService = true;
-      }
-      if (_phoneAutoFilled || _phoneNumberController.text.trim().isEmpty) {
-        _phoneNumberController.text = contact.mobile;
-        _phoneAutoFilled = true;
-      }
+      _homeLineId = lineId;
+      _homeStations = stations;
+      _homeStationCode =
+          stations.any((s) => s.code == initialStationCode) ? initialStationCode : null;
     });
   }
 
   @override
   void dispose() {
-    _firstNameController.dispose();
-    _lastNameController.dispose();
-    _serviceNumberController.dispose();
-    _licenseNumberController.dispose();
     _phoneNumberController.dispose();
+    _secondaryPhoneController.dispose();
     super.dispose();
   }
 
   Future<void> _save(AuthProvider auth) async {
     if (!_formKey.currentState!.validate()) return;
+    final line = _lines.where((l) => l.id == _homeLineId);
     final success = await auth.updateProfile(
-      firstName: _firstNameController.text.trim(),
-      lastName: _lastNameController.text.trim(),
-      serviceNumber: _serviceNumberController.text.trim(),
-      licenseNumber: _licenseNumberController.text.trim(),
       phoneNumber: _phoneNumberController.text.trim(),
+      secondaryPhone: _secondaryPhoneController.text.trim(),
+      homeStationLine: line.isNotEmpty ? line.first.name : '',
+      homeStationCode: _homeStationCode ?? '',
     );
     if (success && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -147,6 +88,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
+    final appUser = auth.appUser!;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Mój profil')),
@@ -156,83 +98,62 @@ class _ProfileScreenState extends State<ProfileScreen> {
           padding: const EdgeInsets.all(16),
           children: [
             Text(
-              auth.appUser?.email ?? '',
+              appUser.email,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.grey),
             ),
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: _firstNameController,
-              decoration: InputDecoration(
-                labelText: 'Imię',
-                helperText: _nameAutoFilledFromService
-                    ? 'Podstawione ze spisu telefonów wg numeru służbowego — możesz zmienić'
-                    : null,
-              ),
-              textCapitalization: TextCapitalization.words,
-              onChanged: (_) => _nameAutoFilledFromService = false,
-              validator: (v) => (v == null || v.trim().isEmpty) ? 'Podaj imię' : null,
+            const SizedBox(height: 20),
+            Text('Dane osobowe', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 4),
+            Text(
+              'Ustawia administrator na podstawie spisu telefonów — zgłoś mu, jeśli są nieaktualne.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.grey),
             ),
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: _lastNameController,
-              decoration: InputDecoration(
-                labelText: 'Nazwisko',
-                helperText: _nameAutoFilledFromService
-                    ? 'Podstawione ze spisu telefonów wg numeru służbowego — możesz zmienić'
-                    : null,
-              ),
-              textCapitalization: TextCapitalization.words,
-              onChanged: (_) => _nameAutoFilledFromService = false,
-              validator: (v) => (v == null || v.trim().isEmpty) ? 'Podaj nazwisko' : null,
+            const SizedBox(height: 12),
+            _ReadOnlyField(label: 'Imię i nazwisko', value: appUser.displayName),
+            const SizedBox(height: 12),
+            _ReadOnlyField(
+              label: 'Numer służbowy',
+              value: appUser.serviceNumber.isNotEmpty ? appUser.serviceNumber : '—',
             ),
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: _serviceNumberController,
-              decoration: const InputDecoration(
-                labelText: 'Numer służbowy',
-                hintText: '4 cyfry — jeśli jest w spisie telefonów, podstawi dane',
-                counterText: '',
-              ),
-              keyboardType: TextInputType.number,
-              maxLength: 4,
-              validator: (v) => (v == null || !RegExp(r'^\d{4}$').hasMatch(v))
-                  ? 'Numer służbowy musi mieć dokładnie 4 cyfry'
-                  : null,
+            const SizedBox(height: 12),
+            _ReadOnlyField(
+              label: 'Numer maszynisty',
+              value: appUser.licenseNumber.isNotEmpty
+                  ? appUser.licenseNumber
+                  : (appUser.licenseStatus.isNotEmpty ? appUser.licenseStatus : '—'),
             ),
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: _licenseNumberController,
-              decoration: InputDecoration(
-                labelText: 'Numer prawa kierowania',
-                hintText: '3 cyfry',
-                counterText: '',
-                helperText: _licenseAutoFilledFromService
-                    ? 'Podstawiony ze spisu telefonów wg numeru służbowego — możesz zmienić'
-                    : null,
-              ),
-              keyboardType: TextInputType.number,
-              maxLength: 3,
-              onChanged: (_) => _licenseAutoFilledFromService = false,
-              validator: (v) => (v == null || !RegExp(r'^\d{3}$').hasMatch(v))
-                  ? 'Numer prawa kierowania musi mieć dokładnie 3 cyfry'
-                  : null,
-            ),
-            const SizedBox(height: 16),
+            const Divider(height: 32),
+            Text('Dane kontaktowe', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 12),
             TextFormField(
               controller: _phoneNumberController,
-              decoration: InputDecoration(
+              decoration: const InputDecoration(
                 labelText: 'Numer telefonu',
                 hintText: 'np. 600 100 200',
-                helperText: _phoneAutoFilled
-                    ? 'Numer podstawiony ze spisu telefonów — możesz go zmienić'
-                    : null,
               ),
               keyboardType: TextInputType.phone,
-              onChanged: (_) => _phoneAutoFilled = false,
               validator: (v) => (v == null || !RegExp(r'^\d{9}$').hasMatch(v.replaceAll(' ', '')))
                   ? 'Podaj 9-cyfrowy numer telefonu'
                   : null,
             ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: _secondaryPhoneController,
+              decoration: const InputDecoration(
+                labelText: 'Dodatkowy numer telefonu',
+                hintText: 'opcjonalnie',
+              ),
+              keyboardType: TextInputType.phone,
+              validator: (v) => (v == null ||
+                      v.trim().isEmpty ||
+                      RegExp(r'^\d{9}$').hasMatch(v.replaceAll(' ', '')))
+                  ? null
+                  : 'Podaj 9-cyfrowy numer telefonu',
+            ),
+            const Divider(height: 32),
+            Text('Stacja macierzysta', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 12),
+            _buildHomeStationPicker(),
             const SizedBox(height: 24),
             FilledButton.icon(
               onPressed: auth.isSubmitting ? null : () => _save(auth),
@@ -259,6 +180,48 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildHomeStationPicker() {
+    if (_lines.isEmpty) return const LinearProgressIndicator();
+    return Column(
+      children: [
+        DropdownButtonFormField<int>(
+          decoration: const InputDecoration(labelText: 'Linia'),
+          initialValue: _homeLineId,
+          items: _lines.map((l) => DropdownMenuItem(value: l.id, child: Text(l.name))).toList(),
+          onChanged: (lineId) {
+            if (lineId != null) _selectHomeLine(lineId);
+          },
+        ),
+        const SizedBox(height: 16),
+        DropdownButtonFormField<String>(
+          decoration: const InputDecoration(labelText: 'Stacja'),
+          initialValue: _homeStationCode,
+          isExpanded: true,
+          items: [
+            const DropdownMenuItem<String>(value: null, child: Text('— nie wybrano —')),
+            ..._homeStations.map((s) => DropdownMenuItem(value: s.code, child: Text(s.name))),
+          ],
+          onChanged: (code) => setState(() => _homeStationCode = code),
+        ),
+      ],
+    );
+  }
+}
+
+class _ReadOnlyField extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _ReadOnlyField({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    return InputDecorator(
+      decoration: InputDecoration(labelText: label),
+      child: Text(value),
     );
   }
 }

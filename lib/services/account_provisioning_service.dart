@@ -75,7 +75,9 @@ class AccountProvisioningService {
       'lastName': contact.lastName,
       'serviceNumber': contact.evidenceNumber,
       'licenseNumber': contact.driverNumber ?? '',
+      'licenseStatus': contact.driverNumber == null ? (contact.driverStatus ?? '') : '',
       'phoneNumber': contact.mobile,
+      'secondaryPhone': contact.secondaryPhone ?? '',
       'createdAt': FieldValue.serverTimestamp(),
     });
     // Pozwala ekranowi logowania zamienić numer służbowy na e-mail konta bez

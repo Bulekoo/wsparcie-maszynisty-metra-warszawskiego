@@ -38,20 +38,18 @@ class AuthProvider extends ChangeNotifier {
   Future<bool> signIn(String email, String password) => _submit(() => _authService.signIn(email, password));
 
   Future<bool> updateProfile({
-    required String firstName,
-    required String lastName,
-    required String serviceNumber,
-    required String licenseNumber,
     required String phoneNumber,
+    required String secondaryPhone,
+    required String homeStationLine,
+    required String homeStationCode,
   }) {
     final uid = appUser!.uid;
     return _submit(() => _authService.updateProfile(
           uid,
-          firstName: firstName,
-          lastName: lastName,
-          serviceNumber: serviceNumber,
-          licenseNumber: licenseNumber,
           phoneNumber: phoneNumber,
+          secondaryPhone: secondaryPhone,
+          homeStationLine: homeStationLine,
+          homeStationCode: homeStationCode,
         ));
   }
 

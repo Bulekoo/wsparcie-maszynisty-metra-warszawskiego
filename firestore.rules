@@ -21,8 +21,11 @@ service cloud.firestore {
 
     // Profil użytkownika: samodzielna rejestracja jest wyłączona — konta
     // zakłada wyłącznie administrator (patrz AccountProvisioningService), od
-    // razu zatwierdzone, z wymuszoną zmianą hasła tymczasowego. Sam
-    // użytkownik może odczytać i edytować swoje dane, ale nie zmienić sobie
+    // razu zatwierdzone, z wymuszoną zmianą hasła tymczasowego. Tożsamość
+    // (imię, nazwisko, numer służbowy, numer maszynisty) pochodzi ze spisu
+    // telefonów i zmienia ją tylko administrator — sam użytkownik może
+    // edytować wyłącznie numer telefonu, dodatkowy kontakt i stację
+    // macierzystą (patrz AuthService.updateProfile), nie może zmienić sobie
     // roli ani samodzielnie się zatwierdzić.
     match /users/{userId} {
       allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
@@ -32,7 +35,12 @@ service cloud.firestore {
                     && (
                       (request.auth.uid == userId
                         && request.resource.data.role == resource.data.role
-                        && request.resource.data.approved == resource.data.get('approved', true))
+                        && request.resource.data.approved == resource.data.get('approved', true)
+                        && request.resource.data.firstName == resource.data.get('firstName', '')
+                        && request.resource.data.lastName == resource.data.get('lastName', '')
+                        && request.resource.data.serviceNumber == resource.data.get('serviceNumber', '')
+                        && request.resource.data.licenseNumber == resource.data.get('licenseNumber', '')
+                        && request.resource.data.licenseStatus == resource.data.get('licenseStatus', ''))
                       || isAdmin()
                     );
     }

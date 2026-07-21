@@ -15,9 +15,18 @@ class AppUser {
   final String serviceNumber;
   final String licenseNumber;
   final String phoneNumber;
+  final String secondaryPhone;
+  final String homeStationLine;
+  final String homeStationCode;
   final bool approved;
   final bool mustChangePassword;
   final String recoveryEmail;
+
+  /// Adnotacja ze spisu telefonów, gdy [licenseNumber] jest puste bo osoba
+  /// nie ma jeszcze numeru maszynisty (np. "kursant od 11.05.2026") — numer
+  /// nadawany jest dopiero po zdaniu egzaminów. Ustawiane przy zakładaniu
+  /// konta, edytowalne tylko przez administratora.
+  final String licenseStatus;
 
   AppUser({
     required this.uid,
@@ -28,9 +37,13 @@ class AppUser {
     this.serviceNumber = '',
     this.licenseNumber = '',
     this.phoneNumber = '',
+    this.secondaryPhone = '',
+    this.homeStationLine = '',
+    this.homeStationCode = '',
     this.approved = true,
     this.mustChangePassword = false,
     this.recoveryEmail = '',
+    this.licenseStatus = '',
   });
 
   bool get hasProfileData => firstName.isNotEmpty || lastName.isNotEmpty;
@@ -111,20 +124,22 @@ class AuthService {
     return _loadAppUser(user);
   }
 
+  /// Dane tożsamości (imię, nazwisko, numer służbowy, numer maszynisty)
+  /// pochodzą ze spisu telefonów i ustawia je wyłącznie administrator przy
+  /// zakładaniu konta lub w panelu — maszynista może zmienić tylko swój
+  /// numer telefonu, dodatkowy numer kontaktowy i stację macierzystą.
   Future<AppUser> updateProfile(
     String uid, {
-    required String firstName,
-    required String lastName,
-    required String serviceNumber,
-    required String licenseNumber,
     required String phoneNumber,
+    required String secondaryPhone,
+    required String homeStationLine,
+    required String homeStationCode,
   }) async {
     await _firestore.collection('users').doc(uid).update({
-      'firstName': firstName,
-      'lastName': lastName,
-      'serviceNumber': serviceNumber,
-      'licenseNumber': licenseNumber,
       'phoneNumber': phoneNumber,
+      'secondaryPhone': secondaryPhone,
+      'homeStationLine': homeStationLine,
+      'homeStationCode': homeStationCode,
     });
     return _loadAppUser(_auth.currentUser!);
   }
@@ -167,9 +182,13 @@ class AuthService {
       serviceNumber: serviceNumber,
       licenseNumber: data['licenseNumber'] as String? ?? '',
       phoneNumber: data['phoneNumber'] as String? ?? '',
+      secondaryPhone: data['secondaryPhone'] as String? ?? '',
+      homeStationLine: data['homeStationLine'] as String? ?? '',
+      homeStationCode: data['homeStationCode'] as String? ?? '',
       approved: data['approved'] as bool? ?? true,
       mustChangePassword: data['mustChangePassword'] as bool? ?? false,
       recoveryEmail: recoveryEmail,
+      licenseStatus: data['licenseStatus'] as String? ?? '',
     );
   }
 }
