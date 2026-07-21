@@ -93,6 +93,32 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
+  Future<bool> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    isSubmitting = true;
+    errorMessage = null;
+    notifyListeners();
+    try {
+      await _authService.changePassword(
+        currentPassword: currentPassword,
+        newPassword: newPassword,
+      );
+      isSubmitting = false;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      final message = e.toString();
+      errorMessage = (message.contains('invalid-credential') || message.contains('wrong-password'))
+          ? 'Nieprawidłowe obecne hasło'
+          : _friendlyError(e);
+      isSubmitting = false;
+      notifyListeners();
+      return false;
+    }
+  }
+
   /// Ponownie wczytuje dane konta z Firestore (np. by sprawdzić, czy
   /// administrator już zatwierdził dostęp). Zwraca true, jeśli konto jest
   /// już zatwierdzone.

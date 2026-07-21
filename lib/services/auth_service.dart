@@ -78,6 +78,22 @@ class AuthService {
   Future<void> sendPasswordResetEmail(String email) =>
       _auth.sendPasswordResetEmail(email: email);
 
+  /// Zmiana hasła wymaga ponownego uwierzytelnienia obecnym hasłem — Firebase
+  /// odrzuca `updatePassword` samym tokenem sesji, jeśli logowanie nie było
+  /// "świeże" (`requires-recent-login`).
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    final user = _auth.currentUser!;
+    final credential = EmailAuthProvider.credential(
+      email: user.email!,
+      password: currentPassword,
+    );
+    await user.reauthenticateWithCredential(credential);
+    await user.updatePassword(newPassword);
+  }
+
   Future<AppUser?> loadCurrentAppUser() async {
     final user = _auth.currentUser;
     if (user == null) return null;

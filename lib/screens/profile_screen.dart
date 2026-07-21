@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../providers/auth_provider.dart';
 import '../providers/directory_provider.dart';
+import 'change_password_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -237,6 +238,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
               onPressed: auth.isSubmitting ? null : () => _save(auth),
               icon: const Icon(Icons.save),
               label: Text(auth.isSubmitting ? 'Zapisywanie...' : 'Zapisz'),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const ChangePasswordScreen()),
+              ),
+              icon: const Icon(Icons.lock_reset),
+              label: const Text('Zmień hasło'),
             ),
             if (auth.errorMessage != null) ...[
               const SizedBox(height: 16),
