@@ -67,11 +67,20 @@ class _ActiveTrain {
   bool get hasLiveConfirmation => lastConfirmation != null;
 }
 
+/// Numer z kodu stacji (np. "A1" -> 1, "C21" -> 21) — do sortowania stacji
+/// tak, żeby najniższy numer zawsze wypadał po lewej, a najwyższy po prawej,
+/// niezależnie od tego, w którą stronę idzie `sequence` w bazie.
+int _stationCodeNumber(String code) {
+  final match = RegExp(r'\d+').firstMatch(code);
+  return match != null ? int.parse(match.group(0)!) : 0;
+}
+
 class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
   static const _stationSpacing = 64.0;
-  static const _topLaneHeight = 44.0;
-  static const _trackHeight = 56.0;
-  static const _bottomLaneHeight = 44.0;
+  static const _stationSquareSize = 14.0;
+  static const _trainSquareSize = 30.0;
+  // Odstęp między dwoma torami — mieści etykiety kodów stacji pośrodku.
+  static const _trackGap = 64.0;
 
   final _scheduleRepository = ScheduleRepository();
   final _syncService = RunConfirmationSyncService();
@@ -93,12 +102,20 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
   /// wskazanie drugiego pociągu na schemacie, żeby dokończyć zamianę.
   String? _swapSourceObieg;
 
+  /// Przesunięcie zegara ustawione przez administratora do testowania ruchu
+  /// o dowolnej porze — [_simulatedNow] dalej płynie w czasie rzeczywistym,
+  /// tylko przesunięte o tę wartość, więc pociągi nadal poruszają się "na
+  /// żywo" względem symulowanej godziny.
+  Duration _simulatedOffset = Duration.zero;
+  bool get _isSimulatingTime => _simulatedOffset != Duration.zero;
+  DateTime get _simulatedNow => DateTime.now().add(_simulatedOffset);
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) => _init());
     _tickTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (mounted) setState(() => _now = DateTime.now());
+      if (mounted) setState(() => _now = _simulatedNow);
     });
   }
 
@@ -124,11 +141,13 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
       _isLoading = true;
       _swapSourceObieg = null;
     });
-    // Odwracamy kolejność względem tego, jak stacje są zapisane w bazie
-    // (rosnąco wg sekwencji), żeby schemat na ekranie odpowiadał kierunkowi,
-    // w jakim maszyniści faktycznie widzą linię, a pociągi jechały na ekranie
-    // w tę samą stronę, co w rzeczywistości.
-    final stations = (await _scheduleRepository.getStations(line.id!)).reversed.toList();
+    // Sortujemy po numerze z kodu stacji (A1..A23, C1..C21...), a nie po
+    // `sequence` z bazy — tak najniższy numer zawsze wypada po lewej, a
+    // najwyższy po prawej, niezależnie od tego, w którą stronę biegnie
+    // numeracja `sequence` w bazie. Dolny tor schematu to kierunek rosnących
+    // numerów (np. A1 -> A23), górny to malejących.
+    final stations = await _scheduleRepository.getStations(line.id!);
+    stations.sort((a, b) => _stationCodeNumber(a.code).compareTo(_stationCodeNumber(b.code)));
     final runs = await _loadCandidateRuns(line.id!);
     if (!mounted) return;
     setState(() {
@@ -159,7 +178,7 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
   /// tuż po północy dociągamy więc też wczorajszy typ dnia, żeby taki kurs
   /// nie zniknął z widoku, zanim faktycznie się skończy.
   Future<List<TrainRun>> _loadCandidateRuns(int lineId) async {
-    final now = DateTime.now();
+    final now = _simulatedNow;
     final todayType = DayTypeCode.fromDate(now);
     final runs = await _scheduleRepository.getAllRunsForDay(lineId, todayType.code);
     if (now.hour < 1) {
@@ -378,6 +397,119 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
 
   bool get _isAdmin => context.read<AuthProvider>().appUser?.role == UserRole.administrator;
 
+  String _formatDate(DateTime d) {
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${two(d.day)}.${two(d.month)}.${d.year}';
+  }
+
+  Future<void> _reloadCandidateRunsForSimulatedTime() async {
+    final lineId = _lineId;
+    if (lineId == null) return;
+    final runs = await _loadCandidateRuns(lineId);
+    if (mounted) setState(() => _candidateRuns = runs);
+  }
+
+  void _stopTimeSimulation() {
+    setState(() {
+      _simulatedOffset = Duration.zero;
+      _now = _simulatedNow;
+    });
+    _reloadCandidateRunsForSimulatedTime();
+  }
+
+  Future<void> _openTimeSimulationMenu() async {
+    final action = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: const Text('Symulacja czasu'),
+        children: [
+          if (_isSimulatingTime)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+              child: Text(
+                'Aktywna: ${_formatDate(_simulatedNow)} '
+                '${_formatSeconds(_simulatedNow.hour * 3600 + _simulatedNow.minute * 60 + _simulatedNow.second)}',
+                style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.w600),
+              ),
+            ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialogContext, 'set'),
+            child: const Row(
+              children: [
+                Icon(Icons.edit_calendar, size: 18),
+                SizedBox(width: 10),
+                Text('Ustaw symulowaną godzinę'),
+              ],
+            ),
+          ),
+          if (_isSimulatingTime)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(dialogContext, 'stop'),
+              child: const Row(
+                children: [
+                  Icon(Icons.restore, size: 18),
+                  SizedBox(width: 10),
+                  Text('Wróć do czasu rzeczywistego'),
+                ],
+              ),
+            ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Anuluj'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'set') {
+      await _showTimeSimulationPickers();
+    } else if (action == 'stop') {
+      _stopTimeSimulation();
+    }
+  }
+
+  Future<void> _showTimeSimulationPickers() async {
+    final base = _simulatedNow;
+    final pickedDate = await showDatePicker(
+      context: context,
+      initialDate: base,
+      firstDate: DateTime.now().subtract(const Duration(days: 2)),
+      lastDate: DateTime.now().add(const Duration(days: 3)),
+      helpText: 'Symulowana data',
+      cancelText: 'Anuluj',
+      confirmText: 'Dalej',
+    );
+    if (pickedDate == null || !mounted) return;
+    final pickedTime = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(base),
+      helpText: 'Symulowana godzina',
+    );
+    if (pickedTime == null || !mounted) return;
+
+    final target = DateTime(
+      pickedDate.year,
+      pickedDate.month,
+      pickedDate.day,
+      pickedTime.hour,
+      pickedTime.minute,
+    );
+    setState(() {
+      _simulatedOffset = target.difference(DateTime.now());
+      _now = _simulatedNow;
+    });
+    await _reloadCandidateRunsForSimulatedTime();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Symulacja czasu włączona: ${_formatDate(_now)} '
+          '${_formatSeconds(_now.hour * 3600 + _now.minute * 60 + _now.second)}',
+        ),
+      ),
+    );
+  }
+
   Future<void> _confirmReset() async {
     final lineName = _lineName;
     if (lineName == null) return;
@@ -547,6 +679,17 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
       appBar: AppBar(
         title: const Text('Sytuacja ruchowa'),
         actions: [
+          if (_isAdmin)
+            IconButton(
+              icon: Icon(
+                _isSimulatingTime ? Icons.schedule : Icons.schedule_outlined,
+                color: _isSimulatingTime ? Colors.orange : null,
+              ),
+              tooltip: _isSimulatingTime
+                  ? 'Symulacja czasu aktywna — zmień lub wyłącz'
+                  : 'Symuluj godzinę (test ruchu pociągów)',
+              onPressed: _openTimeSimulationMenu,
+            ),
           if (_isAdmin && _lineName != null)
             IconButton(
               icon: const Icon(Icons.restart_alt),
@@ -594,11 +737,44 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
                 ],
               ),
             ),
+          if (_isSimulatingTime)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.orange.withValues(alpha: 0.15),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.orange.withValues(alpha: 0.4)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.schedule, size: 16, color: Colors.orange),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Symulacja czasu: ${_formatDate(_now)} '
+                      '${_formatSeconds(_now.hour * 3600 + _now.minute * 60 + _now.second)}',
+                      style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.w600, fontSize: 12),
+                    ),
+                  ),
+                  TextButton(onPressed: _stopTimeSimulation, child: const Text('Wyłącz')),
+                ],
+              ),
+            ),
           if (_isLoading)
             const Expanded(child: Center(child: CircularProgressIndicator()))
           else if (_stations.isEmpty)
             const Expanded(child: Center(child: Text('Brak danych rozkładu dla tej linii')))
           else ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              child: Text(
+                'Górny tor: ${_stations.last.code} → ${_stations.first.code} · '
+                'Dolny tor: ${_stations.first.code} → ${_stations.last.code}',
+                style: const TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+            ),
             Expanded(child: _buildSchematic(trains)),
             _buildLegend(trains.isEmpty),
           ],
@@ -607,14 +783,96 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
     );
   }
 
+  // Schemat dwutorowy: górny tor to kierunek malejących numerów stacji
+  // (np. A23 -> A1), dolny to kierunek rosnących (A1 -> A23) — tak jak na
+  // prawdziwej tablicy dyspozytorskiej. Stacje po lewej mają najniższy
+  // numer, po prawej najwyższy (patrz sortowanie w [_selectLine]).
+  //
+  // Gdy cały schemat nie mieści się w szerokości ekranu, dzielimy go na kilka
+  // "wierszy" ustawionych jeden pod drugim (jak zawijanie tekstu w Excelu) —
+  // patrz [_splitStationsIntoRows].
   Widget _buildSchematic(List<_ActiveTrain> trains) {
-    final width = (_stations.length - 1) * _stationSpacing + 40;
-    const height = _topLaneHeight + _trackHeight + _bottomLaneHeight;
-    final trackY = _topLaneHeight + 12;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final rows = _splitStationsIntoRows(constraints.maxWidth);
+        if (rows.length <= 1) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: _buildSchematicRow(
+              rows.isNotEmpty ? rows.first : List.generate(_stations.length, (i) => i),
+              trains,
+              isLastRow: true,
+            ),
+          );
+        }
+        return SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            children: [
+              for (var i = 0; i < rows.length; i++) ...[
+                if (i > 0) const SizedBox(height: 10),
+                _buildSchematicRow(rows[i], trains, isLastRow: i == rows.length - 1),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  /// Dzieli listę stacji na wiersze mieszczące się w [availableWidth] —
+  /// każdy wiersz zaczyna się od ostatniej stacji poprzedniego (dzielimy
+  /// dokładnie na granicy dwóch stacji, nigdy w środku stacji), dzięki czemu
+  /// żaden odcinek toru między dwiema sąsiednimi stacjami nie "znika"
+  /// między wierszami — pociąg jadący przez taką granicę zawsze mieści się
+  /// w którymś z nich.
+  List<List<int>> _splitStationsIntoRows(double availableWidth) {
+    final n = _stations.length;
+    if (n <= 2) return n == 0 ? [] : [List.generate(n, (i) => i)];
+
+    final maxByWidth = ((availableWidth - 40) / _stationSpacing).floor() + 1;
+    final capacity = maxByWidth.clamp(2, n);
+    if (capacity >= n) return [List.generate(n, (i) => i)];
+
+    final rows = <List<int>>[];
+    var start = 0;
+    while (start < n - 1) {
+      final end = (start + capacity - 1).clamp(0, n - 1);
+      rows.add(List.generate(end - start + 1, (i) => start + i));
+      if (end >= n - 1) break;
+      start = end;
+    }
+    return rows;
+  }
+
+  Widget _buildSchematicRow(List<int> stationIndices, List<_ActiveTrain> trains, {required bool isLastRow}) {
+    final lo = stationIndices.first;
+    final hi = stationIndices.last;
+    final rowTrains = trains.where((t) {
+      if (isLastRow) return t.position >= lo && t.position <= hi;
+      return t.position >= lo && t.position < hi;
+    });
+
+    final width = (stationIndices.length - 1) * _stationSpacing + 40;
+    const topTrackY = _trainSquareSize;
+    const bottomTrackY = topTrackY + _trackGap;
+    const height = bottomTrackY + _trainSquareSize;
+    final outline = Theme.of(context).colorScheme.outlineVariant;
+    final onSurfaceVariant = Theme.of(context).colorScheme.onSurfaceVariant;
+    final surface = Theme.of(context).colorScheme.surface;
+
+    Widget stationSquare() => Container(
+          width: _stationSquareSize,
+          height: _stationSquareSize,
+          decoration: BoxDecoration(
+            color: surface,
+            border: Border.all(color: onSurfaceVariant, width: 1.5),
+            borderRadius: BorderRadius.circular(3),
+          ),
+        );
 
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(vertical: 12),
       child: SizedBox(
         width: width,
         height: height,
@@ -623,43 +881,49 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
             Positioned(
               left: 20,
               right: 20,
-              top: trackY,
-              child: Container(height: 2, color: Theme.of(context).colorScheme.outlineVariant),
+              top: topTrackY,
+              child: Container(height: 2, color: outline),
             ),
-            for (var i = 0; i < _stations.length; i++) ...[
+            Positioned(
+              left: 20,
+              right: 20,
+              top: bottomTrackY,
+              child: Container(height: 2, color: outline),
+            ),
+            for (var local = 0; local < stationIndices.length; local++) ...[
               Positioned(
-                left: 20 + i * _stationSpacing - 5,
-                top: trackY - 4,
-                child: GestureDetector(
-                  onTap: () => ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(_stations[i].name), duration: const Duration(seconds: 2)),
-                  ),
-                  child: Container(
-                    width: 10,
-                    height: 10,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: Theme.of(context).colorScheme.surface,
-                      border: Border.all(color: Theme.of(context).colorScheme.onSurfaceVariant, width: 1.5),
-                    ),
-                  ),
-                ),
+                left: 20 + local * _stationSpacing - _stationSquareSize / 2,
+                top: topTrackY - _stationSquareSize / 2,
+                child: stationSquare(),
               ),
               Positioned(
-                left: 20 + i * _stationSpacing - 22,
-                top: trackY + 14,
+                left: 20 + local * _stationSpacing - _stationSquareSize / 2,
+                top: bottomTrackY - _stationSquareSize / 2,
+                child: stationSquare(),
+              ),
+              Positioned(
+                left: 20 + local * _stationSpacing - 22,
+                top: topTrackY + (_trackGap - 14) / 2,
                 width: 44,
-                child: Text(
-                  _stations[i].code,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 10, color: Colors.grey),
+                child: GestureDetector(
+                  onTap: () => ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(_stations[stationIndices[local]].name),
+                      duration: const Duration(seconds: 2),
+                    ),
+                  ),
+                  child: Text(
+                    _stations[stationIndices[local]].code,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.grey),
+                  ),
                 ),
               ),
             ],
-            for (final train in trains)
+            for (final train in rowTrains)
               Positioned(
-                left: 20 + train.position * _stationSpacing - 16,
-                top: train.movingForward ? trackY - 34 : trackY + 34,
+                left: 20 + (train.position - lo) * _stationSpacing - _trainSquareSize / 2,
+                top: (train.movingForward ? bottomTrackY : topTrackY) - _trainSquareSize / 2,
                 child: GestureDetector(
                   onTap: () {
                     if (_swapSourceObieg != null) {
@@ -669,11 +933,11 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
                     }
                   },
                   child: Container(
-                    width: 32,
-                    height: 32,
+                    width: _trainSquareSize,
+                    height: _trainSquareSize,
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      shape: BoxShape.circle,
+                      borderRadius: BorderRadius.circular(7),
                       color: _colorForTrain(train),
                       boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 3)],
                       border: train.run.obiegNumber == _swapSourceObieg
