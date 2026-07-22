@@ -43,7 +43,8 @@ service cloud.firestore {
                         && request.resource.data.get('lastName', '') == resource.data.get('lastName', '')
                         && request.resource.data.get('serviceNumber', '') == resource.data.get('serviceNumber', '')
                         && request.resource.data.get('licenseNumber', '') == resource.data.get('licenseNumber', '')
-                        && request.resource.data.get('licenseStatus', '') == resource.data.get('licenseStatus', ''))
+                        && request.resource.data.get('licenseStatus', '') == resource.data.get('licenseStatus', '')
+                        && request.resource.data.get('authorizations', null) == resource.data.get('authorizations', null))
                       || isAdmin()
                       // Instruktor może edytować cudze konto tylko po to, by
                       // nadać/zmienić autoryzacje (patrz
@@ -92,7 +93,17 @@ service cloud.firestore {
       allow read: if request.auth != null &&
         (resource.data.uid == request.auth.uid || isInstruktorOrAdmin());
       allow create: if isApproved() && request.resource.data.uid == request.auth.uid;
-      allow update: if request.auth != null && resource.data.uid == request.auth.uid;
+      // Właściciel kończy tylko WŁASNĄ, już istniejącą zmianę i tylko pola
+      // zapisywane przez ShiftRepository.endShift — reszta (uid, linia,
+      // obieg...) ma zostać nienaruszona, żeby nie dało się retroaktywnie
+      // podmienić właściciela/parametrów już utworzonej zmiany.
+      allow update: if request.auth != null
+                    && resource.data.uid == request.auth.uid
+                    && request.resource.data.uid == resource.data.uid
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                         'status', 'endedAt', 'departures', 'incidents',
+                         'postChecklistDone', 'postChecklistTotal', 'instructorNotes'
+                       ]);
     }
 
     // Potwierdzenia odjazdu współdzielone między maszynistami — zasilają
