@@ -452,10 +452,20 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
                               children: [
                                 SizedBox(height: _cellSize),
                                 Expanded(
-                                  child: ListView.builder(
-                                    controller: _vScrollLabels,
-                                    itemCount: rows.length,
-                                    itemBuilder: (context, i) => _labelCell(rows[i], outline),
+                                  // Domyślny pasek przewijania Fluttera na
+                                  // web renderuje się na samej krawędzi tej
+                                  // wąskiej kolumny — dokładnie tam, gdzie
+                                  // są ikony dodaj/usuń, blokując kliknięcia.
+                                  // Przewijanie samej kolumny etykiet i tak
+                                  // nie jest potrzebne osobno — jest już
+                                  // zsynchronizowane z siatką dni.
+                                  child: ScrollConfiguration(
+                                    behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+                                    child: ListView.builder(
+                                      controller: _vScrollLabels,
+                                      itemCount: rows.length,
+                                      itemBuilder: (context, i) => _labelCell(rows[i], outline),
+                                    ),
                                   ),
                                 ),
                               ],
@@ -474,23 +484,26 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
                                       child: Row(children: days.map((d) => _dayHeader(d, outline)).toList()),
                                     ),
                                     Expanded(
-                                      child: ListView.builder(
-                                        controller: _vScroll,
-                                        itemCount: rows.length,
-                                        itemBuilder: (context, i) {
-                                          final row = rows[i];
-                                          if (row.isHeader) {
-                                            return SizedBox(width: days.length * _cellSize, height: _rowHeight);
-                                          }
-                                          return SizedBox(
-                                            height: _rowHeight,
-                                            child: Row(
-                                              children: days
-                                                  .map((d) => _dataCell(row.section, row.person!, d, outline))
-                                                  .toList(),
-                                            ),
-                                          );
-                                        },
+                                      child: ScrollConfiguration(
+                                        behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+                                        child: ListView.builder(
+                                          controller: _vScroll,
+                                          itemCount: rows.length,
+                                          itemBuilder: (context, i) {
+                                            final row = rows[i];
+                                            if (row.isHeader) {
+                                              return SizedBox(width: days.length * _cellSize, height: _rowHeight);
+                                            }
+                                            return SizedBox(
+                                              height: _rowHeight,
+                                              child: Row(
+                                                children: days
+                                                    .map((d) => _dataCell(row.section, row.person!, d, outline))
+                                                    .toList(),
+                                              ),
+                                            );
+                                          },
+                                        ),
                                       ),
                                     ),
                                   ],

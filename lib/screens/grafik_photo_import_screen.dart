@@ -4,7 +4,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
-import '../models/crew_roster.dart' show teamIdForArabicNumber;
+import '../models/crew_roster.dart' show isInstructorTeamId, teamIdForArabicNumber;
 import '../models/monthly_schedule.dart';
 import '../services/monthly_schedule_sync_service.dart';
 
@@ -29,7 +29,23 @@ dynamic _asValue(dynamic v) {
 }
 
 final _teamNumberInLabel = RegExp(r'dru[żz]yn[ae]\D*(\d+)', caseSensitive: false);
-final _instructorTokenInLabel = RegExp(r'\bm\s?(\d+|i{1,2})\b', caseSensitive: false);
+
+// Ten sam rdzeń wzorca co isInstructorTeamId (crew_roster.dart), tylko jako
+// wyszukiwanie tokenu GDZIEKOLWIEK w etykiecie (z granicami słowa) zamiast
+// dopasowania całego ciągu — bo etykieta sekcji ma dookoła inny tekst (np.
+// "Linia 1 - M1", "Linia 1 - MI"), którego separator bywa różny (myślnik,
+// dwukropek, sama spacja).
+final _instructorTokenSearch = RegExp(r'\bM\s*(?:\d+|I{1,2})\b', caseSensitive: false);
+
+/// Czy etykieta sekcji zawiera gdzieś token wyglądający jak drużyna
+/// instruktorów (np. "M1", "MI", "M I") — najpierw znajduje kandydata
+/// (patrz [_instructorTokenSearch]), potem potwierdza go przez
+/// [isInstructorTeamId] (ta sama reguła co przy imporcie płachty dnia), żeby
+/// nie trzymać dwóch rozjeżdżających się definicji "wygląda jak M1".
+bool _hasInstructorToken(String rawLabel) {
+  final match = _instructorTokenSearch.firstMatch(rawLabel);
+  return match != null && isInstructorTeamId(match.group(0)!);
+}
 
 /// Numer ewidencyjny bywa dopisany do nazwiska na zdjęciu (np. "Baran
 /// 03214") — odcinamy go z wyświetlanej nazwy, żeby dopasowanie po
@@ -131,7 +147,7 @@ class _GrafikPhotoImportScreenState extends State<GrafikPhotoImportScreen> {
     // Sekcja drużyny instruktorów bywa podpisana samą nazwą linii (np.
     // "Linia 1 - M1"), bez słowa "Drużyna" — rozpoznajemy ją osobno,
     // zamiast wpadała do rezerwy razem z prawdziwymi rezerwowymi.
-    if (_instructorTokenInLabel.hasMatch(rawLabel)) {
+    if (_hasInstructorToken(rawLabel)) {
       return (id: widget.line, label: 'Drużyna ${widget.line}', isReserve: false);
     }
     // Rezerwa dzieli się na kilka niezależnych grup wg przypisania (np.
