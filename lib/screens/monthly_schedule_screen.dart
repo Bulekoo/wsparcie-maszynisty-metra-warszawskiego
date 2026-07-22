@@ -614,11 +614,11 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
     String text = '';
     Color? textColor;
     if (cell != null && cell.dayOffType == GrafikDayOffType.wolne) {
+      // Sam niebieski kolor wystarcza — bez litery "W" w komórce.
       bg = Colors.blue.withValues(alpha: 0.25);
-      text = 'W';
     } else if (cell != null && cell.dayOffType == GrafikDayOffType.wolneZaSwieto) {
+      // Sam żółty kolor wystarcza — bez liter "WŚ" w komórce.
       bg = Colors.amber.withValues(alpha: 0.3);
-      text = 'WŚ';
     } else {
       text = cell?.text ?? '';
       if (isGrafikRedDay(date)) {
