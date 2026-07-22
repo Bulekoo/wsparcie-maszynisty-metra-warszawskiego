@@ -21,6 +21,15 @@ class FleetRepository {
     return _trains!.where((t) => t.modelGroup == modelGroupId).toList();
   }
 
+  /// Wszystkie składy z całego zestawienia, posortowane po numerze — do
+  /// przeglądu "książek pokładowych" wszystkich składów naraz.
+  Future<List<FleetTrain>> getAllTrains() async {
+    await _ensureLoaded();
+    final trains = List<FleetTrain>.from(_trains!);
+    trains.sort((a, b) => a.number.compareTo(b.number));
+    return trains;
+  }
+
   Future<FleetTrain?> getTrain(String modelGroupId, String number) async {
     await _ensureLoaded();
     for (final train in _trains!) {

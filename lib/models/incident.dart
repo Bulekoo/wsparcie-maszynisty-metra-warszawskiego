@@ -55,6 +55,18 @@ class Incident {
   final String? reporterId;
   final String? reporterName;
 
+  /// Wpis "usunięcie usterki" w książce pokładowej (patrz
+  /// RollingStockLogbooksScreen) zamiast zgłoszenia nowej usterki —
+  /// [resolvesIncidentId] wskazuje, którego zgłoszenia (po jego
+  /// [firestoreId]) dotyczy.
+  final bool isResolution;
+  final String? resolvesIncidentId;
+
+  /// Id dokumentu w Firestore — wypełnione tylko dla zgłoszeń wczytanych ze
+  /// współdzielonej bazy, potrzebne żeby wpis "usunięcie usterki" mógł się
+  /// do takiego zgłoszenia odnieść.
+  final String? firestoreId;
+
   Incident({
     this.id,
     required this.timestamp,
@@ -71,6 +83,9 @@ class Incident {
     this.faultCode,
     this.reporterId,
     this.reporterName,
+    this.isResolution = false,
+    this.resolvesIncidentId,
+    this.firestoreId,
   });
 
   Map<String, dynamic> toMap() => {
@@ -87,6 +102,8 @@ class Incident {
         'trainNumber': trainNumber,
         'affectedCars': affectedCars.join(','),
         'faultCode': faultCode,
+        'isResolution': isResolution ? 1 : 0,
+        'resolvesIncidentId': resolvesIncidentId,
       };
 
   factory Incident.fromMap(Map<String, dynamic> map) => Incident(
@@ -106,6 +123,8 @@ class Incident {
             .where((c) => c.isNotEmpty)
             .toList(),
         faultCode: map['faultCode'] as String?,
+        isResolution: (map['isResolution'] as int? ?? 0) == 1,
+        resolvesIncidentId: map['resolvesIncidentId'] as String?,
       );
 
   Map<String, dynamic> toFirestore({required String reporterId, required String reporterName}) => {
@@ -121,9 +140,11 @@ class Incident {
         'trainNumber': trainNumber,
         'affectedCars': affectedCars,
         'faultCode': faultCode,
+        'isResolution': isResolution,
+        'resolvesIncidentId': resolvesIncidentId,
       };
 
-  factory Incident.fromFirestore(Map<String, dynamic> data) => Incident(
+  factory Incident.fromFirestore(Map<String, dynamic> data, {String? firestoreId}) => Incident(
         timestamp: DateTime.parse(data['timestamp'] as String),
         category: IncidentCategory.values.byName(data['category'] as String),
         severity: IncidentSeverity.values.byName(data['severity'] as String),
@@ -137,5 +158,8 @@ class Incident {
         faultCode: data['faultCode'] as String?,
         reporterId: data['reporterId'] as String?,
         reporterName: data['reporterName'] as String?,
+        isResolution: data['isResolution'] as bool? ?? false,
+        resolvesIncidentId: data['resolvesIncidentId'] as String?,
+        firestoreId: firestoreId,
       );
 }

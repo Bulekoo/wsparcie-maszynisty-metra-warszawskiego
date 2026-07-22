@@ -1,0 +1,163 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../data/repositories/fleet_repository.dart';
+import '../models/fleet_train.dart';
+import '../models/user_role.dart';
+import '../providers/auth_provider.dart';
+import '../providers/shift_provider.dart';
+import '../services/incident_sync_service.dart';
+import 'train_logbook_screen.dart';
+
+class _LogbooksOverview {
+  final List<FleetTrain> trains;
+  final Map<String, int> openCountByTrain;
+  _LogbooksOverview({required this.trains, required this.openCountByTrain});
+}
+
+/// Instruktor/administrator widzą książki pokładowe wszystkich składów;
+/// maszynista widzi tylko książkę składu, na którym akurat ma służbę (patrz
+/// żądanie użytkownika).
+class RollingStockLogbooksScreen extends StatefulWidget {
+  const RollingStockLogbooksScreen({super.key});
+
+  @override
+  State<RollingStockLogbooksScreen> createState() => _RollingStockLogbooksScreenState();
+}
+
+class _RollingStockLogbooksScreenState extends State<RollingStockLogbooksScreen> {
+  late Future<_LogbooksOverview> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = _load();
+  }
+
+  Future<_LogbooksOverview> _load() async {
+    final trains = await FleetRepository().getAllTrains();
+    final faults = await IncidentSyncService().fetchAllRollingStockFaults();
+    final openByTrain = <String, int>{};
+    for (final trainNumber in trains.map((t) => t.number)) {
+      final entries = faults.where((f) => f.trainNumber == trainNumber).toList();
+      final resolvedIds =
+          entries.where((e) => e.isResolution).map((e) => e.resolvesIncidentId).whereType<String>().toSet();
+      final openCount =
+          entries.where((e) => !e.isResolution && !resolvedIds.contains(e.firestoreId)).length;
+      openByTrain[trainNumber] = openCount;
+    }
+    return _LogbooksOverview(trains: trains, openCountByTrain: openByTrain);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final appUser = context.watch<AuthProvider>().appUser;
+    final isInstructorOrAdmin =
+        appUser?.role == UserRole.instruktor || appUser?.role == UserRole.administrator;
+
+    if (!isInstructorOrAdmin) {
+      return const _MyTrainLogbook();
+    }
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Książki pokładowe')),
+      body: FutureBuilder<_LogbooksOverview>(
+        future: _future,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) {
+            return const Center(child: Text('Nie udało się wczytać zestawienia taboru'));
+          }
+          final overview = snapshot.data!;
+          return ListView.builder(
+            itemCount: overview.trains.length,
+            itemBuilder: (context, index) {
+              final train = overview.trains[index];
+              final openCount = overview.openCountByTrain[train.number] ?? 0;
+              return ListTile(
+                leading: CircleAvatar(
+                  backgroundColor:
+                      openCount > 0 ? Colors.red.withValues(alpha: 0.2) : Colors.green.withValues(alpha: 0.15),
+                  child: Icon(
+                    openCount > 0 ? Icons.error_outline : Icons.check,
+                    color: openCount > 0 ? Colors.red : Colors.green,
+                    size: 20,
+                  ),
+                ),
+                title: Text('Skład ${train.number}'),
+                subtitle: Text(FleetModelGroup.knownLabels[train.modelGroup] ?? train.modelGroup),
+                trailing: openCount > 0
+                    ? Chip(
+                        label: Text('$openCount otwarte'),
+                        backgroundColor: Colors.red.withValues(alpha: 0.15),
+                        labelStyle: const TextStyle(fontSize: 11, color: Colors.red),
+                      )
+                    : null,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => TrainLogbookScreen(
+                      trainNumber: train.number,
+                      modelGroup: train.modelGroup,
+                      cars: train.cars,
+                    ),
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _MyTrainLogbook extends StatelessWidget {
+  const _MyTrainLogbook();
+
+  Future<FleetTrain?> _findTrain(String trainNumber) async {
+    final trains = await FleetRepository().getAllTrains();
+    for (final t in trains) {
+      if (t.number == trainNumber) return t;
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final shiftProvider = context.watch<ShiftProvider>();
+    final trainNumber = shiftProvider.activeShift?.trainNumber;
+
+    if (trainNumber == null || trainNumber.isEmpty) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Książka pokładowa')),
+        body: const Center(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Text(
+              'Rozpocznij służbę, żeby zobaczyć książkę pokładową swojego składu.',
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return FutureBuilder<FleetTrain?>(
+      future: _findTrain(trainNumber),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const Scaffold(body: Center(child: CircularProgressIndicator()));
+        }
+        final train = snapshot.data;
+        return TrainLogbookScreen(
+          trainNumber: trainNumber,
+          modelGroup: train?.modelGroup ?? '',
+          cars: train?.cars ?? const [],
+        );
+      },
+    );
+  }
+}
