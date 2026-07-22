@@ -82,34 +82,50 @@ class GrafikPerson {
   }
 }
 
-/// Klucz sekcji rezerwowych — stały, nie jest numerem drużyny (patrz
-/// [defaultTeamIds] z crew_roster.dart dla sekcji-drużyn).
-const kReserveSectionId = 'REZERWA';
+/// Zamienia etykietę sekcji rezerwowej (np. "Rezerwa A01", "Rezerwa
+/// A11/A23", "1/PM5" — dokładnie jak podpisane na papierowym grafiku, RÓŻNE
+/// stacje/grupy, nie jedna wspólna pula) na stabilny identyfikator — ta sama
+/// znormalizowana etykieta zawsze trafia w tę samą sekcję, więc powtórny
+/// import tej samej strony aktualizuje ją zamiast tworzyć duplikat.
+String reserveSectionId(String label) {
+  final normalized = label.toLowerCase().trim().replaceAll(RegExp(r'[^a-z0-9]+'), '_');
+  return 'reserve_$normalized';
+}
 
-/// Jedna sekcja grafiku: drużyna (id = numer drużyny, tak jak w płachcie
-/// dnia — patrz crew_roster.dart) albo pula maszynistów rezerwowych (id =
-/// [kReserveSectionId]) — rezerwowi nie mają stałej drużyny, więc są jedną
-/// wspólną, ręcznie prowadzoną listą nazwisk.
+/// Jedna sekcja grafiku: albo drużyna (id = numer drużyny, tak jak w
+/// płachcie dnia — patrz crew_roster.dart), albo jedna z NIEZALEŻNYCH grup
+/// maszynistów rezerwowych — na prawdziwym grafiku rezerwa dzieli się na
+/// kilka osobnych list wg przypisania (np. "Rezerwa A01", "Rezerwa A07",
+/// "Rezerwa A11/A23", "1/PM5"), nie jedną wspólną pulę.
 class GrafikSection {
   final String id;
   final String label;
+  final bool isReserve;
   final List<GrafikPerson> people;
 
-  const GrafikSection({required this.id, required this.label, this.people = const []});
-
-  bool get isReserve => id == kReserveSectionId;
+  const GrafikSection({
+    required this.id,
+    required this.label,
+    this.isReserve = false,
+    this.people = const [],
+  });
 
   GrafikSection copyWithPeople(List<GrafikPerson> people) =>
-      GrafikSection(id: id, label: label, people: people);
+      GrafikSection(id: id, label: label, isReserve: isReserve, people: people);
 
   Map<String, dynamic> toMap() => {
         'id': id,
         'label': label,
+        'isReserve': isReserve,
         'people': people.map((p) => p.toMap()).toList(),
       };
 
   factory GrafikSection.fromMap(Map<String, dynamic> map) => GrafikSection(
         id: map['id'] as String? ?? '',
+        // Starsze dane (sprzed podziału rezerwy na kilka grup) trzymały
+        // jedną wspólną pulę pod stałym id "REZERWA" bez pola isReserve —
+        // rozpoznajemy ją dalej, żeby nie zniknęła z widoku po migracji.
+        isReserve: map['isReserve'] as bool? ?? map['id'] == 'REZERWA',
         label: map['label'] as String? ?? '',
         people: ((map['people'] as List?) ?? [])
             .map((p) => GrafikPerson.fromMap(Map<String, dynamic>.from(p as Map)))

@@ -144,8 +144,13 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
     final teamSections = teamIds.map((id) {
       return existing[id] ?? GrafikSection(id: id, label: 'Drużyna $id');
     }).toList();
-    final reserve = existing[kReserveSectionId] ?? const GrafikSection(id: kReserveSectionId, label: 'Rezerwa');
-    return [...teamSections, reserve];
+    // Rezerwa dzieli się na kilka niezależnych grup wg przypisania (np.
+    // "Rezerwa A01", "Rezerwa A11/A23", "1/PM5") — te sekcje istnieją tylko
+    // wtedy, gdy ktoś je ręcznie dodał albo zaimportował ze zdjęcia, w
+    // przeciwieństwie do drużyn, których pełna lista jest zawsze znana.
+    final reserveSections = (_schedule?.sections ?? const <GrafikSection>[]).where((s) => s.isReserve).toList()
+      ..sort((a, b) => a.label.toLowerCase().compareTo(b.label.toLowerCase()));
+    return [...teamSections, ...reserveSections];
   }
 
   List<_DisplayRow> get _displayRows {
@@ -282,6 +287,51 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
     await _saveSections(newSections);
   }
 
+  Future<void> _addReserveSection() async {
+    final controller = TextEditingController();
+    final label = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Dodaj grupę rezerwową'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'Nazwa grupy', hintText: 'np. Rezerwa A01'),
+          onSubmitted: (v) => Navigator.pop(dialogContext, v.trim()),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Anuluj')),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, controller.text.trim()),
+            child: const Text('Dodaj'),
+          ),
+        ],
+      ),
+    );
+    if (label == null || label.isEmpty) return;
+    final id = reserveSectionId(label);
+    if (_sections.any((s) => s.id == id)) return; // już istnieje taka grupa
+    final newSections = [..._sections, GrafikSection(id: id, label: label, isReserve: true)];
+    await _saveSections(newSections);
+  }
+
+  Future<void> _removeReserveSection(GrafikSection section) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Usunąć grupę rezerwową?'),
+        content: Text('Grupa "${section.label}" wraz ze wszystkimi osobami w niej zostanie usunięta.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Anuluj')),
+          TextButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Usuń')),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    final newSections = _sections.where((s) => s.id != section.id).toList();
+    await _saveSections(newSections);
+  }
+
   Future<void> _importFromPhoto() async {
     final line = _lineName;
     if (line == null) return;
@@ -322,6 +372,12 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
                   }).toList(),
                 ),
               ),
+              if (_canEdit)
+                IconButton(
+                  icon: const Icon(Icons.group_add_outlined),
+                  tooltip: 'Dodaj grupę rezerwową',
+                  onPressed: _addReserveSection,
+                ),
               if (_canEdit)
                 IconButton(
                   icon: const Icon(Icons.document_scanner_outlined),
@@ -477,6 +533,13 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
                 onTap: () => _addPerson(row.section),
                 child: const Icon(Icons.person_add_alt, size: 14),
               ),
+            if (_canEdit && row.section.isReserve) ...[
+              const SizedBox(width: 6),
+              GestureDetector(
+                onTap: () => _removeReserveSection(row.section),
+                child: const Icon(Icons.delete_outline, size: 14, color: Colors.grey),
+              ),
+            ],
           ],
         ),
       );

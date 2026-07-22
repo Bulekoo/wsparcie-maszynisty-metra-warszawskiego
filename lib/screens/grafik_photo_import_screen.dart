@@ -52,6 +52,7 @@ class _OcrSection {
   final String rawLabel;
   final String resolvedId;
   final String resolvedLabel;
+  final bool isReserve;
   final List<_OcrPerson> people;
   bool selected = true;
 
@@ -59,6 +60,7 @@ class _OcrSection {
     required this.rawLabel,
     required this.resolvedId,
     required this.resolvedLabel,
+    required this.isReserve,
     required this.people,
   });
 }
@@ -117,22 +119,26 @@ class _GrafikPhotoImportScreenState extends State<GrafikPhotoImportScreen> {
 
   void _removeFile(int index) => setState(() => _files.removeAt(index));
 
-  ({String id, String label}) _resolveSection(String rawLabel) {
+  ({String id, String label, bool isReserve}) _resolveSection(String rawLabel) {
     final match = _teamNumberInLabel.firstMatch(rawLabel);
     if (match != null) {
       final n = int.tryParse(match.group(1)!);
       if (n != null) {
         final id = teamIdForArabicNumber(widget.line, n);
-        if (id != null) return (id: id, label: 'Drużyna $id');
+        if (id != null) return (id: id, label: 'Drużyna $id', isReserve: false);
       }
     }
     // Sekcja drużyny instruktorów bywa podpisana samą nazwą linii (np.
     // "Linia 1 - M1"), bez słowa "Drużyna" — rozpoznajemy ją osobno,
-    // zamiast wpadała do Rezerwy razem z prawdziwymi rezerwowymi.
+    // zamiast wpadała do rezerwy razem z prawdziwymi rezerwowymi.
     if (_instructorTokenInLabel.hasMatch(rawLabel)) {
-      return (id: widget.line, label: 'Drużyna ${widget.line}');
+      return (id: widget.line, label: 'Drużyna ${widget.line}', isReserve: false);
     }
-    return (id: kReserveSectionId, label: 'Rezerwa');
+    // Rezerwa dzieli się na kilka niezależnych grup wg przypisania (np.
+    // "Rezerwa A01", "Rezerwa A11/A23", "1/PM5") — każda taka etykieta to
+    // WŁASNA sekcja, nie jedna wspólna pula (patrz reserveSectionId).
+    final cleaned = rawLabel.trim().isEmpty ? 'Rezerwa' : rawLabel.trim();
+    return (id: reserveSectionId(cleaned), label: cleaned, isReserve: true);
   }
 
   Future<void> _submit() async {
@@ -184,7 +190,13 @@ class _GrafikPhotoImportScreenState extends State<GrafikPhotoImportScreen> {
           return _OcrPerson(name, cells);
         }).where((p) => p.name.isNotEmpty).toList();
 
-        return _OcrSection(rawLabel: label, resolvedId: resolved.id, resolvedLabel: resolved.label, people: people);
+        return _OcrSection(
+          rawLabel: label,
+          resolvedId: resolved.id,
+          resolvedLabel: resolved.label,
+          isReserve: resolved.isReserve,
+          people: people,
+        );
       }).where((s) => s.people.isNotEmpty).toList();
 
       final rawLegend = (data['legend'] as List?) ?? [];
@@ -237,7 +249,9 @@ class _GrafikPhotoImportScreenState extends State<GrafikPhotoImportScreen> {
       for (final entry in _sections!) {
         if (!entry.selected) continue;
         final idx = sections.indexWhere((s) => s.id == entry.resolvedId);
-        final base = idx != -1 ? sections[idx] : GrafikSection(id: entry.resolvedId, label: entry.resolvedLabel);
+        final base = idx != -1
+            ? sections[idx]
+            : GrafikSection(id: entry.resolvedId, label: entry.resolvedLabel, isReserve: entry.isReserve);
         final people = List<GrafikPerson>.from(base.people);
         for (final p in entry.people) {
           final matchIdx = people.indexWhere((existing) => _normalizeName(existing.name) == _normalizeName(p.name));
