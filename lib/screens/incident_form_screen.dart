@@ -210,6 +210,7 @@ class _IncidentFormScreenState extends State<IncidentFormScreen> {
               controller: _descriptionController,
               decoration: const InputDecoration(labelText: 'Opis zdarzenia'),
               maxLines: 5,
+              maxLength: 300,
               validator: (value) =>
                   (value == null || value.trim().isEmpty) ? 'Podaj opis' : null,
             ),

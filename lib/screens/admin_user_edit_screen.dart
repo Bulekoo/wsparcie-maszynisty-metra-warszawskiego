@@ -201,13 +201,11 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
             const SizedBox(height: 16),
             TextFormField(
               controller: _phoneNumberController,
-              decoration: const InputDecoration(labelText: 'Numer telefonu'),
+              decoration: const InputDecoration(labelText: 'Numer telefonu', counterText: ''),
               keyboardType: TextInputType.phone,
-              validator: (v) => (v == null ||
-                      v.isEmpty ||
-                      RegExp(r'^\d{9}$').hasMatch(v.replaceAll(' ', '')))
-                  ? null
-                  : 'Podaj 9-cyfrowy numer',
+              maxLength: 9,
+              validator: (v) =>
+                  (v == null || v.isEmpty || RegExp(r'^\d{9}$').hasMatch(v)) ? null : 'Podaj 9-cyfrowy numer',
             ),
             const SizedBox(height: 24),
             AuthorizationsEditor(

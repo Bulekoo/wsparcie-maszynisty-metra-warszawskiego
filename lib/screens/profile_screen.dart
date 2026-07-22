@@ -129,10 +129,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
               controller: _phoneNumberController,
               decoration: const InputDecoration(
                 labelText: 'Numer telefonu',
-                hintText: 'np. 600 100 200',
+                hintText: 'np. 600100200',
+                counterText: '',
               ),
               keyboardType: TextInputType.phone,
-              validator: (v) => (v == null || !RegExp(r'^\d{9}$').hasMatch(v.replaceAll(' ', '')))
+              maxLength: 9,
+              validator: (v) => (v == null || !RegExp(r'^\d{9}$').hasMatch(v))
                   ? 'Podaj 9-cyfrowy numer telefonu'
                   : null,
             ),
@@ -142,11 +144,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
               decoration: const InputDecoration(
                 labelText: 'Dodatkowy numer telefonu',
                 hintText: 'opcjonalnie',
+                counterText: '',
               ),
               keyboardType: TextInputType.phone,
-              validator: (v) => (v == null ||
-                      v.trim().isEmpty ||
-                      RegExp(r'^\d{9}$').hasMatch(v.replaceAll(' ', '')))
+              maxLength: 9,
+              validator: (v) => (v == null || v.trim().isEmpty || RegExp(r'^\d{9}$').hasMatch(v))
                   ? null
                   : 'Podaj 9-cyfrowy numer telefonu',
             ),

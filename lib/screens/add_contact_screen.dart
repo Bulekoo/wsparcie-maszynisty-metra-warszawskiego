@@ -150,8 +150,9 @@ class _AddContactScreenState extends State<AddContactScreen> {
             const SizedBox(height: 16),
             TextFormField(
               controller: _secondaryPhoneController,
-              decoration: const InputDecoration(labelText: 'Telefon dodatkowy (opcjonalnie)'),
+              decoration: const InputDecoration(labelText: 'Telefon dodatkowy (opcjonalnie)', counterText: ''),
               keyboardType: TextInputType.phone,
+              maxLength: 9,
             ),
             const SizedBox(height: 24),
             FilledButton.icon(

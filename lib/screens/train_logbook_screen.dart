@@ -307,8 +307,9 @@ class _FaultEntryDialogState extends State<_FaultEntryDialog> {
           children: [
             TextField(
               controller: _descriptionController,
-              decoration: const InputDecoration(labelText: 'Opis usterki'),
+              decoration: const InputDecoration(labelText: 'Opis usterki', counterText: ''),
               maxLines: 3,
+              maxLength: 300,
               autofocus: true,
             ),
             const SizedBox(height: 12),
@@ -400,8 +401,13 @@ class _ResolutionEntryDialogState extends State<_ResolutionEntryDialog> {
           const SizedBox(height: 12),
           TextField(
             controller: _noteController,
-            decoration: const InputDecoration(labelText: 'Uwagi (opcjonalnie)', hintText: 'np. co zrobiono'),
+            decoration: const InputDecoration(
+              labelText: 'Uwagi (opcjonalnie)',
+              hintText: 'np. co zrobiono',
+              counterText: '',
+            ),
             maxLines: 2,
+            maxLength: 300,
             autofocus: true,
           ),
         ],
