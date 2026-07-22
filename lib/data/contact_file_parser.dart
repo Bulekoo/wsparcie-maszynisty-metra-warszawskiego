@@ -67,6 +67,9 @@ class ContactFileParser {
       String? driverNumber;
       String? driverStatus;
       final driverNum = _numberOrNull(row[3]);
+      // "000" w tej kolumnie oznacza kursanta bez jeszcze nadanego numeru
+      // maszynisty — to sygnał sam w sobie (m.in. do kolorowania płachty),
+      // więc zostawiamy go tak, jak jest w pliku źródłowym.
       if (driverNum != null) {
         driverNumber = driverNum.toString().padLeft(3, '0');
       } else {

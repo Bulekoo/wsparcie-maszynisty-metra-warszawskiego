@@ -1,22 +1,25 @@
 /// Jeden maszynista manewrowy przypisany do stacji, robiący przerwy innym
-/// maszynistom (druga płachta).
+/// maszynistom (druga płachta) — tak jak drużyny, stacje też mają 3 zmiany.
 class ReliefEntry {
   final String name;
   final String evidenceNumber;
   final String note; // np. godziny przerwy — pole opisowe, opcjonalne
+  final int shift; // 1, 2 albo 3
 
-  ReliefEntry({required this.name, this.evidenceNumber = '', this.note = ''});
+  ReliefEntry({required this.name, this.evidenceNumber = '', this.note = '', this.shift = 1});
 
   Map<String, dynamic> toMap() => {
         'name': name,
         'evidenceNumber': evidenceNumber,
         'note': note,
+        'shift': shift,
       };
 
   factory ReliefEntry.fromMap(Map<String, dynamic> map) => ReliefEntry(
         name: map['name'] as String? ?? '',
         evidenceNumber: map['evidenceNumber'] as String? ?? '',
         note: map['note'] as String? ?? '',
+        shift: map['shift'] as int? ?? 1,
       );
 }
 
@@ -39,6 +42,19 @@ class ReliefStation {
             .map((e) => ReliefEntry.fromMap(Map<String, dynamic>.from(e as Map)))
             .toList(),
       );
+}
+
+/// Standardowe stacje manewrowe dla danej linii — stały układ, ustalony z
+/// instruktorem.
+List<String> defaultStationNames({required String line}) {
+  switch (line) {
+    case 'M1':
+      return const ['A1', 'A7', 'A11', 'A18', 'A23'];
+    case 'M2':
+      return const ['C21', 'C18', 'C15', 'C14', 'C9', 'C6', 'C4'];
+    default:
+      return const [];
+  }
 }
 
 /// Płachta podziału stacji dla maszynistów manewrowych — dla jednej linii i

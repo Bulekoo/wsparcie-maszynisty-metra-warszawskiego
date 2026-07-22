@@ -48,10 +48,10 @@ class ShiftAssignment {
 
 /// Jedna drużyna na "płachcie" — obsługuje jeden obieg/skład w ciągu dnia,
 /// przekazywany kolejno między maszynistami trzech zmian. Numer drużyny
-/// (np. "I", "D14", "S26") jest stały wg przyjętej numeracji — patrz
+/// (np. "I", "XXIII D23", "S-26") jest stały wg przyjętej numeracji — patrz
 /// [defaultTeamIds] — a resztę pól wypełnia/zmienia instruktor w ciągu dnia.
 class CrewTeam {
-  final String id; // "I".."XIII", "D14".."D25", "S26".."S36"
+  final String id; // "I".."XXII", "XXIII D23".."XXV D25", "S-26".."S-36"
 
   /// Skrócony kod obiegu i pociągu wpisywany przez instruktora, np. "01082"
   /// = obieg 01, pociąg 082.
@@ -99,36 +99,71 @@ class CrewTeam {
       );
 }
 
-/// Standardowa numeracja drużyn: 1-13 cyfrą rzymską, D14-D25 (dodatki),
-/// S26-S36 (szczytowe) — w okresie wakacyjnym pociągów szczytowych jest
-/// mniej, więc numeracja S kończy się wcześniej (do S31 zamiast S36).
-List<String> defaultTeamIds({required bool wakacyjny}) {
+/// Standardowa numeracja drużyn, zgodna z papierową płachtą: najpierw
+/// drużyna instruktorów danej linii (id = nazwa linii, np. "M1"), potem
+/// I..XXV cyfrą rzymską — trzy ostatnie (XXIII, XXIV, XXV) mają doklejony
+/// stary numer "dodatku" (D23/D24/D25), tak jak na papierze — a na końcu
+/// S-26..S-36 (szczytowe; w okresie wakacyjnym pociągów szczytowych jest
+/// mniej, więc numeracja kończy się wcześniej, na S-31).
+List<String> defaultTeamIds({required String line, required bool wakacyjny}) {
   const roman = [
-    'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII', 'XIII', //
+    'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', //
+    'XI', 'XII', 'XIII', 'XIV', 'XV', 'XVI', 'XVII', 'XVIII', 'XIX', 'XX', //
+    'XXI', 'XXII', //
   ];
-  final ids = <String>[...roman];
-  for (var n = 14; n <= 25; n++) {
-    ids.add('D$n');
-  }
+  const combined = ['XXIII D23', 'XXIV D24', 'XXV D25'];
+  final ids = <String>[line, ...roman, ...combined];
   final sEnd = wakacyjny ? 31 : 36;
   for (var n = 26; n <= sEnd; n++) {
-    ids.add('S$n');
+    ids.add('S-$n');
   }
   return ids;
 }
 
 const _romanTeamOrder = [
-  'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII', 'XIII', //
+  'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', //
+  'XI', 'XII', 'XIII', 'XIV', 'XV', 'XVI', 'XVII', 'XVIII', 'XIX', 'XX', //
+  'XXI', 'XXII', 'XXIII D23', 'XXIV D24', 'XXV D25', //
 ];
 
+// Mapa rangi po dokładnym dopasowaniu — obejmuje też same "XXIII"/"XXIV"/
+// "XXV" bez doklejonego numeru dodatku (np. ręczny wpis albo starsze dane
+// bez "D23"), żeby i tak trafiły w dobre miejsce, a nie na koniec listy.
+final _teamRankMap = {
+  for (var i = 0; i < _romanTeamOrder.length; i++) _romanTeamOrder[i]: i,
+  'XXIII': 22,
+  'XXIV': 23,
+  'XXV': 24,
+};
+
+// "M1"/"M2" (numeracja linii) albo "MI"/"MII" (rzymska, tak jak bywa
+// wypisane na papierowej płachcie — "M I") — ze spacją albo bez, wielkość
+// liter bez znaczenia.
+final _instructorTeamId = RegExp(r'^M\s*(\d+|I{1,2})$', caseSensitive: false);
+
+/// Czy dany identyfikator drużyny to drużyna instruktorów danej linii (np.
+/// "M1", "MI", "M I") — używane do sortowania na górę płachty i do
+/// wyświetlania pełnej etykiety "Drużyna M1" zamiast samego "M1".
+bool isInstructorTeamId(String id) => _instructorTeamId.hasMatch(id);
+
+final _leadingDigits = RegExp(r'\d+');
+
 int _teamSortRank(String id) {
-  final romanIndex = _romanTeamOrder.indexOf(id);
-  if (romanIndex != -1) return romanIndex;
+  // Drużyna instruktorów (np. "M1") zawsze na górze płachty, tak jak na
+  // papierowym wzorze.
+  if (isInstructorTeamId(id)) return -1;
+  final direct = _teamRankMap[id];
+  if (direct != null) return direct;
+  // Numer po literze bywa zapisany z myślnikiem ("S-26") albo bez ("S26",
+  // starsze dane) — wyciągamy same cyfry, żeby oba warianty trafiły w to
+  // samo miejsce.
   if (id.startsWith('D')) {
-    return 100 + (int.tryParse(id.substring(1)) ?? 999);
+    final n = int.tryParse(_leadingDigits.firstMatch(id)?.group(0) ?? '');
+    if (n != null) return 100 + n;
   }
   if (id.startsWith('S')) {
-    return 200 + (int.tryParse(id.substring(1)) ?? 999);
+    final n = int.tryParse(_leadingDigits.firstMatch(id)?.group(0) ?? '');
+    if (n != null) return 200 + n;
   }
   return 900;
 }

@@ -22,6 +22,10 @@ class Contact {
   /// Klucz do dopasowania po imieniu i nazwisku (bez uwzględniania wielkości liter i spacji).
   String get nameKey => '${firstName.trim().toLowerCase()}|${lastName.trim().toLowerCase()}';
 
+  /// "000" w numerze maszynisty oznacza kursanta bez jeszcze nadanego numeru
+  /// — używane m.in. do kolorowania płachty (patrz DutyRosterScreen).
+  bool get isTrainee => driverNumber == '000';
+
   Map<String, dynamic> toMap() => {
         'lastName': lastName,
         'firstName': firstName,

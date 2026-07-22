@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -6,13 +7,17 @@ import 'package:provider/provider.dart';
 
 import '../data/repositories/schedule_repository.dart';
 import '../models/crew_roster.dart';
+import '../models/machinist_authorization.dart';
 import '../models/metro_line.dart';
 import '../models/relief_roster.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/directory_provider.dart';
+import '../services/admin_service.dart';
+import '../services/auth_service.dart';
 import '../services/crew_roster_sync_service.dart';
 import '../services/relief_roster_sync_service.dart';
+import 'roster_photo_import_screen.dart';
 
 /// "Płachty" — dzienny podział drużyn (obieg/pociąg + maszyniści na 3 zmiany)
 /// i stacji dla maszynistów manewrowych robiących przerwy innym. Zastępuje
@@ -29,6 +34,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   final _scheduleRepo = ScheduleRepository();
   final _crewSync = CrewRosterSyncService();
   final _reliefSync = ReliefRosterSyncService();
+  final _adminService = AdminService();
 
   List<MetroLine> _lines = [];
   int? _lineId;
@@ -41,10 +47,32 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   CrewRoster? _crewRoster;
   ReliefRoster? _reliefRoster;
 
+  // Do kolorowania płachty: pomarańczowe tło dla nazwiska maszynisty z ważną
+  // autoryzacją na serię 81, jasnoniebieski tekst dla kursantów (patrz
+  // _crewSheetShiftCell). Kluczowane numerem ewidencyjnym, bo tyle ma wpis
+  // w płachcie — nie ma tam uid.
+  Map<String, AppUser> _usersByServiceNumber = {};
+
   @override
   void initState() {
     super.initState();
     _loadLines();
+    _loadUsers();
+  }
+
+  Future<void> _loadUsers() async {
+    try {
+      final users = await _adminService.listUsers();
+      if (!mounted) return;
+      setState(() {
+        _usersByServiceNumber = {
+          for (final u in users)
+            if (u.serviceNumber.isNotEmpty) u.serviceNumber: u,
+        };
+      });
+    } catch (_) {
+      // Brak dostępu/sieci — płachta po prostu wyświetli się bez kolorowania.
+    }
   }
 
   @override
@@ -74,8 +102,39 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
       _lineName = line.name;
       _crewRoster = null;
       _reliefRoster = null;
+      _maxDate = _today;
     });
     _resubscribe();
+    _loadDateBounds(line.name);
+  }
+
+  static DateTime get _today {
+    final now = DateTime.now();
+    return DateTime(now.year, now.month, now.day);
+  }
+
+  // Widoczność płachty: od wczoraj, przez dziś, do najdalszego dnia w
+  // przyszłości, dla którego ktoś już dodał płachtę (drużyny albo stacje
+  // manewrowe) — nie da się przeglądać dowolnie odległej przyszłości ani
+  // starszej historii niż wczoraj.
+  DateTime? _maxDate;
+
+  Future<void> _loadDateBounds(String line) async {
+    try {
+      final crewDates = await _crewSync.getExistingDates(line: line);
+      final reliefDates = await _reliefSync.getExistingDates(line: line);
+      final parsed = {...crewDates, ...reliefDates}
+          .map((d) => DateTime.tryParse(d))
+          .whereType<DateTime>()
+          .where((d) => !d.isBefore(_today))
+          .toList();
+      if (!mounted || _lineName != line) return;
+      setState(() {
+        _maxDate = parsed.isEmpty ? _today : parsed.reduce((a, b) => a.isAfter(b) ? a : b);
+      });
+    } catch (_) {
+      if (mounted && _lineName == line) setState(() => _maxDate = _today);
+    }
   }
 
   void _resubscribe() {
@@ -93,12 +152,34 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     });
   }
 
+  // Maszynista (bez prawa edycji) widzi maksymalnie 5 dni: wczoraj, dziś i do
+  // 3 kolejnych dni w przyszłości, o ile dla nich w ogóle jest już płachta.
+  // Instruktor/administrator mogą przygotowywać płachty z wyprzedzeniem —
+  // ograniczenie do "najdalszej już istniejącej daty" uniemożliwiałoby
+  // utworzenie pierwszej przyszłej płachty (nie ma jeszcze czego
+  // rozszerzać), więc dla nich to zawsze co najmniej miesiąc do przodu.
+  DateTime get _effectiveMaxDate {
+    final realMax = _maxDate ?? _today;
+    if (_canEdit) {
+      final editableCap = _today.add(const Duration(days: 30));
+      return realMax.isAfter(editableCap) ? realMax : editableCap;
+    }
+    final cap = _today.add(const Duration(days: 3));
+    return realMax.isBefore(cap) ? realMax : cap;
+  }
+
   Future<void> _pickDate() async {
+    final minDate = _today.subtract(const Duration(days: 1));
+    final maxDate = _effectiveMaxDate;
+    final normalizedDate = DateTime(_date.year, _date.month, _date.day);
+    final initialDate = normalizedDate.isBefore(minDate)
+        ? minDate
+        : (normalizedDate.isAfter(maxDate) ? maxDate : normalizedDate);
     final picked = await showDatePicker(
       context: context,
-      initialDate: _date,
-      firstDate: DateTime.now().subtract(const Duration(days: 14)),
-      lastDate: DateTime.now().add(const Duration(days: 14)),
+      initialDate: initialDate,
+      firstDate: minDate,
+      lastDate: maxDate,
     );
     if (picked == null) return;
     setState(() {
@@ -124,11 +205,26 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   /// Dopisuje brakujące standardowe drużyny (I..XIII, D14..D25, S26.. wg
   /// [_wakacyjny]) do dzisiejszej płachty, nie ruszając już wypełnionych.
   Future<void> _generateMissingTeams() async {
+    final lineName = _lineName;
+    if (lineName == null) return;
     final existingIds = (_crewRoster?.teams ?? []).map((t) => t.id).toSet();
-    final missing = defaultTeamIds(wakacyjny: _wakacyjny).where((id) => !existingIds.contains(id));
+    final missing =
+        defaultTeamIds(line: lineName, wakacyjny: _wakacyjny).where((id) => !existingIds.contains(id));
     final teams = List<CrewTeam>.from(_crewRoster?.teams ?? [])
       ..addAll(missing.map((id) => CrewTeam(id: id)));
     await _saveCrew(teams);
+  }
+
+  /// Dopisuje brakujące standardowe stacje manewrowe danej linii (patrz
+  /// [defaultStationNames]), nie ruszając już istniejących.
+  Future<void> _generateMissingStations() async {
+    final lineName = _lineName;
+    if (lineName == null) return;
+    final existingNames = (_reliefRoster?.stations ?? []).map((s) => s.name).toSet();
+    final missing = defaultStationNames(line: lineName).where((name) => !existingNames.contains(name));
+    final stations = List<ReliefStation>.from(_reliefRoster?.stations ?? [])
+      ..addAll(missing.map((name) => ReliefStation(name: name, entries: [])));
+    await _saveRelief(stations);
   }
 
   Future<void> _updateTeam(CrewTeam updated) async {
@@ -162,6 +258,14 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
           autofocus: true,
         ),
         actions: [
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+            onPressed: () async {
+              Navigator.pop(context);
+              await _confirmDeleteTeam(team);
+            },
+            child: const Text('Usuń drużynę'),
+          ),
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Anuluj')),
           FilledButton(
             onPressed: () => Navigator.pop(context, controller.text.trim()),
@@ -205,6 +309,15 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
           autofocus: true,
         ),
         actions: [
+          if (existing != null)
+            TextButton(
+              style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+              onPressed: () async {
+                Navigator.pop(context);
+                await _confirmDeleteStation(existing);
+              },
+              child: const Text('Usuń stację'),
+            ),
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Anuluj')),
           FilledButton(
             onPressed: () => Navigator.pop(context, controller.text.trim()),
@@ -230,10 +343,28 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     await _saveRelief(stations);
   }
 
-  Future<void> _editReliefEntry(ReliefStation station, {ReliefEntry? existing}) async {
+  Future<void> _confirmDeleteStation(ReliefStation station) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Usunąć stację ${station.name}?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Usuń')),
+        ],
+      ),
+    );
+    if (confirmed == true) await _deleteStation(station);
+  }
+
+  Future<void> _editReliefEntry(ReliefStation station, {ReliefEntry? existing, int shift = 1}) async {
     final result = await showDialog<ReliefEntry>(
       context: context,
-      builder: (context) => _ReliefEntryDialog(existing: existing),
+      builder: (context) => _ReliefEntryDialog(
+        existing: existing,
+        defaultShift: shift,
+        onDelete: existing == null ? null : () => _deleteReliefEntry(station, existing),
+      ),
     );
     if (result == null) return;
     final stations = List<ReliefStation>.from(_reliefRoster?.stations ?? []);
@@ -259,6 +390,49 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     await _saveRelief(stations);
   }
 
+  Future<void> _openPhotoImport(BuildContext context) async {
+    final lineName = _lineName;
+    if (lineName == null) return;
+    final docType = DefaultTabController.of(context).index == 0 ? 'crew' : 'relief';
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => RosterPhotoImportScreen(line: lineName, date: _dateKey, docType: docType),
+      ),
+    );
+  }
+
+  Future<void> _confirmClearRoster(BuildContext context) async {
+    final lineName = _lineName;
+    if (lineName == null) return;
+    final isCrewTab = DefaultTabController.of(context).index == 0;
+    final label = isCrewTab ? 'drużyn' : 'stacji manewrowych';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Usunąć całą płachtę $label?'),
+        content: Text(
+          '$lineName, $_dateKey — wszystkie ${isCrewTab ? 'drużyny' : 'stacje'} zostaną usunięte. '
+          'Tej operacji nie da się cofnąć.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.error),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Usuń wszystko'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    if (isCrewTab) {
+      await _saveCrew([]);
+    } else {
+      await _saveRelief([]);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
@@ -266,10 +440,28 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Płachty'),
+          actions: [
+            if (_canEdit)
+              Builder(
+                builder: (context) => IconButton(
+                  icon: const Icon(Icons.document_scanner),
+                  tooltip: 'Importuj ze zdjęcia',
+                  onPressed: _lineName == null ? null : () => _openPhotoImport(context),
+                ),
+              ),
+            if (_canEdit)
+              Builder(
+                builder: (context) => IconButton(
+                  icon: const Icon(Icons.delete_sweep_outlined),
+                  tooltip: 'Usuń całą płachtę',
+                  onPressed: _lineName == null ? null : () => _confirmClearRoster(context),
+                ),
+              ),
+          ],
           bottom: const TabBar(
             tabs: [
               Tab(text: 'Drużyny'),
-              Tab(text: 'Stacje manewrowe'),
+              Tab(text: 'PM'),
             ],
           ),
         ),
@@ -320,6 +512,16 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     );
   }
 
+  static const _teamColWidth = 60.0;
+  static const _shiftColWidth = 160.0;
+  static const _headerRowHeight = 28.0;
+  static const _teamRowHeight = 58.0;
+
+  // Stacja (PM) może mieć kilku maszynistów naraz w jednej zmianie, więc
+  // wiersz jest wyższy niż w płachcie drużyn (tam zawsze co najwyżej
+  // maszynista + kursant).
+  static const _stationRowHeight = 72.0;
+
   Widget _buildCrewTab() {
     final teams = List<CrewTeam>.from(_crewRoster?.teams ?? [])
       ..sort((a, b) => compareTeamIds(a.id, b.id));
@@ -334,17 +536,6 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
               value: _wakacyjny,
               onChanged: (v) => setState(() => _wakacyjny = v),
             ),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 12),
-            child: Row(
-              children: [
-                SizedBox(width: 64, child: Text('Drużyna', style: TextStyle(fontSize: 11, color: Colors.grey))),
-                Expanded(child: Text('Zmiana I', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: Colors.grey))),
-                Expanded(child: Text('Zmiana II', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: Colors.grey))),
-                Expanded(child: Text('Zmiana III', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: Colors.grey))),
-              ],
-            ),
-          ),
           Expanded(
             child: teams.isEmpty
                 ? Center(
@@ -356,10 +547,28 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
                           )
                         : const Text('Brak drużyn na ten dzień'),
                   )
-                : ListView.builder(
-                    padding: const EdgeInsets.all(12),
-                    itemCount: teams.length,
-                    itemBuilder: (context, index) => _buildTeamCard(teams[index]),
+                // Cała płachta wyskalowana tak, żeby zmieściła się na ekranie
+                // naraz (jak papierowa płachta na tablicy) — bez przewijania,
+                // niezależnie od liczby drużyn. Liczba kolumn dobiera się
+                // automatycznie do kształtu dostępnego miejsca (więcej
+                // wąskich kolumn na szerokim ekranie niż na telefonie), żeby
+                // wynikowa skala (a więc i rozmiar tekstu) była jak największa.
+                : Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final columns = _bestColumnCount(
+                          teams.length,
+                          constraints.maxWidth,
+                          constraints.maxHeight,
+                        );
+                        return FittedBox(
+                          fit: BoxFit.contain,
+                          alignment: Alignment.topCenter,
+                          child: _buildCrewSheet(teams, columns),
+                        );
+                      },
+                    ),
                   ),
           ),
         ],
@@ -374,170 +583,608 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     );
   }
 
-  Widget _buildTeamCard(CrewTeam team) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 10),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-        child: Column(
-          children: [
-            Row(
-              children: [
-                SizedBox(
-                  width: 64,
-                  child: Text(
-                    'Drużyna\n${team.id}',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                  ),
-                ),
-                _shiftCell(team.shift1.machinistName, team.shift1.machinistEvidenceNumber, team.shift1.machinistDriverNumber, () => _editShift(team, 1)),
-                _shiftCell(team.shift2.machinistName, team.shift2.machinistEvidenceNumber, team.shift2.machinistDriverNumber, () => _editShift(team, 2)),
-                _shiftCell(team.shift3.machinistName, team.shift3.machinistEvidenceNumber, team.shift3.machinistDriverNumber, () => _editShift(team, 3)),
-              ],
-            ),
-            const Divider(height: 16),
-            Row(
-              children: [
-                SizedBox(
-                  width: 64,
-                  child: InkWell(
-                    onTap: _canEdit ? () => _editObiegAndTrain(team) : null,
-                    child: Text(
-                      team.obiegAndTrain.isEmpty ? '—' : team.obiegAndTrain,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.grey, fontSize: 12),
-                    ),
-                  ),
-                ),
-                _shiftCell(team.shift1.traineeName, team.shift1.traineeEvidenceNumber, team.shift1.traineeDriverNumber, () => _editShift(team, 1), muted: true),
-                _shiftCell(team.shift2.traineeName, team.shift2.traineeEvidenceNumber, team.shift2.traineeDriverNumber, () => _editShift(team, 2), muted: true),
-                _shiftCell(team.shift3.traineeName, team.shift3.traineeEvidenceNumber, team.shift3.traineeDriverNumber, () => _editShift(team, 3), muted: true),
-              ],
-            ),
-            if (_canEdit)
-              Align(
-                alignment: Alignment.centerRight,
-                child: IconButton(
-                  icon: const Icon(Icons.delete_outline, size: 18),
-                  onPressed: () => _deleteTeam(team),
-                ),
-              ),
-          ],
-        ),
+  static const _crewColumnGap = 20.0;
+
+  /// Liczba kolumn (1..6), która przy danej liczbie wierszy i dostępnym
+  /// miejscu daje największą możliwą skalę w FittedBox — czyli największy,
+  /// najczytelniejszy tekst. Więcej wąskich kolumn opłaca się na szerokim
+  /// ekranie, mniej (albo jedna) na wąskim telefonie w pionie. Wspólne dla
+  /// płachty drużyn i płachty stacji (PM) — różnią się tylko wymiarami
+  /// pojedynczego wiersza/kolumny.
+  int _bestColumnCount(
+    int rowCount,
+    double availableWidth,
+    double availableHeight, {
+    double leadColWidth = _teamColWidth,
+    double shiftColWidth = _shiftColWidth,
+    double headerRowHeight = _headerRowHeight,
+    double rowHeight = _teamRowHeight,
+  }) {
+    if (rowCount <= 1 || availableWidth <= 0 || availableHeight <= 0) return 1;
+    final columnWidth = leadColWidth + shiftColWidth * 3;
+    var bestColumns = 1;
+    var bestScale = 0.0;
+    final maxColumns = math.min(rowCount, 6);
+    for (var n = 1; n <= maxColumns; n++) {
+      final rows = (rowCount / n).ceil();
+      final totalWidth = n * columnWidth + (n - 1) * _crewColumnGap;
+      final totalHeight = headerRowHeight + rows * rowHeight;
+      final scale = math.min(availableWidth / totalWidth, availableHeight / totalHeight);
+      if (scale > bestScale) {
+        bestScale = scale;
+        bestColumns = n;
+      }
+    }
+    return bestColumns;
+  }
+
+  // Płachta podzielona na kilka kolumn obok siebie zamiast jednej długiej —
+  // przy FittedBox skalującym do dostępnego miejsca wychodzi z tego
+  // czytelniejszy tekst niż przy jednej wysokiej, wąskiej tabelce.
+  Widget _buildCrewSheet(List<CrewTeam> teams, int columns) {
+    final perColumn = (teams.length / columns).ceil();
+    final chunks = <List<CrewTeam>>[];
+    for (var i = 0; i < teams.length; i += perColumn) {
+      chunks.add(teams.sublist(i, math.min(i + perColumn, teams.length)));
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var i = 0; i < chunks.length; i++) ...[
+          if (i > 0) const SizedBox(width: _crewColumnGap),
+          _buildCrewColumn(chunks[i]),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildCrewColumn(List<CrewTeam> teams) {
+    final totalWidth = _teamColWidth + _shiftColWidth * 3;
+    return SizedBox(
+      width: totalWidth,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _crewSheetHeaderRow(),
+          for (final team in teams) _crewSheetTeamRow(team),
+        ],
       ),
     );
   }
 
-  Widget _shiftCell(
-    String text,
-    String evidenceNumber,
-    String driverNumber,
-    VoidCallback onTap, {
-    bool muted = false,
-  }) {
-    final numberLabel = driverNumber.isNotEmpty ? '$evidenceNumber ($driverNumber)' : evidenceNumber;
-    return Expanded(
-      child: InkWell(
-        onTap: _canEdit ? onTap : null,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                text.isEmpty ? '—' : text,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 13,
-                  color: text.isEmpty || muted ? Colors.grey : null,
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
-              if (text.isNotEmpty && numberLabel.isNotEmpty)
-                Text(
-                  numberLabel,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 11, color: Colors.grey),
-                  overflow: TextOverflow.ellipsis,
-                ),
-            ],
-          ),
-        ),
+  static const _headerStyle = TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey);
+
+  Widget _crewSheetHeaderRow() {
+    return Container(
+      height: _headerRowHeight,
+      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: Colors.grey.shade600))),
+      child: const Row(
+        children: [
+          SizedBox(width: _teamColWidth, child: Center(child: Text('Drużyna', style: _headerStyle))),
+          SizedBox(width: _shiftColWidth, child: Center(child: Text('Zmiana I', style: _headerStyle))),
+          SizedBox(width: _shiftColWidth, child: Center(child: Text('Zmiana II', style: _headerStyle))),
+          SizedBox(width: _shiftColWidth, child: Center(child: Text('Zmiana III', style: _headerStyle))),
+        ],
       ),
     );
+  }
+
+  Future<void> _confirmDeleteTeam(CrewTeam team) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Usunąć drużynę ${team.id}?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Usuń')),
+        ],
+      ),
+    );
+    if (confirmed == true) await _deleteTeam(team);
+  }
+
+  Widget _crewSheetTeamRow(CrewTeam team) {
+    return Container(
+      height: _teamRowHeight,
+      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: Colors.grey.shade800))),
+      child: Row(
+        children: [
+          SizedBox(
+            width: _teamColWidth,
+            child: InkWell(
+              onTap: _canEdit ? () => _editObiegAndTrain(team) : null,
+              onLongPress: _canEdit ? () => _confirmDeleteTeam(team) : null,
+              child: Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      isInstructorTeamId(team.id) ? 'Drużyna ${team.id}' : team.id,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                    if (team.obiegAndTrain.isNotEmpty)
+                      Text(
+                        team.obiegAndTrain,
+                        style: const TextStyle(fontSize: 9, color: Colors.grey),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          _crewSheetShiftCell(team, 1),
+          _crewSheetShiftCell(team, 2),
+          _crewSheetShiftCell(team, 3),
+        ],
+      ),
+    );
+  }
+
+  // "000" oznacza kursanta bez jeszcze nadanego numeru maszynisty — to
+  // sygnał sam w sobie (patrz Contact.isTrainee), więc pokazujemy go wprost.
+  static String _numberLabel(String evidenceNumber, String driverNumber) =>
+      driverNumber.isNotEmpty ? '$evidenceNumber ($driverNumber)' : evidenceNumber;
+
+  bool _hasValidAuthorization(String evidenceNumber, AuthorizationType type) {
+    if (evidenceNumber.isEmpty) return false;
+    final authorizations = _usersByServiceNumber[evidenceNumber]?.authorizations ?? const [];
+    return authorizations.any((a) => a.type == type && !a.isExpired);
+  }
+
+  bool _isTraineeByEvidence(String evidenceNumber) {
+    if (evidenceNumber.isEmpty) return false;
+    return context.read<DirectoryProvider>().findByEvidenceNumber(evidenceNumber)?.isTrainee ?? false;
+  }
+
+  Widget _crewSheetShiftCell(CrewTeam team, int shiftNumber) {
+    final shift = switch (shiftNumber) {
+      1 => team.shift1,
+      2 => team.shift2,
+      _ => team.shift3,
+    };
+    final machinistNumber = _numberLabel(shift.machinistEvidenceNumber, shift.machinistDriverNumber);
+    final traineeNumber = _numberLabel(shift.traineeEvidenceNumber, shift.traineeDriverNumber);
+    // Pomarańczowe tło nazwiska: ważna autoryzacja na serię 81. Kursanci
+    // (słot kursanta z definicji, albo maszynista bez jeszcze nadanego
+    // numeru — patrz Contact.isTrainee) mają nazwisko jasnoniebieskie.
+    final machinistHasSeria81 = _hasValidAuthorization(shift.machinistEvidenceNumber, AuthorizationType.seria81);
+    final machinistIsTrainee = _isTraineeByEvidence(shift.machinistEvidenceNumber);
+
+    final content = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Container(
+            padding: machinistHasSeria81
+                ? const EdgeInsets.symmetric(horizontal: 4, vertical: 1)
+                : EdgeInsets.zero,
+            decoration: machinistHasSeria81
+                ? BoxDecoration(
+                    color: Colors.orange.withValues(alpha: 0.35),
+                    borderRadius: BorderRadius.circular(4),
+                  )
+                : null,
+            child: Text(
+              shift.machinistName.isEmpty ? '—' : shift.machinistName,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                color: shift.machinistName.isEmpty
+                    ? Colors.grey
+                    : machinistIsTrainee
+                        ? Colors.lightBlueAccent
+                        : null,
+              ),
+            ),
+          ),
+          if (machinistNumber.isNotEmpty)
+            Text(
+              machinistNumber,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 10, color: Colors.grey),
+            ),
+          if (shift.traineeName.isNotEmpty)
+            Text(
+              traineeNumber.isNotEmpty ? '+ ${shift.traineeName} ($traineeNumber)' : '+ ${shift.traineeName}',
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 9, color: Colors.lightBlueAccent),
+            ),
+        ],
+      ),
+    );
+
+    return SizedBox(
+      width: _shiftColWidth,
+      child: DragTarget<_CrewDragPayload>(
+        onWillAcceptWithDetails: (details) =>
+            _canEdit && (details.data.teamId != team.id || details.data.shift != shiftNumber),
+        onAcceptWithDetails: (details) =>
+            _moveCrewAssignment(details.data, toTeamId: team.id, toShift: shiftNumber),
+        builder: (context, candidateData, rejectedData) {
+          final highlighted = candidateData.isNotEmpty;
+          return InkWell(
+            onTap: _canEdit ? () => _editShift(team, shiftNumber) : null,
+            child: Container(
+              decoration: highlighted
+                  ? BoxDecoration(
+                      color: Colors.blueAccent.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(4),
+                    )
+                  : null,
+              child: (_canEdit && !shift.isEmpty)
+                  ? Draggable<_CrewDragPayload>(
+                      data: _CrewDragPayload(teamId: team.id, shift: shiftNumber, assignment: shift),
+                      feedback: Material(
+                        color: Colors.transparent,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: Colors.blueAccent),
+                          ),
+                          child: Text(shift.machinistName, style: const TextStyle(fontSize: 12)),
+                        ),
+                      ),
+                      childWhenDragging: Opacity(opacity: 0.3, child: content),
+                      child: content,
+                    )
+                  : content,
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  /// Przenosi CAŁY przydział zmiany (maszynista + ewentualny kursant) do
+  /// innej drużyny/zmiany. Jeśli miejsce docelowe było już zajęte, to
+  /// zamiana — to co tam było ląduje w miejscu, skąd przeciągano (inaczej
+  /// przeciąganie na zajętą komórkę bezpowrotnie by kogoś nadpisało).
+  Future<void> _moveCrewAssignment(
+    _CrewDragPayload payload, {
+    required String toTeamId,
+    required int toShift,
+  }) async {
+    if (payload.teamId == toTeamId && payload.shift == toShift) return;
+    final teams = List<CrewTeam>.from(_crewRoster?.teams ?? []);
+    final fromIndex = teams.indexWhere((t) => t.id == payload.teamId);
+    final toIndex = teams.indexWhere((t) => t.id == toTeamId);
+    if (fromIndex == -1 || toIndex == -1) return;
+
+    ShiftAssignment shiftOf(CrewTeam team, int shiftNumber) => switch (shiftNumber) {
+          1 => team.shift1,
+          2 => team.shift2,
+          _ => team.shift3,
+        };
+    CrewTeam withShift(CrewTeam team, int shiftNumber, ShiftAssignment value) => switch (shiftNumber) {
+          1 => team.copyWith(shift1: value),
+          2 => team.copyWith(shift2: value),
+          _ => team.copyWith(shift3: value),
+        };
+
+    final displaced = shiftOf(teams[toIndex], toShift);
+    teams[fromIndex] = withShift(teams[fromIndex], payload.shift, displaced);
+    teams[toIndex] = withShift(teams[toIndex], toShift, payload.assignment);
+
+    await _saveCrew(teams);
   }
 
   Widget _buildReliefTab() {
-    final stations = _reliefRoster?.stations ?? [];
+    final stations = List<ReliefStation>.from(_reliefRoster?.stations ?? [])
+      ..sort((a, b) => a.name.compareTo(b.name));
     return Scaffold(
       body: stations.isEmpty
-          ? const Center(child: Text('Brak stacji na ten dzień'))
-          : ListView.builder(
-              padding: const EdgeInsets.all(12),
-              itemCount: stations.length,
-              itemBuilder: (context, index) {
-                final station = stations[index];
-                return Card(
-                  margin: const EdgeInsets.only(bottom: 10),
-                  child: ExpansionTile(
-                    title: Text(station.name, style: const TextStyle(fontWeight: FontWeight.bold)),
-                    trailing: _canEdit
-                        ? Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                icon: const Icon(Icons.edit, size: 20),
-                                onPressed: () => _editStationName(existing: station),
-                              ),
-                              IconButton(
-                                icon: const Icon(Icons.delete_outline, size: 20),
-                                onPressed: () => _deleteStation(station),
-                              ),
-                            ],
-                          )
-                        : null,
-                    children: [
-                      for (final entry in station.entries)
-                        ListTile(
-                          title: Text(entry.name),
-                          subtitle: Text(
-                            [
-                              if (entry.evidenceNumber.isNotEmpty) entry.evidenceNumber,
-                              if (entry.note.isNotEmpty) entry.note,
-                            ].join(' · '),
-                          ),
-                          onTap: _canEdit
-                              ? () => _editReliefEntry(station, existing: entry)
-                              : null,
-                          trailing: _canEdit
-                              ? IconButton(
-                                  icon: const Icon(Icons.close, size: 18),
-                                  onPressed: () => _deleteReliefEntry(station, entry),
-                                )
-                              : null,
-                        ),
-                      if (_canEdit)
-                        ListTile(
-                          leading: const Icon(Icons.add),
-                          title: const Text('Dodaj maszynistę'),
-                          onTap: () => _editReliefEntry(station),
-                        ),
-                    ],
-                  ),
-                );
-              },
+          ? Center(
+              child: _canEdit
+                  ? FilledButton.icon(
+                      onPressed: _generateMissingStations,
+                      icon: const Icon(Icons.playlist_add),
+                      label: const Text('Wygeneruj listę stacji'),
+                    )
+                  : const Text('Brak stacji na ten dzień'),
+            )
+          // Ta sama zasada co przy płachcie drużyn: cała tabela wyskalowana
+          // do dostępnego miejsca naraz, bez przewijania. Jedyna różnica —
+          // w komórce zmiany może być kilku maszynistów naraz, nie tylko
+          // jeden + kursant.
+          : Padding(
+              padding: const EdgeInsets.all(8),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final columns = _bestColumnCount(
+                    stations.length,
+                    constraints.maxWidth,
+                    constraints.maxHeight,
+                    rowHeight: _stationRowHeight,
+                  );
+                  return FittedBox(
+                    fit: BoxFit.contain,
+                    alignment: Alignment.topCenter,
+                    child: _buildStationSheet(stations, columns),
+                  );
+                },
+              ),
             ),
       floatingActionButton: _canEdit
-          ? FloatingActionButton.extended(
-              onPressed: () => _editStationName(),
-              icon: const Icon(Icons.add),
-              label: const Text('Dodaj stację'),
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (stations.isNotEmpty) ...[
+                  FloatingActionButton.extended(
+                    heroTag: 'reliefGenerateMissing',
+                    onPressed: _generateMissingStations,
+                    icon: const Icon(Icons.playlist_add),
+                    label: const Text('Uzupełnij brakujące'),
+                  ),
+                  const SizedBox(width: 12),
+                ],
+                FloatingActionButton.extended(
+                  heroTag: 'reliefAddStation',
+                  onPressed: () => _editStationName(),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Dodaj stację'),
+                ),
+              ],
             )
           : null,
     );
   }
+
+  // Ta sama zasada podziału na kolumny co _buildCrewSheet — patrz komentarz
+  // tam.
+  Widget _buildStationSheet(List<ReliefStation> stations, int columns) {
+    final perColumn = (stations.length / columns).ceil();
+    final chunks = <List<ReliefStation>>[];
+    for (var i = 0; i < stations.length; i += perColumn) {
+      chunks.add(stations.sublist(i, math.min(i + perColumn, stations.length)));
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var i = 0; i < chunks.length; i++) ...[
+          if (i > 0) const SizedBox(width: _crewColumnGap),
+          _buildStationColumn(chunks[i]),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildStationColumn(List<ReliefStation> stations) {
+    final totalWidth = _teamColWidth + _shiftColWidth * 3;
+    return SizedBox(
+      width: totalWidth,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _stationSheetHeaderRow(),
+          for (final station in stations) _stationSheetRow(station),
+        ],
+      ),
+    );
+  }
+
+  Widget _stationSheetHeaderRow() {
+    return Container(
+      height: _headerRowHeight,
+      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: Colors.grey.shade600))),
+      child: const Row(
+        children: [
+          SizedBox(width: _teamColWidth, child: Center(child: Text('Stacja', style: _headerStyle))),
+          SizedBox(width: _shiftColWidth, child: Center(child: Text('Zmiana I', style: _headerStyle))),
+          SizedBox(width: _shiftColWidth, child: Center(child: Text('Zmiana II', style: _headerStyle))),
+          SizedBox(width: _shiftColWidth, child: Center(child: Text('Zmiana III', style: _headerStyle))),
+        ],
+      ),
+    );
+  }
+
+  Widget _stationSheetRow(ReliefStation station) {
+    return Container(
+      height: _stationRowHeight,
+      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: Colors.grey.shade800))),
+      child: Row(
+        children: [
+          SizedBox(
+            width: _teamColWidth,
+            child: InkWell(
+              onTap: _canEdit ? () => _editStationName(existing: station) : null,
+              child: Center(
+                child: Text(
+                  station.name,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                ),
+              ),
+            ),
+          ),
+          _stationSheetShiftCell(station, 1),
+          _stationSheetShiftCell(station, 2),
+          _stationSheetShiftCell(station, 3),
+        ],
+      ),
+    );
+  }
+
+  Widget _stationSheetShiftCell(ReliefStation station, int shiftNumber) {
+    final entries = station.entries.where((e) => e.shift == shiftNumber).toList();
+    return SizedBox(
+      width: _shiftColWidth,
+      child: DragTarget<_StationDragPayload>(
+        onWillAcceptWithDetails: (details) =>
+            _canEdit && (details.data.stationName != station.name || details.data.shift != shiftNumber),
+        onAcceptWithDetails: (details) =>
+            _moveStationEntry(details.data, toStation: station.name, toShift: shiftNumber),
+        builder: (context, candidateData, rejectedData) {
+          final highlighted = candidateData.isNotEmpty;
+          return InkWell(
+            onTap: _canEdit ? () => _onTapStationShift(station, shiftNumber) : null,
+            child: Container(
+              decoration: highlighted
+                  ? BoxDecoration(
+                      color: Colors.blueAccent.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(4),
+                    )
+                  : null,
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+              child: entries.isEmpty
+                  ? const Center(child: Text('—', style: TextStyle(fontSize: 12, color: Colors.grey)))
+                  : Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        for (final e in entries.take(3))
+                          _stationEntryLabel(station, shiftNumber, e),
+                        if (entries.length > 3)
+                          Text(
+                            '+${entries.length - 3} więcej',
+                            style: const TextStyle(fontSize: 9, color: Colors.grey),
+                          ),
+                      ],
+                    ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  // Przeciągnięcie przenosi osobę do innej stacji/zmiany (patrz
+  // _moveStationEntry) — zwykłe dotknięcie bez ruchu wciąż otwiera edycję
+  // (Draggable rozróżnia to samo, bez potrzeby przytrzymania: LongPress
+  // wymagał odczekania w miejscu, co przy szybkim przeciągnięciu myszą albo
+  // palcem w ogóle się nie uruchamiało).
+  Widget _stationEntryLabel(ReliefStation station, int shiftNumber, ReliefEntry entry) {
+    final label = entry.evidenceNumber.isNotEmpty ? '${entry.name} (${entry.evidenceNumber})' : entry.name;
+    final text = Text(
+      label,
+      textAlign: TextAlign.center,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(fontSize: 11),
+    );
+    if (!_canEdit) return text;
+    return Draggable<_StationDragPayload>(
+      data: _StationDragPayload(stationName: station.name, shift: shiftNumber, entry: entry),
+      feedback: Material(
+        color: Colors.transparent,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: Colors.blueAccent),
+          ),
+          child: Text(label, style: const TextStyle(fontSize: 12)),
+        ),
+      ),
+      childWhenDragging: Opacity(opacity: 0.3, child: text),
+      child: text,
+    );
+  }
+
+  /// Przenosi osobę do innej stacji i/albo innej zmiany (przeciągnij i
+  /// upuść) — usuwa ją z dotychczasowego miejsca i dopisuje w nowym z
+  /// odpowiednio zmienionym polem shift, jednym zapisem całej płachty.
+  Future<void> _moveStationEntry(
+    _StationDragPayload payload, {
+    required String toStation,
+    required int toShift,
+  }) async {
+    if (payload.stationName == toStation && payload.shift == toShift) return;
+    final stations = List<ReliefStation>.from(_reliefRoster?.stations ?? []);
+
+    final fromIndex = stations.indexWhere((s) => s.name == payload.stationName);
+    if (fromIndex == -1) return;
+    final fromEntries = List<ReliefEntry>.from(stations[fromIndex].entries)..remove(payload.entry);
+    stations[fromIndex] = ReliefStation(name: stations[fromIndex].name, entries: fromEntries);
+
+    final toIndex = stations.indexWhere((s) => s.name == toStation);
+    if (toIndex == -1) return;
+    final moved = ReliefEntry(
+      name: payload.entry.name,
+      evidenceNumber: payload.entry.evidenceNumber,
+      note: payload.entry.note,
+      shift: toShift,
+    );
+    final toEntries = List<ReliefEntry>.from(stations[toIndex].entries)..add(moved);
+    stations[toIndex] = ReliefStation(name: stations[toIndex].name, entries: toEntries);
+
+    await _saveRelief(stations);
+  }
+
+  /// Dotknięcie komórki zmiany na PM: pusta → od razu dodaj; dokładnie jedna
+  /// osoba → od razu edytuj; kilka osób → najpierw wybierz kogo (albo dodaj
+  /// kolejną) — tak samo mało kliknięć jak przy płachcie drużyn dla
+  /// najczęstszego przypadku, bez gubienia się przy kilku osobach naraz.
+  Future<void> _onTapStationShift(ReliefStation station, int shiftNumber) async {
+    final entries = station.entries.where((e) => e.shift == shiftNumber).toList();
+    if (entries.isEmpty) {
+      await _editReliefEntry(station, shift: shiftNumber);
+      return;
+    }
+    if (entries.length == 1) {
+      await _editReliefEntry(station, existing: entries.first, shift: shiftNumber);
+      return;
+    }
+    final chosen = await showDialog<Object>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text('${station.name} — Zmiana ${_romanShiftLabel(shiftNumber)}'),
+        children: [
+          for (final e in entries)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, e),
+              child: Text(e.evidenceNumber.isNotEmpty ? '${e.name} (${e.evidenceNumber})' : e.name),
+            ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, _addNewStationEntrySentinel),
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.add, size: 18),
+                SizedBox(width: 8),
+                Text('Dodaj maszynistę'),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    if (chosen == null) return;
+    if (identical(chosen, _addNewStationEntrySentinel)) {
+      await _editReliefEntry(station, shift: shiftNumber);
+    } else {
+      await _editReliefEntry(station, existing: chosen as ReliefEntry, shift: shiftNumber);
+    }
+  }
 }
+
+class _CrewDragPayload {
+  final String teamId;
+  final int shift;
+  final ShiftAssignment assignment;
+  _CrewDragPayload({required this.teamId, required this.shift, required this.assignment});
+}
+
+class _StationDragPayload {
+  final String stationName;
+  final int shift;
+  final ReliefEntry entry;
+  _StationDragPayload({required this.stationName, required this.shift, required this.entry});
+}
+
+const _addNewStationEntrySentinel = Object();
 
 class _ShiftDialog extends StatefulWidget {
   final int shiftNumber;
@@ -688,10 +1335,20 @@ class _ShiftDialogState extends State<_ShiftDialog> {
   }
 }
 
+/// Rzymska etykieta zmiany (1→I, 2→II, 3→III) — te same nazwy co na
+/// płachcie drużyn, dla spójności między dwiema zakładkami.
+String _romanShiftLabel(int shift) => switch (shift) {
+      1 => 'I',
+      2 => 'II',
+      _ => 'III',
+    };
+
 class _ReliefEntryDialog extends StatefulWidget {
   final ReliefEntry? existing;
+  final int defaultShift;
+  final VoidCallback? onDelete;
 
-  const _ReliefEntryDialog({this.existing});
+  const _ReliefEntryDialog({this.existing, this.defaultShift = 1, this.onDelete});
 
   @override
   State<_ReliefEntryDialog> createState() => _ReliefEntryDialogState();
@@ -701,6 +1358,7 @@ class _ReliefEntryDialogState extends State<_ReliefEntryDialog> {
   late final TextEditingController _nameController;
   late final TextEditingController _evidenceController;
   late final TextEditingController _noteController;
+  late int _shift;
 
   @override
   void initState() {
@@ -709,6 +1367,7 @@ class _ReliefEntryDialogState extends State<_ReliefEntryDialog> {
     _nameController = TextEditingController(text: e?.name ?? '');
     _evidenceController = TextEditingController(text: e?.evidenceNumber ?? '');
     _noteController = TextEditingController(text: e?.note ?? '');
+    _shift = e?.shift ?? widget.defaultShift;
   }
 
   @override
@@ -727,6 +1386,7 @@ class _ReliefEntryDialogState extends State<_ReliefEntryDialog> {
         name: _nameController.text.trim(),
         evidenceNumber: _evidenceController.text.trim(),
         note: _noteController.text.trim(),
+        shift: _shift,
       ),
     );
   }
@@ -738,6 +1398,14 @@ class _ReliefEntryDialogState extends State<_ReliefEntryDialog> {
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          SegmentedButton<int>(
+            segments: [1, 2, 3]
+                .map((s) => ButtonSegment(value: s, label: Text('Zmiana ${_romanShiftLabel(s)}')))
+                .toList(),
+            selected: {_shift},
+            onSelectionChanged: (selection) => setState(() => _shift = selection.first),
+          ),
+          const SizedBox(height: 12),
           TextField(
             controller: _nameController,
             decoration: const InputDecoration(labelText: 'Imię i nazwisko'),
@@ -754,6 +1422,15 @@ class _ReliefEntryDialogState extends State<_ReliefEntryDialog> {
         ],
       ),
       actions: [
+        if (widget.onDelete != null)
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+            onPressed: () {
+              Navigator.pop(context);
+              widget.onDelete!();
+            },
+            child: const Text('Usuń'),
+          ),
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Anuluj')),
         FilledButton(onPressed: _save, child: const Text('Zapisz')),
       ],
