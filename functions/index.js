@@ -124,6 +124,102 @@ imieniem/nazwiskiem, numerem ewidencyjnym i zmianą: numer po ukośnikach, godzi
 dopiski typu "MORY", "SZKOL", "M2" jeśli występują przy danej osobie — krótko, jednym zdaniem/frazą.
 Przepisz WSZYSTKIE wpisy widoczne na zdjęciu.`;
 
+const GRAFIK_CELL_SCHEMA = {
+  type: "object",
+  properties: {
+    day: {type: "integer", description: "Numer dnia miesiąca (1-31), z nagłówka kolumny nad tą komórką."},
+    text: {
+      type: "string",
+      description:
+        "Dokładna treść komórki, litera po literze: pojedyncza cyfra 1/2/3 (numer zmiany), kod " +
+        "\"{cyfra}/{oznaczenie}\" (np. \"2/A1\", \"3/M1\", \"1/XX\") gdy tego dnia praca jest w innej " +
+        "drużynie/na innej stacji niż zwykle, albo kod nieobecności (np. \"UW\", \"UWych\", \"BHP\", \"BO\" " +
+        "i inne — przepisz DOKŁADNIE to co widać, nawet jeśli nie znasz znaczenia skrótu). Pusty string, " +
+        "jeśli komórka nie ma żadnego tekstu.",
+    },
+    dayOff: {
+      type: "string",
+      description:
+        "\"wolne\" jeśli komórka ma WYRAŹNIE niebieskie tło, \"wolneZaSwieto\" jeśli WYRAŹNIE żółte tło, " +
+        "inaczej pusty string. Zwykłe białe/szare/lekko zielonkawe (sobota) albo różowawe (niedziela) tło " +
+        "kolumny to NIE jest dzień wolny w tym sensie — zostaw pusty string.",
+    },
+  },
+  required: ["day", "text", "dayOff"],
+};
+
+const GRAFIK_PERSON_SCHEMA = {
+  type: "object",
+  properties: {
+    name: {
+      type: "string",
+      description:
+        "SAMO nazwisko (i imię jeśli widoczne) z pierwszej kolumny tego wiersza — bez numeru " +
+        "ewidencyjnego/osobowego, nawet jeśli jest dopisany pod nazwiskiem mniejszą czcionką.",
+    },
+    cells: {type: "array", items: GRAFIK_CELL_SCHEMA},
+  },
+  required: ["name", "cells"],
+};
+
+const GRAFIK_SCHEMA = {
+  type: "object",
+  properties: {
+    sections: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          label: {
+            type: "string",
+            description:
+              "Nagłówek sekcji dokładnie jak na zdjęciu, np. \"Linia 1 - Drużyna 19\" — albo, dla grupy " +
+              "rezerwowych/manewrowych bez podziału na drużyny, kod widoczny nad tabelą (np. \"MPM5\").",
+          },
+          people: {type: "array", items: GRAFIK_PERSON_SCHEMA},
+        },
+        required: ["label", "people"],
+      },
+    },
+    legend: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          code: {type: "string", description: "Kod z legendy pod sekcją/tabelą, np. \"1\", \"2/M1\", \"3/A1\"."},
+          hours: {type: "string", description: "Zakres godzin przypisany temu kodowi w legendzie, np. \"5:00-13:00\"."},
+        },
+        required: ["code", "hours"],
+      },
+      description: "WSZYSTKIE wpisy z legendy godzin pod każdą sekcją na zdjęciu (kod -> zakres godzin).",
+    },
+    warnings: {
+      type: "array",
+      items: {type: "string"},
+      description: "Krótkie notatki o polach, których nie dało się jednoznacznie odczytać — po polsku.",
+    },
+  },
+  required: ["sections", "legend", "warnings"],
+};
+
+const GRAFIK_PROMPT = `To zdjęcie "grafiku" — miesięcznego imiennego harmonogramu czasu pracy maszynistów metra.
+Tabela ma w nagłówku numery dni miesiąca (1-31) z dniem tygodnia pod spodem. Każda sekcja zaczyna się
+etykietą nad grupą wierszy: albo "Linia 1 - Drużyna N" (konkretna drużyna, zwykle 2-4 osoby), albo inny
+kod sekcji nad większą grupą nazwisk bez podziału na drużyny — to maszyniści rezerwowi/manewrowi. Pod
+etykietą sekcji jest kolumna nazwisk (jedno na wiersz) — każdy wiersz ma dokładnie tyle komórek dnia, ile
+dni ma miesiąc, wyrównanych do nagłówka dni.
+
+Kolor tła komórki ma znaczenie tylko wtedy, gdy jest WYRAŹNIE niebieski albo WYRAŹNIE żółty — patrz opis
+pola dayOff w schemacie. Naturalne podbarwienie całej kolumny soboty (zielonkawe) albo niedzieli
+(różowawe/czerwonawe) to nie jest dzień wolny i nie wpływa na dayOff.
+
+Pod każdą sekcją/tabelą jest legenda tłumacząca kody na godziny (np. "1  5:00-13:00", "2/M1  14:00-22:00",
+"3/A1*  22:00-6:00") — przepisz WSZYSTKIE takie wpisy do pola legend z całego zdjęcia, każdy jako osobny
+kod i zakres godzin.
+
+Przepisz WSZYSTKIE sekcje, WSZYSTKIE osoby i WSZYSTKIE dni widoczne na zdjęciu — nie pomijaj wierszy ani
+kolumn, nawet jeśli komórka jest pusta (wtedy text to pusty string).`;
+
 /**
  * Gemini opisuje typy schematu wielkimi literami (OBJECT/STRING/ARRAY...),
  * w odróżnieniu od standardowego JSON Schema używanego gdzie indziej — ta
@@ -198,7 +294,11 @@ async function callVisionModel({images, prompt, schema, apiKey}) {
  * sprawdzamy rolę po stronie serwera, nie ufając samemu faktowi zalogowania.
  */
 exports.parseRosterPhoto = onCall(
-    {secrets: [geminiApiKey], region: "europe-west1", timeoutSeconds: 120, memory: "512MiB"},
+    // 180s (zamiast 120s) — odczyt grafiku miesięcznego generuje dużo więcej
+    // JSON-a na zdjęcie (komórka na każdy dzień x każdą osobę) niż płachta
+    // dnia, więc potrzebuje więcej czasu; płachcie to nie szkodzi, ta i tak
+    // kończy się dużo szybciej.
+    {secrets: [geminiApiKey], region: "europe-west1", timeoutSeconds: 180, memory: "512MiB"},
     async (request) => {
       const uid = request.auth && request.auth.uid;
       if (!uid) {
@@ -223,15 +323,16 @@ exports.parseRosterPhoto = onCall(
           throw new HttpsError("invalid-argument", "Nieprawidłowy format zdjęcia");
         }
       }
-      if (docType !== "crew" && docType !== "relief") {
-        throw new HttpsError("invalid-argument", "docType musi być 'crew' albo 'relief'");
+      if (docType !== "crew" && docType !== "relief" && docType !== "grafik") {
+        throw new HttpsError("invalid-argument", "docType musi być 'crew', 'relief' albo 'grafik'");
       }
 
-      const isCrew = docType === "crew";
+      const promptByType = {crew: CREW_PROMPT, relief: RELIEF_PROMPT, grafik: GRAFIK_PROMPT};
+      const schemaByType = {crew: CREW_SCHEMA, relief: RELIEF_SCHEMA, grafik: GRAFIK_SCHEMA};
       const result = await callVisionModel({
         images,
-        prompt: isCrew ? CREW_PROMPT : RELIEF_PROMPT,
-        schema: isCrew ? CREW_SCHEMA : RELIEF_SCHEMA,
+        prompt: promptByType[docType],
+        schema: schemaByType[docType],
         apiKey: geminiApiKey.value(),
       });
 
@@ -239,8 +340,9 @@ exports.parseRosterPhoto = onCall(
         uid,
         docType,
         imageCount: images.length,
-        teamCount: isCrew ? (result.teams || []).length : undefined,
-        stationCount: !isCrew ? (result.stations || []).length : undefined,
+        teamCount: docType === "crew" ? (result.teams || []).length : undefined,
+        stationCount: docType === "relief" ? (result.stations || []).length : undefined,
+        sectionCount: docType === "grafik" ? (result.sections || []).length : undefined,
       });
 
       return result;

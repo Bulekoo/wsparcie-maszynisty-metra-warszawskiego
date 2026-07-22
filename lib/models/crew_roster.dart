@@ -120,6 +120,18 @@ List<String> defaultTeamIds({required String line, required bool wakacyjny}) {
   return ids;
 }
 
+/// Zamienia numer drużyny zapisany cyfrą arabską — tak jak na miesięcznym
+/// grafiku (np. "Linia 1 - Drużyna 19"), w odróżnieniu od płachty dnia,
+/// która używa cyfr rzymskich — na identyfikator drużyny używany w reszcie
+/// systemu (patrz [defaultTeamIds]: pozycja `n` na tej liście to zawsze
+/// arabski numer `n`, bo indeks 0 to drużyna instruktorów). Zwraca null dla
+/// numeru spoza znanego zakresu.
+String? teamIdForArabicNumber(String line, int n, {bool wakacyjny = false}) {
+  final ids = defaultTeamIds(line: line, wakacyjny: wakacyjny);
+  if (n < 1 || n >= ids.length) return null;
+  return ids[n];
+}
+
 const _romanTeamOrder = [
   'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', //
   'XI', 'XII', 'XIII', 'XIV', 'XV', 'XVI', 'XVII', 'XVIII', 'XIX', 'XX', //

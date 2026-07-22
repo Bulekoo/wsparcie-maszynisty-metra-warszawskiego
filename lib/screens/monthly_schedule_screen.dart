@@ -10,6 +10,7 @@ import '../models/monthly_schedule.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../services/monthly_schedule_sync_service.dart';
+import 'grafik_photo_import_screen.dart';
 
 const _monthNames = [
   'Styczeń', 'Luty', 'Marzec', 'Kwiecień', 'Maj', 'Czerwiec', //
@@ -281,6 +282,19 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
     await _saveSections(newSections);
   }
 
+  Future<void> _importFromPhoto() async {
+    final line = _lineName;
+    if (line == null) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => GrafikPhotoImportScreen(line: line, year: _month.year, month: _month.month),
+      ),
+    );
+    // Zapis w GrafikPhotoImportScreen idzie przez ten sam MonthlyScheduleSyncService.save,
+    // więc _resubscribe() nie jest tu potrzebne — istniejący strumień watch() sam dostanie aktualizację.
+  }
+
   @override
   Widget build(BuildContext context) {
     final rows = _displayRows;
@@ -308,6 +322,12 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
                   }).toList(),
                 ),
               ),
+              if (_canEdit)
+                IconButton(
+                  icon: const Icon(Icons.document_scanner_outlined),
+                  tooltip: 'Import grafiku ze zdjęcia',
+                  onPressed: _importFromPhoto,
+                ),
               IconButton(icon: const Icon(Icons.chevron_left), onPressed: () => _changeMonth(-1)),
               SizedBox(
                 width: 130,
