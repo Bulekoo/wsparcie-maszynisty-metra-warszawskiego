@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../models/day_type.dart';
@@ -6,6 +7,7 @@ import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/schedule_provider.dart';
 import '../providers/shift_provider.dart';
+import '../services/crew_roster_sync_service.dart';
 import 'shift_checklist_gate_screen.dart';
 
 class StartShiftScreen extends StatefulWidget {
@@ -24,13 +26,74 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
   bool _isStarting = false;
   UserRole? _actingRole;
 
+  /// Czy linia/obieg/pociąg zostały uzupełnione automatycznie z dzisiejszej
+  /// płachty — tylko do pokazania informacji w UI, pola zostają edytowalne
+  /// (płachta czasem wymaga korekty w ostatniej chwili).
+  bool _prefilledFromRoster = false;
+
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       final schedule = context.read<ScheduleProvider>();
-      if (schedule.lines.isEmpty) schedule.loadLines();
+      if (schedule.lines.isEmpty) await schedule.loadLines();
+      if (!mounted) return;
+      await _prefillFromRoster(schedule);
     });
+  }
+
+  /// Szuka dzisiejszego przydziału tej osoby (po numerze służbowym) na
+  /// płachcie którejkolwiek linii i uzupełnia nim linię, obieg i pociąg —
+  /// zamiast każdorazowego ręcznego wybierania tego, co i tak jest już
+  /// ustalone z góry przez instruktora.
+  Future<void> _prefillFromRoster(ScheduleProvider schedule) async {
+    final appUser = context.read<AuthProvider>().appUser;
+    if (appUser == null || appUser.serviceNumber.isEmpty) return;
+    final dateKey = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    final crewSync = CrewRosterSyncService();
+
+    for (final line in schedule.lines) {
+      if (!mounted) return;
+      final roster = await crewSync.get(line: line.name, date: dateKey).catchError((_) => null);
+      if (roster == null) continue;
+
+      for (final team in roster.teams) {
+        final shifts = [team.shift1, team.shift2, team.shift3];
+        final assigned = shifts.any((s) =>
+            s.machinistEvidenceNumber == appUser.serviceNumber ||
+            s.traineeEvidenceNumber == appUser.serviceNumber);
+        if (!assigned) continue;
+
+        if (!mounted) return;
+        setState(() {
+          _lineId = line.id;
+          _prefilledFromRoster = true;
+        });
+        await schedule.selectLine(line.id!);
+        if (!mounted) return;
+        if (_isDriver) await schedule.selectDayType(_dayType);
+        if (!mounted) return;
+
+        final code = team.obiegAndTrain;
+        if (RegExp(r'^\d{5}$').hasMatch(code)) {
+          final obiegRaw = code.substring(0, 2);
+          final obiegStripped = int.parse(obiegRaw).toString();
+          final trainNumber = code.substring(2);
+          String? matchedObieg;
+          for (final o in schedule.obiegNumbers) {
+            if (o.obiegNumber == obiegRaw || o.obiegNumber == obiegStripped) {
+              matchedObieg = o.obiegNumber;
+              break;
+            }
+          }
+          setState(() {
+            if (matchedObieg != null) _obiegNumber = matchedObieg;
+            _trainNumberController.text = trainNumber;
+          });
+        }
+        return;
+      }
+    }
   }
 
   @override
@@ -105,21 +168,27 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
 
     setState(() => _isStarting = true);
 
-    final checklistResult = await Navigator.push<Map<String, int>>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => const ShiftChecklistGateScreen(
-          category: 'przed_jazda',
-          title: 'Przed rozpoczęciem służby',
-          ctaLabel: 'Rozpocznij służbę',
+    // Instruktor/administrator pełniący służbę jako instruktor/administrator
+    // (nie jako zastępstwo za maszynistę) nie jeździ pociągiem, więc
+    // checklista przed jazdą go nie dotyczy — pomijamy ekran całkiem.
+    Map<String, int>? checklistResult;
+    if (isDriver) {
+      checklistResult = await Navigator.push<Map<String, int>>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => const ShiftChecklistGateScreen(
+            category: 'przed_jazda',
+            title: 'Przed rozpoczęciem służby',
+            ctaLabel: 'Rozpocznij służbę',
+          ),
         ),
-      ),
-    );
+      );
 
-    if (!mounted) return;
-    if (checklistResult == null) {
-      setState(() => _isStarting = false);
-      return;
+      if (!mounted) return;
+      if (checklistResult == null) {
+        setState(() => _isStarting = false);
+        return;
+      }
     }
 
     final auth = context.read<AuthProvider>();
@@ -135,8 +204,8 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
       dayTypeCode: isDriver ? _dayType.code : null,
       obiegNumber: isDriver ? _obiegNumber : null,
       trainNumber: isDriver ? _trainNumberController.text.trim() : null,
-      preChecklistDone: checklistResult['done'],
-      preChecklistTotal: checklistResult['total'],
+      preChecklistDone: checklistResult?['done'],
+      preChecklistTotal: checklistResult?['total'],
     );
 
     if (!mounted) return;
@@ -164,6 +233,29 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            if (_prefilledFromRoster) ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.green.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.green),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(Icons.event_available, color: Colors.green, size: 18),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Linia, obieg i pociąg uzupełnione z dzisiejszej płachty — popraw, jeśli coś się zmieniło.',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
             if (selectableRoles.isNotEmpty) ...[
               DropdownButtonFormField<UserRole>(
                 decoration: const InputDecoration(labelText: 'Dzisiaj pełnię funkcję'),

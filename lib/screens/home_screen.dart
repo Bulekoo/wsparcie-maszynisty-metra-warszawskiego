@@ -5,15 +5,18 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../models/crew_roster.dart';
 import '../models/machinist_authorization.dart';
 import '../models/shift.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/checklist_provider.dart';
+import '../providers/directory_provider.dart';
 import '../providers/shift_provider.dart';
 import '../services/admin_service.dart';
 import '../services/app_settings_service.dart';
 import '../services/auth_service.dart';
+import '../services/crew_roster_sync_service.dart';
 import '../services/notification_service.dart';
 import '../widgets/stp_trip_picker.dart';
 import 'admin_panel_screen.dart';
@@ -30,6 +33,7 @@ import 'profile_screen.dart';
 import 'punctuality_clock_screen.dart';
 import 'relief_planner_screen.dart';
 import 'relief_planner_screen_v2.dart';
+import 'rolling_stock_logbooks_screen.dart';
 import 'roster_screen.dart';
 import 'schedules_screen.dart';
 import 'shift_checklist_gate_screen.dart';
@@ -58,6 +62,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Timer? _clockTimer;
   DateTime _now = DateTime.now();
   List<MachinistAuthorization> _expiringSoon = const [];
+  _HandoverInfo? _handover;
+
+  static const _lines = ['M1', 'M2'];
 
   @override
   void initState() {
@@ -68,6 +75,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (appUser != null) {
         context.read<ShiftProvider>().loadActiveShift(appUser.uid);
         _loadExpiringAuthorizations(appUser);
+        _loadHandover(appUser);
       }
     });
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -108,6 +116,160 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// Szuka dzisiejszego przydziału tej osoby (po numerze służbowym) na
+  /// płachcie którejkolwiek linii — jeśli znajdzie, ustala kto jest
+  /// "poprzednikiem" (zdaje maszyniście zmianę) i kto "następcą" (przejmie
+  /// po nim) w tej samej drużynie, żeby maszynista od razu wiedział kogo
+  /// zmienia i kto go zmieni. Dla 1 zmiany poprzednik to 3 zmiana tej samej
+  /// drużyny z DNIA POPRZEDNIEGO; dla 3 zmiany następca to 1 zmiana z DNIA
+  /// NASTĘPNEGO — reszta w obrębie dzisiejszej płachty.
+  Future<void> _loadHandover(AppUser appUser) async {
+    if (appUser.serviceNumber.isEmpty) return;
+    try {
+      final crewSync = CrewRosterSyncService();
+      final today = DateTime.now();
+      final todayKey = DateFormat('yyyy-MM-dd').format(today);
+
+      for (final line in _lines) {
+        if (!mounted) return;
+        final roster = await crewSync.get(line: line, date: todayKey);
+        if (roster == null) continue;
+
+        for (final team in roster.teams) {
+          final shifts = {1: team.shift1, 2: team.shift2, 3: team.shift3};
+          int? myShift;
+          for (final entry in shifts.entries) {
+            if (entry.value.machinistEvidenceNumber == appUser.serviceNumber ||
+                entry.value.traineeEvidenceNumber == appUser.serviceNumber) {
+              myShift = entry.key;
+              break;
+            }
+          }
+          if (myShift == null) continue;
+
+          String? predName;
+          String? predNumber;
+          String? succName;
+          String? succNumber;
+
+          if (myShift == 1) {
+            final yesterdayKey = DateFormat('yyyy-MM-dd').format(today.subtract(const Duration(days: 1)));
+            final yesterdayRoster = await crewSync.get(line: line, date: yesterdayKey);
+            CrewTeam? yTeam;
+            for (final t in yesterdayRoster?.teams ?? const <CrewTeam>[]) {
+              if (t.id == team.id) {
+                yTeam = t;
+                break;
+              }
+            }
+            if (yTeam != null && yTeam.shift3.machinistName.isNotEmpty) {
+              predName = yTeam.shift3.machinistName;
+              predNumber = yTeam.shift3.machinistEvidenceNumber;
+            }
+            if (team.shift2.machinistName.isNotEmpty) {
+              succName = team.shift2.machinistName;
+              succNumber = team.shift2.machinistEvidenceNumber;
+            }
+          } else if (myShift == 2) {
+            if (team.shift1.machinistName.isNotEmpty) {
+              predName = team.shift1.machinistName;
+              predNumber = team.shift1.machinistEvidenceNumber;
+            }
+            if (team.shift3.machinistName.isNotEmpty) {
+              succName = team.shift3.machinistName;
+              succNumber = team.shift3.machinistEvidenceNumber;
+            }
+          } else {
+            if (team.shift2.machinistName.isNotEmpty) {
+              predName = team.shift2.machinistName;
+              predNumber = team.shift2.machinistEvidenceNumber;
+            }
+            final tomorrowKey = DateFormat('yyyy-MM-dd').format(today.add(const Duration(days: 1)));
+            final tomorrowRoster = await crewSync.get(line: line, date: tomorrowKey);
+            CrewTeam? tTeam;
+            for (final t in tomorrowRoster?.teams ?? const <CrewTeam>[]) {
+              if (t.id == team.id) {
+                tTeam = t;
+                break;
+              }
+            }
+            if (tTeam != null && tTeam.shift1.machinistName.isNotEmpty) {
+              succName = tTeam.shift1.machinistName;
+              succNumber = tTeam.shift1.machinistEvidenceNumber;
+            }
+          }
+
+          if (!mounted) return;
+          setState(() {
+            _handover = _HandoverInfo(
+              teamId: team.id,
+              lineName: line,
+              myShift: myShift!,
+              predecessorName: predName,
+              predecessorEvidenceNumber: predNumber,
+              successorName: succName,
+              successorEvidenceNumber: succNumber,
+            );
+          });
+          return;
+        }
+      }
+    } catch (_) {
+      // Brak sieci/dostępu — po prostu nie pokażemy wyciągu z płachty.
+    }
+  }
+
+  String _romanShift(int shift) => switch (shift) {
+        1 => 'I',
+        2 => 'II',
+        _ => 'III',
+      };
+
+  /// Pokazuje numer telefonu osoby z wyciągu płachty (poprzednik/następca) z
+  /// opcją zadzwonienia albo napisania SMS-a — numer szukany w spisie
+  /// telefonów po numerze ewidencyjnym.
+  Future<void> _showContactActions(String name, String evidenceNumber) async {
+    final directory = context.read<DirectoryProvider>();
+    if (directory.contacts.isEmpty) await directory.loadContacts();
+    if (!mounted) return;
+    final contact = evidenceNumber.isEmpty ? null : directory.findByEvidenceNumber(evidenceNumber);
+    if (contact == null || contact.mobile.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Brak numeru telefonu dla $name')),
+      );
+      return;
+    }
+    final mobile = contact.mobile;
+    if (!mounted) return;
+    await showModalBottomSheet(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(title: Text(name), subtitle: Text(mobile)),
+            ListTile(
+              leading: const Icon(Icons.call),
+              title: const Text('Zadzwoń'),
+              onTap: () {
+                Navigator.pop(context);
+                launchUrl(Uri.parse('tel:+48$mobile'));
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.sms),
+              title: const Text('SMS'),
+              onTap: () {
+                Navigator.pop(context);
+                launchUrl(Uri.parse('sms:+48$mobile'));
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _clockTimer?.cancel();
@@ -123,17 +285,28 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _endShift(ShiftProvider shiftProvider) async {
     final activeLineName = shiftProvider.activeShift?.lineName;
-    final checklistResult = await Navigator.push<Map<String, int>>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => const ShiftChecklistGateScreen(
-          category: 'po_jezdzie',
-          title: 'Po zakończeniu służby',
-          ctaLabel: 'Zakończ zmianę',
+    // Instruktor/administrator pełniący służbę jako instruktor/administrator
+    // (nie jako zastępstwo za maszynistę) nie jeździ pociągiem, więc
+    // checklisty przed/po jeździe go nie dotyczą — pomijamy ekran całkiem,
+    // zamiast tylko chować go za przyciskiem "pomiń".
+    final shiftRole = shiftProvider.activeShift?.role;
+    final isDriverShift = shiftRole == UserRole.maszynista || shiftRole == UserRole.starszyMaszynista;
+
+    Map<String, int>? checklistResult;
+    if (isDriverShift) {
+      checklistResult = await Navigator.push<Map<String, int>>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => const ShiftChecklistGateScreen(
+            category: 'po_jezdzie',
+            title: 'Po zakończeniu służby',
+            ctaLabel: 'Zakończ zmianę',
+          ),
         ),
-      ),
-    );
-    if (!mounted || checklistResult == null) return;
+      );
+      if (!mounted || checklistResult == null) return;
+    }
+    if (!mounted) return;
 
     final appUser = context.read<AuthProvider>().appUser;
     final isInstructorOrAdmin =
@@ -146,8 +319,8 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
 
     final ended = await shiftProvider.endShift(
-      postChecklistDone: checklistResult['done'],
-      postChecklistTotal: checklistResult['total'],
+      postChecklistDone: checklistResult?['done'],
+      postChecklistTotal: checklistResult?['total'],
       instructorNotes: instructorNotes,
     );
     if (!mounted) return;
@@ -242,7 +415,26 @@ class _HomeScreenState extends State<HomeScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Maszynistownik'),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Maszynistownik'),
+                if (_expiringSoon.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  GestureDetector(
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const MyAuthorizationsScreen()),
+                    ),
+                    child: Icon(
+                      Icons.warning_amber_rounded,
+                      size: 16,
+                      color: _expiringSoon.any((a) => a.isExpired) ? Colors.red : Colors.orange,
+                    ),
+                  ),
+                ],
+              ],
+            ),
             Text(
               _headerDateTimeLabel,
               style: const TextStyle(fontSize: 12, fontWeight: FontWeight.normal),
@@ -288,7 +480,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       body: Column(
         children: [
-          if (_expiringSoon.isNotEmpty) _buildAuthorizationBanner(context),
+          if (_handover != null && appUser != null) _buildHandoverBanner(context, appUser),
           _buildShiftBanner(context, activeShift, shiftProvider),
           Expanded(
             child: GridView(
@@ -340,6 +532,16 @@ class _HomeScreenState extends State<HomeScreen> {
                     MaterialPageRoute(builder: (_) => const IncidentFormScreen()),
                   ),
                 ),
+                if (appUser != null)
+                  _HomeTile(
+                    icon: Icons.menu_book,
+                    label: 'Książki pokładowe',
+                    color: Colors.deepOrange,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const RollingStockLogbooksScreen()),
+                    ),
+                  ),
                 _HomeTile(
                   icon: Icons.checklist,
                   label: 'Checklisty',
@@ -475,54 +677,90 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildAuthorizationBanner(BuildContext context) {
-    final dateFormat = DateFormat('dd.MM.yyyy');
-    final hasExpired = _expiringSoon.any((a) => a.isExpired);
-    final color = hasExpired ? Colors.red : Colors.orange;
-    final text = _expiringSoon
-        .map((a) => a.isExpired
-            ? '${a.type.label} (wygasła ${dateFormat.format(a.expiresAt)})'
-            : '${a.type.label} (do ${dateFormat.format(a.expiresAt)})')
-        .join(' · ');
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-      child: Material(
-        color: color.withValues(alpha: 0.12),
+  Widget _buildHandoverBanner(BuildContext context, AppUser appUser) {
+    final info = _handover!;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.indigo.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(12),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: () => Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const MyAuthorizationsScreen()),
+        border: Border.all(color: Colors.indigo),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Drużyna ${info.teamId} · ${info.lineName} · Zmiana ${_romanShift(info.myShift)}',
+            style: const TextStyle(fontSize: 11, color: Colors.grey),
           ),
-          child: Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: color),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.warning_amber_rounded, color: color),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        hasExpired ? 'Wygasła autoryzacja' : 'Kończąca się autoryzacja',
-                        style: TextStyle(fontWeight: FontWeight.bold, color: color),
-                      ),
-                      Text(text, style: const TextStyle(fontSize: 12)),
-                    ],
-                  ),
+          const SizedBox(height: 6),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: _handoverPersonTile(
+                  label: 'Zmieniam',
+                  name: info.predecessorName,
+                  evidenceNumber: info.predecessorEvidenceNumber,
                 ),
-                Icon(Icons.chevron_right, color: color),
-              ],
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 4),
+                child: Icon(Icons.arrow_forward, size: 14, color: Colors.grey),
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Ja', style: TextStyle(fontSize: 10, color: Colors.grey)),
+                    Text(
+                      appUser.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                    ),
+                  ],
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 4),
+                child: Icon(Icons.arrow_forward, size: 14, color: Colors.grey),
+              ),
+              Expanded(
+                child: _handoverPersonTile(
+                  label: 'Zmieni mnie',
+                  name: info.successorName,
+                  evidenceNumber: info.successorEvidenceNumber,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _handoverPersonTile({required String label, String? name, String? evidenceNumber}) {
+    final hasPerson = name != null && name.isNotEmpty;
+    return InkWell(
+      onTap: hasPerson ? () => _showContactActions(name, evidenceNumber ?? '') : null,
+      borderRadius: BorderRadius.circular(6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: const TextStyle(fontSize: 10, color: Colors.grey)),
+          Text(
+            hasPerson ? name : '—',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: hasPerson ? Colors.indigoAccent : Colors.grey,
             ),
           ),
-        ),
+        ],
       ),
     );
   }
@@ -585,6 +823,26 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
+}
+
+class _HandoverInfo {
+  final String teamId;
+  final String lineName;
+  final int myShift;
+  final String? predecessorName;
+  final String? predecessorEvidenceNumber;
+  final String? successorName;
+  final String? successorEvidenceNumber;
+
+  _HandoverInfo({
+    required this.teamId,
+    required this.lineName,
+    required this.myShift,
+    this.predecessorName,
+    this.predecessorEvidenceNumber,
+    this.successorName,
+    this.successorEvidenceNumber,
+  });
 }
 
 class _HomeTile extends StatelessWidget {

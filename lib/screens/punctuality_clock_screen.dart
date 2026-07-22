@@ -341,7 +341,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       appBar: AppBar(title: const Text('Zegar punktualności')),
       body: Column(
         children: [
-          _buildPickers(schedule, dayTypeLocked: true),
+          _buildPickers(schedule, locked: true),
           if (schedule.runsForObieg.length > 1) _buildRunPicker(schedule),
           if (canUseExperimental) _buildAutoDetectPanel(),
           if (_selectedRun != null && _selectedStop != null)
@@ -358,7 +358,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     );
   }
 
-  Widget _buildPickers(ScheduleProvider schedule, {required bool dayTypeLocked}) {
+  Widget _buildPickers(ScheduleProvider schedule, {required bool locked}) {
+    const lockedHelperText = 'Ustawiona przy rozpoczęciu służby';
     return Padding(
       padding: const EdgeInsets.all(12),
       child: Column(
@@ -367,21 +368,26 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             children: [
               Expanded(
                 child: DropdownButtonFormField<int>(
-                  decoration: const InputDecoration(labelText: 'Linia'),
+                  decoration: InputDecoration(
+                    labelText: 'Linia',
+                    helperText: locked ? lockedHelperText : null,
+                  ),
                   initialValue: schedule.selectedLineId,
                   items: schedule.lines
                       .map((l) => DropdownMenuItem(value: l.id, child: Text(l.name)))
                       .toList(),
-                  onChanged: (lineId) async {
-                    if (lineId == null) return;
-                    await schedule.selectLine(lineId);
-                    setState(() {
-                      _selectedRun = null;
-                      _selectedStop = null;
-                      _confirmations = {};
-                    });
-                    _syncMotionDetection();
-                  },
+                  onChanged: locked
+                      ? null
+                      : (lineId) async {
+                          if (lineId == null) return;
+                          await schedule.selectLine(lineId);
+                          setState(() {
+                            _selectedRun = null;
+                            _selectedStop = null;
+                            _confirmations = {};
+                          });
+                          _syncMotionDetection();
+                        },
                 ),
               ),
               const SizedBox(width: 12),
@@ -389,7 +395,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                 child: DropdownButtonFormField<DayType>(
                   decoration: InputDecoration(
                     labelText: 'Typ dnia',
-                    helperText: dayTypeLocked ? 'Ustawiony przy rozpoczęciu służby' : null,
+                    helperText: locked ? lockedHelperText : null,
                   ),
                   initialValue: schedule.selectedDayType,
                   isExpanded: true,
@@ -399,7 +405,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                             child: Text(d.label, overflow: TextOverflow.ellipsis),
                           ))
                       .toList(),
-                  onChanged: dayTypeLocked
+                  onChanged: locked
                       ? null
                       : (dayType) async {
                           if (dayType == null) return;
@@ -416,21 +422,31 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             ],
           ),
           const SizedBox(height: 8),
-          DropdownButtonFormField<String>(
-            decoration: const InputDecoration(labelText: 'Obieg'),
-            initialValue: schedule.selectedObiegNumber,
-            items: schedule.obiegNumbers
-                .map((o) => DropdownMenuItem(
-                      value: o.obiegNumber,
-                      child: Text(_obiegLabel(o.obiegNumber, o.hasNight)),
-                    ))
-                .toList(),
-            onChanged: schedule.selectedLineId == null
-                ? null
-                : (obiegNumber) {
-                    if (obiegNumber != null) _onObiegSelected(schedule, obiegNumber);
-                  },
-          ),
+          Builder(builder: (context) {
+            // Obieg blokujemy tylko, gdy służba faktycznie go określiła
+            // (dotyczy maszynisty) — instruktor/administrator zaczynający
+            // służbę bez obiegu musi wciąż móc go tu wybrać ręcznie, inaczej
+            // ekran byłby zablokowany bez możliwości wyboru czegokolwiek.
+            final obiegLocked = locked && schedule.selectedObiegNumber != null;
+            return DropdownButtonFormField<String>(
+              decoration: InputDecoration(
+                labelText: 'Obieg',
+                helperText: obiegLocked ? lockedHelperText : null,
+              ),
+              initialValue: schedule.selectedObiegNumber,
+              items: schedule.obiegNumbers
+                  .map((o) => DropdownMenuItem(
+                        value: o.obiegNumber,
+                        child: Text(_obiegLabel(o.obiegNumber, o.hasNight)),
+                      ))
+                  .toList(),
+              onChanged: (obiegLocked || schedule.selectedLineId == null)
+                  ? null
+                  : (obiegNumber) {
+                      if (obiegNumber != null) _onObiegSelected(schedule, obiegNumber);
+                    },
+            );
+          }),
         ],
       ),
     );
