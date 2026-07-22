@@ -19,6 +19,40 @@
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
   <meta name="description" content="A new Flutter project.">
+  <!-- Bez maximum-scale/user-scalable=no — świadomie pozwalamy na zoom
+       (np. odczytanie drobnego tekstu na płachcie), nie blokujemy go. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>
+    // Silnik Flutter web przy starcie blokuje zoom dwiema, niezależnymi
+    // drogami: (1) sam podmienia meta[name=viewport] na wersję z
+    // maximum-scale=1.0/user-scalable=no, (2) ustawia touch-action: none na
+    // <body> (blokuje dotykowy pinch-zoom niezależnie od (1)) — oba dzieją
+    // się bez względu na to, co jest wpisane w tym pliku. Jeden obserwator
+    // na całym <html> pilnuje obu i przywraca wersję pozwalającą na zoom za
+    // każdym razem, gdy silnik spróbuje je nadpisać. touch-action ustawiamy
+    // na "pinch-zoom" (nie "auto"), żeby nie kolidować z własną obsługą
+    // przeciągania/przewijania we Flutterze — dopuszczamy tylko sam gest
+    // zoomu.
+    (function () {
+      var desiredViewport = 'width=device-width, initial-scale=1.0';
+      function fix() {
+        var meta = document.querySelector('meta[name="viewport"]');
+        if (meta && meta.getAttribute('content') !== desiredViewport) {
+          meta.setAttribute('content', desiredViewport);
+        }
+        if (document.body && document.body.style.touchAction !== 'pinch-zoom') {
+          document.body.style.touchAction = 'pinch-zoom';
+        }
+      }
+      fix();
+      new MutationObserver(fix).observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['content', 'style'],
+      });
+    })();
+  </script>
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
