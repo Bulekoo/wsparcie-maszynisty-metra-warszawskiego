@@ -677,16 +677,22 @@ class _AssignmentEditSheetState extends State<_AssignmentEditSheet> {
               padding: const EdgeInsets.symmetric(horizontal: 12),
               children: [
                 const Text('Slot przerwy', style: TextStyle(fontWeight: FontWeight.w600)),
-                ..._slots.map((s) => RadioListTile<Slot>(
-                      dense: true,
-                      value: s,
-                      groupValue: _selectedSlot,
-                      onChanged: (v) => setState(() {
-                        _selectedSlot = v;
-                        _selectedReserveId = null;
-                      }),
-                      title: Text('${s.station.code} ${hhmm(s.startT)} ${s.kind.label} (${s.durationMin}′)'),
-                    )),
+                RadioGroup<Slot>(
+                  groupValue: _selectedSlot,
+                  onChanged: (v) => setState(() {
+                    _selectedSlot = v;
+                    _selectedReserveId = null;
+                  }),
+                  child: Column(
+                    children: _slots
+                        .map((s) => RadioListTile<Slot>(
+                              dense: true,
+                              value: s,
+                              title: Text('${s.station.code} ${hhmm(s.startT)} ${s.kind.label} (${s.durationMin}′)'),
+                            ))
+                        .toList(),
+                  ),
+                ),
                 const SizedBox(height: 12),
                 const Text('Rezerwowy', style: TextStyle(fontWeight: FontWeight.w600)),
                 if (_selectedSlot == null)
@@ -700,13 +706,19 @@ class _AssignmentEditSheetState extends State<_AssignmentEditSheet> {
                     child: Text('Brak rezerwowego na tej stacji', style: TextStyle(color: Colors.grey)),
                   )
                 else
-                  ..._eligibleReserves.map((r) => RadioListTile<String>(
-                        dense: true,
-                        value: r.id,
-                        groupValue: _selectedReserveId,
-                        onChanged: (v) => setState(() => _selectedReserveId = v),
-                        title: Text(r.name),
-                      )),
+                  RadioGroup<String>(
+                    groupValue: _selectedReserveId,
+                    onChanged: (v) => setState(() => _selectedReserveId = v),
+                    child: Column(
+                      children: _eligibleReserves
+                          .map((r) => RadioListTile<String>(
+                                dense: true,
+                                value: r.id,
+                                title: Text(r.name),
+                              ))
+                          .toList(),
+                    ),
+                  ),
               ],
             ),
           ),
