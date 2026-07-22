@@ -6,6 +6,7 @@ import '../models/roster_entry.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/roster_provider.dart';
+import 'monthly_schedule_screen.dart';
 import 'roster_upload_screen.dart';
 import 'roster_viewer_screen.dart';
 
@@ -48,48 +49,63 @@ class _RosterScreenState extends State<RosterScreen> {
     final auth = context.watch<AuthProvider>();
     final isAdmin = auth.appUser?.role == UserRole.administrator;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Grafiki'),
-        actions: [
-          if (isAdmin)
-            IconButton(
-              icon: const Icon(Icons.add_photo_alternate),
-              tooltip: 'Dodaj grafik (administrator)',
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const RosterUploadScreen()),
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Grafiki'),
+          actions: [
+            if (isAdmin)
+              IconButton(
+                icon: const Icon(Icons.add_photo_alternate),
+                tooltip: 'Dodaj grafik (administrator)',
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const RosterUploadScreen()),
+                ),
               ),
-            ),
-        ],
+          ],
+          bottom: const TabBar(
+            tabs: [Tab(text: 'Zdjęcia'), Tab(text: 'Tabela (test)')],
+          ),
+        ),
+        body: TabBarView(
+          children: [
+            _buildPhotosTab(provider, isAdmin),
+            const MonthlyScheduleScreen(),
+          ],
+        ),
       ),
-      body: provider.isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : provider.errorMessage != null
-              ? Center(child: Text(provider.errorMessage!))
-              : provider.rosters.isEmpty
-                  ? Center(
-                      child: Text(isAdmin
-                          ? 'Brak grafików — dodaj pierwszy przyciskiem u góry'
-                          : 'Grafiki nie zostały jeszcze dodane'),
-                    )
-                  : ListView.builder(
-                      padding: const EdgeInsets.all(12),
-                      itemCount: provider.rosters.length,
-                      itemBuilder: (context, index) {
-                        final entry = provider.rosters[index];
-                        return _RosterTile(
-                          entry: entry,
-                          isAdmin: isAdmin,
-                          onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(builder: (_) => RosterViewerScreen(entry: entry)),
-                          ),
-                          onDelete: () => _confirmDelete(entry),
-                        );
-                      },
-                    ),
     );
+  }
+
+  Widget _buildPhotosTab(RosterProvider provider, bool isAdmin) {
+    return provider.isLoading
+        ? const Center(child: CircularProgressIndicator())
+        : provider.errorMessage != null
+            ? Center(child: Text(provider.errorMessage!))
+            : provider.rosters.isEmpty
+                ? Center(
+                    child: Text(isAdmin
+                        ? 'Brak grafików — dodaj pierwszy przyciskiem u góry'
+                        : 'Grafiki nie zostały jeszcze dodane'),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.all(12),
+                    itemCount: provider.rosters.length,
+                    itemBuilder: (context, index) {
+                      final entry = provider.rosters[index];
+                      return _RosterTile(
+                        entry: entry,
+                        isAdmin: isAdmin,
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => RosterViewerScreen(entry: entry)),
+                        ),
+                        onDelete: () => _confirmDelete(entry),
+                      );
+                    },
+                  );
   }
 }
 

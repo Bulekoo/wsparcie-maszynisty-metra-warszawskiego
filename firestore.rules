@@ -141,6 +141,13 @@ service cloud.firestore {
       allow write: if isInstruktorOrAdmin();
     }
 
+    // Grafik miesięczny (testowa tabelaryczna wersja obok grafików-zdjęć w
+    // `rosters`) — te same zasady dostępu co płachta dnia.
+    match /monthly_schedules/{docId} {
+      allow read: if isApproved();
+      allow write: if isInstruktorOrAdmin();
+    }
+
     // Globalne ustawienia aplikacji (np. po ilu dniach przed wygaśnięciem
     // autoryzacji ostrzegać maszynistę) — czyta każdy zatwierdzony
     // użytkownik, zapisuje wyłącznie administrator (patrz
