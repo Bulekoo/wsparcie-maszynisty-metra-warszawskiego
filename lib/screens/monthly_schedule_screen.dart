@@ -296,7 +296,10 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
         content: TextField(
           controller: controller,
           autofocus: true,
-          decoration: const InputDecoration(labelText: 'Nazwa grupy', hintText: 'np. Rezerwa A01'),
+          decoration: const InputDecoration(
+            labelText: 'Nazwa grupy',
+            hintText: 'np. Rezerwa A01, Rezerwa A11/A23, albo samo "Rezerwa" (ogólna)',
+          ),
           onSubmitted: (v) => Navigator.pop(dialogContext, v.trim()),
         ),
         actions: [

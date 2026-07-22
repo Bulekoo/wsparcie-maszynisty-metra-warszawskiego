@@ -205,9 +205,14 @@ const GRAFIK_SCHEMA = {
 const GRAFIK_PROMPT = `To zdjęcie "grafiku" — miesięcznego imiennego harmonogramu czasu pracy maszynistów metra.
 Tabela ma w nagłówku numery dni miesiąca (1-31) z dniem tygodnia pod spodem. Każda sekcja zaczyna się
 etykietą nad grupą wierszy: albo "Linia 1 - Drużyna N" (konkretna drużyna, zwykle 2-4 osoby), albo inny
-kod sekcji nad większą grupą nazwisk bez podziału na drużyny — to maszyniści rezerwowi/manewrowi. Pod
-etykietą sekcji jest kolumna nazwisk (jedno na wiersz) — każdy wiersz ma dokładnie tyle komórek dnia, ile
-dni ma miesiąc, wyrównanych do nagłówka dni.
+kod sekcji nad większą grupą nazwisk bez podziału na drużyny — to maszyniści rezerwowi/manewrowi. Rezerwa
+bywa podzielona na KILKA osobnych, sąsiadujących ze sobą sekcji o różnych etykietach (np. "Rezerwa A01",
+"Rezerwa A07", "Rezerwa A11/A23", a osobno też samo "Rezerwa" bez żadnego oznaczenia stacji — to ogólna
+rezerwa, inna grupa niż te ze stacją) — każda z takich sekcji to OSOBNY wpis w polu sections z WŁASNĄ,
+dokładnie przepisaną etykietą, nawet jeśli sąsiadują ze sobą na zdjęciu bez wyraźnej przerwy; nie łącz ich
+w jedną sekcję i nie zgaduj etykiety, jeśli nie jest czytelna. Pod etykietą sekcji jest kolumna nazwisk
+(jedno na wiersz) — każdy wiersz ma dokładnie tyle komórek dnia, ile dni ma miesiąc, wyrównanych do
+nagłówka dni.
 
 Kolor tła komórki ma znaczenie tylko wtedy, gdy jest WYRAŹNIE niebieski albo WYRAŹNIE żółty — patrz opis
 pola dayOff w schemacie. Naturalne podbarwienie całej kolumny soboty (zielonkawe) albo niedzieli
