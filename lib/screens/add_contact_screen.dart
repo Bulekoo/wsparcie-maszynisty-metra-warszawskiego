@@ -8,8 +8,13 @@ import '../providers/directory_provider.dart';
 /// Ręczne dodanie pojedynczego kontaktu do spisu telefonów — obok
 /// hurtowego wgrywania pliku (patrz DirectoryUploadScreen), na wypadek
 /// pojedynczej nowej osoby, bez potrzeby przygotowywania całego arkusza.
+/// Ten sam formularz obsługuje też edycję istniejącego kontaktu — podaj
+/// [existing], żeby pola były wypełnione i zapis poszedł przez
+/// DirectoryProvider.updateContact zamiast addContact.
 class AddContactScreen extends StatefulWidget {
-  const AddContactScreen({super.key});
+  final Contact? existing;
+
+  const AddContactScreen({super.key, this.existing});
 
   @override
   State<AddContactScreen> createState() => _AddContactScreenState();
@@ -17,14 +22,17 @@ class AddContactScreen extends StatefulWidget {
 
 class _AddContactScreenState extends State<AddContactScreen> {
   final _formKey = GlobalKey<FormState>();
-  final _lastNameController = TextEditingController();
-  final _firstNameController = TextEditingController();
-  final _evidenceNumberController = TextEditingController();
-  final _driverNumberController = TextEditingController();
-  final _driverStatusController = TextEditingController();
-  final _mobileController = TextEditingController();
-  final _secondaryPhoneController = TextEditingController();
+  late final _lastNameController = TextEditingController(text: widget.existing?.lastName ?? '');
+  late final _firstNameController = TextEditingController(text: widget.existing?.firstName ?? '');
+  late final _evidenceNumberController =
+      TextEditingController(text: widget.existing?.evidenceNumber ?? '');
+  late final _driverNumberController = TextEditingController(text: widget.existing?.driverNumber ?? '');
+  late final _driverStatusController = TextEditingController(text: widget.existing?.driverStatus ?? '');
+  late final _mobileController = TextEditingController(text: widget.existing?.mobile ?? '');
+  late final _secondaryPhoneController =
+      TextEditingController(text: widget.existing?.secondaryPhone ?? '');
 
+  bool get _isEditing => widget.existing != null;
   bool _isSaving = false;
 
   @override
@@ -60,19 +68,21 @@ class _AddContactScreenState extends State<AddContactScreen> {
 
     final uid = context.read<AuthProvider>().appUser!.uid;
     final provider = context.read<DirectoryProvider>();
-    final success = await provider.addContact(contact, updatedByUid: uid);
+    final success = _isEditing
+        ? await provider.updateContact(widget.existing!, contact, updatedByUid: uid)
+        : await provider.addContact(contact, updatedByUid: uid);
 
     if (!mounted) return;
     setState(() => _isSaving = false);
 
     if (success) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Kontakt dodany')),
+        SnackBar(content: Text(_isEditing ? 'Kontakt zapisany' : 'Kontakt dodany')),
       );
       Navigator.pop(context, true);
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(provider.errorMessage ?? 'Nie udało się dodać kontaktu')),
+        SnackBar(content: Text(provider.errorMessage ?? 'Nie udało się zapisać kontaktu')),
       );
     }
   }
@@ -80,7 +90,7 @@ class _AddContactScreenState extends State<AddContactScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Nowy kontakt')),
+      appBar: AppBar(title: Text(_isEditing ? 'Edytuj kontakt' : 'Nowy kontakt')),
       body: Form(
         key: _formKey,
         child: ListView(
@@ -147,7 +157,7 @@ class _AddContactScreenState extends State<AddContactScreen> {
             FilledButton.icon(
               onPressed: _isSaving ? null : _save,
               icon: const Icon(Icons.save),
-              label: Text(_isSaving ? 'Zapisywanie...' : 'Dodaj kontakt'),
+              label: Text(_isSaving ? 'Zapisywanie...' : (_isEditing ? 'Zapisz zmiany' : 'Dodaj kontakt')),
             ),
           ],
         ),

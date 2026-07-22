@@ -243,14 +243,21 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
                                 ? 'Brak spisu — dodaj kontakt albo wgraj plik przyciskiem u góry'
                                 : 'Spis telefonów nie został jeszcze wgrany'),
                           )
-                        : _buildList(provider),
+                        : _buildList(provider, isAdmin: isAdmin),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildList(DirectoryProvider provider) {
+  Future<void> _editContact(Contact contact) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => AddContactScreen(existing: contact)),
+    );
+  }
+
+  Widget _buildList(DirectoryProvider provider, {required bool isAdmin}) {
     final isSearching = _searchController.text.trim().isNotEmpty;
     if (isSearching) {
       return ListView.builder(
@@ -261,6 +268,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
             contact: c,
             mobileLabel: _formatMobile(c.mobile),
             onCall: () => _call(c.mobile),
+            onEdit: isAdmin ? () => _editContact(c) : null,
           );
         },
       );
@@ -317,6 +325,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
                     contact: c,
                     mobileLabel: _formatMobile(c.mobile),
                     onCall: () => _call(c.mobile),
+                    onEdit: isAdmin ? () => _editContact(c) : null,
                   ),
                 );
             }
@@ -383,11 +392,13 @@ class _ContactTile extends StatelessWidget {
   final Contact contact;
   final String mobileLabel;
   final VoidCallback onCall;
+  final VoidCallback? onEdit;
 
   const _ContactTile({
     required this.contact,
     required this.mobileLabel,
     required this.onCall,
+    this.onEdit,
   });
 
   @override
@@ -405,6 +416,7 @@ class _ContactTile extends StatelessWidget {
       ),
       title: Text('${contact.lastName} ${contact.firstName}'),
       subtitle: Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+      onTap: onEdit,
       trailing: TextButton.icon(
         icon: const Icon(Icons.phone, size: 18),
         label: Text(mobileLabel),

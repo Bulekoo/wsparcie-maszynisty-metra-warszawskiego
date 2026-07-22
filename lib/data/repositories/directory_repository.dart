@@ -54,4 +54,25 @@ class DirectoryRepository {
       'updatedBy': updatedByUid,
     }, SetOptions(merge: true));
   }
+
+  /// Podmienia jeden istniejący kontakt (znaleziony po numerze ewidencyjnym
+  /// SPRZED edycji, na wypadek gdyby sam numer też się zmieniał) — czyta
+  /// cały spis, podmienia jeden wpis, zapisuje z powrotem. Firestore nie ma
+  /// tu dokumentów per-kontakt (cały spis to jedna tablica), więc nie da się
+  /// tego zrobić punktowo jak przy [addContact].
+  Future<void> updateContact({
+    required Contact original,
+    required Contact updated,
+    required String updatedByUid,
+  }) async {
+    final snapshot = await getContacts();
+    final contacts = snapshot.contacts
+        .map((c) => c.evidenceNumber == original.evidenceNumber ? updated : c)
+        .toList();
+    await _doc.set({
+      'contacts': contacts.map((c) => c.toMap()).toList(),
+      'updatedAt': FieldValue.serverTimestamp(),
+      'updatedBy': updatedByUid,
+    }, SetOptions(merge: true));
+  }
 }

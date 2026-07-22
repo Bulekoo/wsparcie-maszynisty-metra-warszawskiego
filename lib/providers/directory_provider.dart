@@ -87,6 +87,33 @@ class DirectoryProvider extends ChangeNotifier {
     }
   }
 
+  /// Edytuje istniejący kontakt (np. poprawka literówki, zmiana numeru
+  /// telefonu). [original] to wpis sprzed edycji — po nim szukamy, którą
+  /// pozycję w spisie podmienić, na wypadek gdyby [updated] zmieniał też
+  /// numer ewidencyjny.
+  Future<bool> updateContact(
+    Contact original,
+    Contact updated, {
+    required String updatedByUid,
+  }) async {
+    final duplicate = original.evidenceNumber != updated.evidenceNumber &&
+        contacts.any((c) => c.evidenceNumber.trim() == updated.evidenceNumber.trim());
+    if (duplicate) {
+      errorMessage = 'Kontakt z numerem ewidencyjnym ${updated.evidenceNumber} już istnieje';
+      notifyListeners();
+      return false;
+    }
+    try {
+      await _repository.updateContact(original: original, updated: updated, updatedByUid: updatedByUid);
+      await loadContacts();
+      return true;
+    } catch (e) {
+      errorMessage = 'Nie udało się zapisać zmian (tylko administrator może edytować spis)';
+      notifyListeners();
+      return false;
+    }
+  }
+
   /// Szuka numeru telefonu po imieniu i nazwisku (na potrzeby auto-uzupełniania profilu).
   String? findMobileByName(String firstName, String lastName) {
     final key = '${firstName.trim().toLowerCase()}|${lastName.trim().toLowerCase()}';
