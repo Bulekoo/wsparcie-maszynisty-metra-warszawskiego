@@ -367,6 +367,7 @@ class _ReliefPlannerScreenV2State extends State<ReliefPlannerScreenV2> {
         reserves: _reserves,
         assignments: _assignments,
         earliestOverride: _settings.earliestByObieg[obieg.id],
+        globalEarliest: _settings.earliestStart,
         onEarliestChange: (sec) => _setObiegEarliest(obieg.id, sec),
         driverStartOverride: _settings.entry2ndByObieg[obieg.id],
         onDriverStartChange: (sec) => _setDriverStart(obieg.id, sec),
@@ -560,19 +561,8 @@ class _ReliefPlannerScreenV2State extends State<ReliefPlannerScreenV2> {
 
   bool wide() => MediaQuery.of(context).size.width > 900;
 
-  Widget _numberField({required String label, required int value, required void Function(int) onChanged}) {
-    final controller = TextEditingController(text: value.toString());
-    return SizedBox(
-      width: 150,
-      child: TextField(
-        controller: controller,
-        keyboardType: TextInputType.number,
-        decoration: InputDecoration(labelText: label, isDense: true),
-        onSubmitted: (v) => onChanged(int.tryParse(v) ?? value),
-        onEditingComplete: () => onChanged(int.tryParse(controller.text) ?? value),
-      ),
-    );
-  }
+  Widget _numberField({required String label, required int value, required void Function(int) onChanged}) =>
+      _NumberField(label: label, value: value, onChanged: onChanged);
 
   Widget _timeField({required String label, required int seconds, required void Function(int) onChanged}) {
     return SizedBox(
@@ -706,6 +696,54 @@ class _ReliefPlannerScreenV2State extends State<ReliefPlannerScreenV2> {
         onToggleThroughShift: () => _cycleThroughShift(o.id),
         onTrainChange: (v) => _updateSettings((s) => s.copyWith(trainNumbers: {...s.trainNumbers, o.id: v})),
       );
+}
+
+/// Pole liczbowe z WŁASNYM, stabilnym kontrolerem — poprzednia wersja
+/// tworzyła nowy TextEditingController przy każdym build() rodzica, więc
+/// dowolny inny setState na ekranie (np. timer _copyMsg, przeciąganie karty)
+/// w trakcie pisania cichcem kasował nie wysłany jeszcze tekst. Kontroler
+/// odświeżamy tylko, gdy [value] naprawdę zmienił się z zewnątrz.
+class _NumberField extends StatefulWidget {
+  final String label;
+  final int value;
+  final void Function(int) onChanged;
+
+  const _NumberField({required this.label, required this.value, required this.onChanged});
+
+  @override
+  State<_NumberField> createState() => _NumberFieldState();
+}
+
+class _NumberFieldState extends State<_NumberField> {
+  late final _controller = TextEditingController(text: widget.value.toString());
+
+  @override
+  void didUpdateWidget(covariant _NumberField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value && _controller.text != widget.value.toString()) {
+      _controller.text = widget.value.toString();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 150,
+      child: TextField(
+        controller: _controller,
+        keyboardType: TextInputType.number,
+        decoration: InputDecoration(labelText: widget.label, isDense: true),
+        onSubmitted: (v) => widget.onChanged(int.tryParse(v) ?? widget.value),
+        onEditingComplete: () => widget.onChanged(int.tryParse(_controller.text) ?? widget.value),
+      ),
+    );
+  }
 }
 
 extension _FirstOrNullList<T> on Iterable<T> {
@@ -947,6 +985,7 @@ class _ObiegEditSheet extends StatefulWidget {
   final List<Reserve> reserves;
   final Map<String, List<BreakAssignment>> assignments;
   final int? earliestOverride;
+  final int globalEarliest;
   final void Function(int?) onEarliestChange;
   final int? driverStartOverride;
   final void Function(int?) onDriverStartChange;
@@ -957,6 +996,7 @@ class _ObiegEditSheet extends StatefulWidget {
     required this.reserves,
     required this.assignments,
     required this.earliestOverride,
+    required this.globalEarliest,
     required this.onEarliestChange,
     required this.driverStartOverride,
     required this.onDriverStartChange,
@@ -1043,6 +1083,7 @@ class _ObiegEditSheetState extends State<_ObiegEditSheet> {
                     child: _ObiegLevelSettings(
                       obieg: widget.obieg,
                       earliestOverride: widget.earliestOverride,
+                      globalEarliest: widget.globalEarliest,
                       onEarliestChange: widget.onEarliestChange,
                       driverStartOverride: widget.driverStartOverride,
                       onDriverStartChange: widget.onDriverStartChange,
@@ -1070,6 +1111,7 @@ class _ObiegEditSheetState extends State<_ObiegEditSheet> {
 class _ObiegLevelSettings extends StatelessWidget {
   final ReliefObieg obieg;
   final int? earliestOverride;
+  final int globalEarliest;
   final void Function(int?) onEarliestChange;
   final int? driverStartOverride;
   final void Function(int?) onDriverStartChange;
@@ -1077,6 +1119,7 @@ class _ObiegLevelSettings extends StatelessWidget {
   const _ObiegLevelSettings({
     required this.obieg,
     required this.earliestOverride,
+    required this.globalEarliest,
     required this.onEarliestChange,
     required this.driverStartOverride,
     required this.onDriverStartChange,
@@ -1097,9 +1140,10 @@ class _ObiegLevelSettings extends StatelessWidget {
             children: [
               TextButton(
                 onPressed: () async {
+                  final base = earliestOverride ?? globalEarliest;
                   final t = await showTimePicker(
                     context: context,
-                    initialTime: const TimeOfDay(hour: 14, minute: 30),
+                    initialTime: TimeOfDay(hour: base ~/ 3600, minute: (base % 3600) ~/ 60),
                   );
                   if (t != null) onEarliestChange(t.hour * 3600 + t.minute * 60);
                 },

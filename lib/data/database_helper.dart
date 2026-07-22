@@ -16,6 +16,14 @@ class DatabaseHelper {
   }
 
   Future<Database> _initDatabase() async {
+    // UWAGA: web i native mają OSOBNE liczniki wersji, które przez jeden
+    // release (876ad7b, kolumny shiftId/stationName) rozjechały się o 1 —
+    // web trafił na 5, native zostało na 4. Nieszkodliwe w praktyce: obie
+    // gałęzie i tak wołają ten sam _onCreate przy KAŻDYM wzroście wersji
+    // (patrz onUpgrade — zawsze _dropAll + _onCreate, nie inkrementalny
+    // ALTER TABLE), więc kolejny bump na dowolnej platformie odtwarza pełny,
+    // aktualny schemat i "leczy" zaległość. Mimo to: przy dodawaniu nowej
+    // kolumny zawsze podbijaj OBA liczniki, żeby nie polegać na tym samoleczeniu.
     if (kIsWeb) {
       databaseFactory = databaseFactoryFfiWeb;
       return openDatabase(

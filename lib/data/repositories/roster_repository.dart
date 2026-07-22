@@ -34,18 +34,34 @@ class RosterRepository {
     final docRef = _collection.doc();
     final pages = <RosterPage>[];
 
-    for (var i = 0; i < files.length; i++) {
-      final file = files[i];
-      final storagePath = 'rosters/${docRef.id}/${i}_${file.fileName}';
-      final ref = _storage.ref(storagePath);
-      await ref.putData(file.bytes, SettableMetadata(contentType: file.contentType));
-      final downloadUrl = await ref.getDownloadURL();
-      pages.add(RosterPage(
-        fileName: file.fileName,
-        contentType: file.contentType,
-        storagePath: storagePath,
-        downloadUrl: downloadUrl,
-      ));
+    try {
+      for (var i = 0; i < files.length; i++) {
+        final file = files[i];
+        final storagePath = 'rosters/${docRef.id}/${i}_${file.fileName}';
+        final ref = _storage.ref(storagePath);
+        await ref.putData(file.bytes, SettableMetadata(contentType: file.contentType));
+        final downloadUrl = await ref.getDownloadURL();
+        pages.add(RosterPage(
+          fileName: file.fileName,
+          contentType: file.contentType,
+          storagePath: storagePath,
+          downloadUrl: downloadUrl,
+        ));
+      }
+    } catch (_) {
+      // Jeśli wgrywanie przerwie się w połowie (np. utrata zasięgu pod
+      // ziemią), sprzątamy pliki zdążone wgrać w TEJ próbie — inaczej
+      // zostałyby osierocone w Storage, bo dokument z odwołaniem do nich
+      // nigdy nie powstanie, a instruktor zwykle po prostu spróbuje wgrać
+      // ponownie od zera.
+      for (final page in pages) {
+        try {
+          await _storage.ref(page.storagePath).delete();
+        } on FirebaseException {
+          // najlepszy wysiłek — nie maskujemy oryginalnego błędu
+        }
+      }
+      rethrow;
     }
 
     await docRef.set({
