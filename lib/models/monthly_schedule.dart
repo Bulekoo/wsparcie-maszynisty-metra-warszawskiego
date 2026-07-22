@@ -126,21 +126,32 @@ class MonthlySchedule {
   final int month; // 1-12
   final List<GrafikSection> sections;
 
+  /// Godziny zmian wg kodu (np. "1" -> "5:00-13:00", "2/A1" -> "13:00-21:00")
+  /// — przepisane z legendy pod każdą drużyną na papierowym grafiku. Wspólne
+  /// dla całego miesiąca/linii, bo ten sam kod (np. "1/M1") oznacza te same
+  /// godziny niezależnie od tego, w której sekcji się pojawia.
+  final Map<String, String> hourLegend;
+
   const MonthlySchedule({
     required this.line,
     required this.year,
     required this.month,
     this.sections = const [],
+    this.hourLegend = const {},
   });
 
   MonthlySchedule copyWithSections(List<GrafikSection> sections) =>
-      MonthlySchedule(line: line, year: year, month: month, sections: sections);
+      MonthlySchedule(line: line, year: year, month: month, sections: sections, hourLegend: hourLegend);
+
+  MonthlySchedule copyWithLegend(Map<String, String> hourLegend) =>
+      MonthlySchedule(line: line, year: year, month: month, sections: sections, hourLegend: hourLegend);
 
   Map<String, dynamic> toFirestore() => {
         'line': line,
         'year': year,
         'month': month,
         'sections': sections.map((s) => s.toMap()).toList(),
+        'hourLegend': hourLegend,
       };
 
   factory MonthlySchedule.fromFirestore(Map<String, dynamic> data) => MonthlySchedule(
@@ -150,6 +161,7 @@ class MonthlySchedule {
         sections: ((data['sections'] as List?) ?? [])
             .map((s) => GrafikSection.fromMap(Map<String, dynamic>.from(s as Map)))
             .toList(),
+        hourLegend: Map<String, String>.from((data['hourLegend'] as Map?) ?? {}),
       );
 
   static String docIdFor(String line, int year, int month) =>

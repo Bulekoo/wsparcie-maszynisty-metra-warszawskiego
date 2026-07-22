@@ -158,10 +158,18 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
     return rows;
   }
 
+  Map<String, String> get _legend => _schedule?.hourLegend ?? const {};
+
   Future<void> _saveSections(List<GrafikSection> sections) async {
     final line = _lineName;
     if (line == null) return;
-    final updated = MonthlySchedule(line: line, year: _month.year, month: _month.month, sections: sections);
+    final updated = MonthlySchedule(
+      line: line,
+      year: _month.year,
+      month: _month.month,
+      sections: sections,
+      hourLegend: _legend,
+    );
     setState(() => _schedule = updated);
     try {
       await _sync.save(updated);
@@ -173,13 +181,45 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
     }
   }
 
+  Future<void> _saveLegend(Map<String, String> legend) async {
+    final line = _lineName;
+    if (line == null) return;
+    final updated = MonthlySchedule(
+      line: line,
+      year: _month.year,
+      month: _month.month,
+      sections: _sections,
+      hourLegend: legend,
+    );
+    setState(() => _schedule = updated);
+    try {
+      await _sync.save(updated);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nie udało się zapisać grafiku')),
+      );
+    }
+  }
+
+  Future<void> _editLegend() async {
+    if (!_canEdit) return;
+    final result = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (dialogContext) => _LegendEditDialog(legend: _legend),
+    );
+    if (result == null) return;
+    await _saveLegend(result);
+  }
+
   Future<void> _editCell(GrafikSection section, GrafikPerson person, int day) async {
     if (!_canEdit) return;
     final current = person.cellsByDay[day] ?? const GrafikCell();
     final date = DateTime(_month.year, _month.month, day);
     final result = await showDialog<GrafikCell?>(
       context: context,
-      builder: (dialogContext) => _CellEditDialog(cell: current, day: day, date: date, rowLabel: person.name),
+      builder: (dialogContext) =>
+          _CellEditDialog(cell: current, day: day, date: date, rowLabel: person.name, legend: _legend),
     );
     if (!mounted || result == null) return;
     final newSections = _sections.map((s) {
@@ -283,9 +323,22 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-          child: Text(
-            'Możliwe godziny zmian: $_hourRangesLegend',
-            style: const TextStyle(fontSize: 10, color: Colors.grey),
+          child: GestureDetector(
+            onTap: _canEdit ? _editLegend : null,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text(
+                    _legend.isEmpty
+                        ? 'Godziny zmian wg kodu: brak (przepisz z legendy pod drużyną na papierze) · $_hourRangesLegend'
+                        : 'Godziny zmian wg kodu: ${_legend.entries.map((e) => '${e.key} ${e.value}').join(' · ')}',
+                    style: const TextStyle(fontSize: 10, color: Colors.grey),
+                  ),
+                ),
+                if (_canEdit) const Icon(Icons.edit, size: 12, color: Colors.grey),
+              ],
+            ),
           ),
         ),
         Padding(
@@ -517,8 +570,15 @@ class _CellEditDialog extends StatefulWidget {
   final int day;
   final DateTime date;
   final String rowLabel;
+  final Map<String, String> legend;
 
-  const _CellEditDialog({required this.cell, required this.day, required this.date, required this.rowLabel});
+  const _CellEditDialog({
+    required this.cell,
+    required this.day,
+    required this.date,
+    required this.rowLabel,
+    required this.legend,
+  });
 
   @override
   State<_CellEditDialog> createState() => _CellEditDialogState();
@@ -526,7 +586,7 @@ class _CellEditDialog extends StatefulWidget {
 
 class _CellEditDialogState extends State<_CellEditDialog> {
   late GrafikDayOffType _dayOffType = widget.cell.dayOffType;
-  late final _textController = TextEditingController(text: widget.cell.text);
+  late final _textController = TextEditingController(text: widget.cell.text)..addListener(() => setState(() {}));
 
   @override
   void dispose() {
@@ -550,6 +610,8 @@ class _CellEditDialogState extends State<_CellEditDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final matchedHours = widget.legend[_textController.text.trim()];
+    final quickPicks = {'1', '2', '3', ...widget.legend.keys}.toList();
     return AlertDialog(
       title: Text('${widget.rowLabel} — ${widget.day}.${widget.date.month}.${widget.date.year}'),
       content: SingleChildScrollView(
@@ -571,12 +633,15 @@ class _CellEditDialogState extends State<_CellEditDialog> {
                 }
               },
             ),
+            if (matchedHours != null) ...[
+              const SizedBox(height: 4),
+              Text('→ $matchedHours', style: const TextStyle(fontSize: 11, color: Colors.green)),
+            ],
             const SizedBox(height: 6),
             Wrap(
               spacing: 6,
-              children: ['1', '2', '3']
-                  .map((v) => ActionChip(label: Text(v), onPressed: () => _quickFill(v)))
-                  .toList(),
+              runSpacing: 4,
+              children: quickPicks.map((v) => ActionChip(label: Text(v), onPressed: () => _quickFill(v))).toList(),
             ),
             const SizedBox(height: 16),
             const Text('Dzień wolny', style: TextStyle(fontWeight: FontWeight.w600)),
@@ -612,6 +677,125 @@ class _CellEditDialogState extends State<_CellEditDialog> {
           ),
           child: const Text('Zapisz'),
         ),
+      ],
+    );
+  }
+}
+
+/// Edycja legendy "kod -> godziny", przepisywanej z paska pod każdą
+/// drużyną na papierowym grafiku (np. "1  5:00-13:00", "2/A1  13:00-21:00")
+/// — wspólnej dla całego miesiąca/linii (patrz MonthlySchedule.hourLegend).
+class _LegendEditDialog extends StatefulWidget {
+  final Map<String, String> legend;
+
+  const _LegendEditDialog({required this.legend});
+
+  @override
+  State<_LegendEditDialog> createState() => _LegendEditDialogState();
+}
+
+class _LegendEditDialogState extends State<_LegendEditDialog> {
+  late Map<String, String> _legend = Map.of(widget.legend);
+  final _codeController = TextEditingController();
+  final _hoursController = TextEditingController();
+
+  @override
+  void dispose() {
+    _codeController.dispose();
+    _hoursController.dispose();
+    super.dispose();
+  }
+
+  void _add() {
+    final code = _codeController.text.trim();
+    final hours = _hoursController.text.trim();
+    if (code.isEmpty || hours.isEmpty) return;
+    setState(() {
+      _legend = {..._legend, code: hours};
+      _codeController.clear();
+      _hoursController.clear();
+    });
+  }
+
+  void _remove(String code) {
+    setState(() {
+      final next = Map.of(_legend);
+      next.remove(code);
+      _legend = next;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final entries = _legend.entries.toList()..sort((a, b) => a.key.compareTo(b.key));
+    return AlertDialog(
+      title: const Text('Godziny zmian wg kodu'),
+      content: SizedBox(
+        width: 360,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Przepisz z legendy pod każdą drużyną na papierowym grafiku, np. "1  5:00-13:00", "2/A1  13:00-21:00".',
+              style: TextStyle(fontSize: 11, color: Colors.grey),
+            ),
+            const SizedBox(height: 12),
+            if (entries.isEmpty)
+              const Text('Brak wpisów', style: TextStyle(color: Colors.grey))
+            else
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 240),
+                child: SingleChildScrollView(
+                  child: Column(
+                    children: entries
+                        .map((e) => Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 2),
+                              child: Row(
+                                children: [
+                                  SizedBox(
+                                    width: 60,
+                                    child: Text(e.key, style: const TextStyle(fontWeight: FontWeight.bold)),
+                                  ),
+                                  Expanded(child: Text(e.value)),
+                                  GestureDetector(
+                                    onTap: () => _remove(e.key),
+                                    child: const Icon(Icons.close, size: 16, color: Colors.grey),
+                                  ),
+                                ],
+                              ),
+                            ))
+                        .toList(),
+                  ),
+                ),
+              ),
+            const Divider(height: 24),
+            Row(
+              children: [
+                SizedBox(
+                  width: 90,
+                  child: TextField(
+                    controller: _codeController,
+                    decoration: const InputDecoration(labelText: 'Kod', hintText: '2/A1', isDense: true),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: _hoursController,
+                    decoration: const InputDecoration(labelText: 'Godziny', hintText: '13:00-21:00', isDense: true),
+                    onSubmitted: (_) => _add(),
+                  ),
+                ),
+                IconButton(icon: const Icon(Icons.add), onPressed: _add),
+              ],
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Anuluj')),
+        FilledButton(onPressed: () => Navigator.pop(context, _legend), child: const Text('Zapisz')),
       ],
     );
   }
