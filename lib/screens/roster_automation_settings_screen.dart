@@ -70,6 +70,39 @@ class _RosterAutomationSettingsScreenState extends State<RosterAutomationSetting
     });
   }
 
+  /// Czyści (bez zapisu) wszystkie pola zamian dla aktualnie otwartej
+  /// zakładki linii — po potwierdzeniu, żeby przypadkowy dotyk nie skasował
+  /// jeszcze niezapisanej pracy.
+  Future<void> _confirmClearTable(BuildContext context) async {
+    final line = _lines[DefaultTabController.of(context).index];
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Wyczyścić tabelę $line?'),
+        content: const Text(
+          'Wszystkie wpisane zamiany obiegów dla tej linii znikną z formularza. '
+          'Dopóki nie klikniesz "Zapisz", nic nie zostanie zmienione na serwerze.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.error),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Wyczyść'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    setState(() {
+      for (final group in RosterWeekdayGroup.values) {
+        for (var team = 1; team <= 13; team++) {
+          _controllers[_key(line, group, team)]?.clear();
+        }
+      }
+    });
+  }
+
   Future<void> _save() async {
     setState(() => _saving = true);
     final swapRules = <String, Map<RosterWeekdayGroup, Map<int, int>>>{};
@@ -113,6 +146,13 @@ class _RosterAutomationSettingsScreenState extends State<RosterAutomationSetting
           title: const Text('Automatyczny przydział obiegów'),
           bottom: TabBar(tabs: _lines.map((l) => Tab(text: l)).toList()),
           actions: [
+            Builder(
+              builder: (context) => IconButton(
+                icon: const Icon(Icons.clear_all),
+                tooltip: 'Wyczyść tabelę',
+                onPressed: _saving ? null : () => _confirmClearTable(context),
+              ),
+            ),
             IconButton(
               icon: _saving
                   ? const SizedBox(
