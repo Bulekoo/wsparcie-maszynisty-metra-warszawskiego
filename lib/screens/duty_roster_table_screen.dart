@@ -77,9 +77,22 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
 
   void _focusTrain(int index) => _trainFocus[index].requestFocus();
 
+  /// Obieg to zawsze 2 cyfry na płachcie (obiegów jest maks. 36) — jednocyfrowy
+  /// wpis instruktora ("1") dopełnia się zerem z przodu ("01"); dwucyfrowy
+  /// zostaje bez zmian.
+  String _padObieg(String v) => v.length == 1 ? '0$v' : v;
+
+  /// Pociąg to zawsze 3 cyfry — jedno- i dwucyfrowy wpis dopełnia się zerami
+  /// z przodu, żeby zachować format płachty XXYYY (obieg+pociąg).
+  String _padTrain(String v) {
+    if (v.length == 1) return '00$v';
+    if (v.length == 2) return '0$v';
+    return v;
+  }
+
   String _combine(int index) {
-    final obieg = _obiegControllers[index].text.trim();
-    final train = _trainControllers[index].text.trim();
+    final obieg = _padObieg(_obiegControllers[index].text.trim());
+    final train = _padTrain(_trainControllers[index].text.trim());
     if (obieg.isEmpty && train.isEmpty) return '';
     return '$obieg$train';
   }
@@ -132,6 +145,8 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
   Future<void> _saveAll() async {
     setState(() => _saving = true);
     for (var i = 0; i < _teams.length; i++) {
+      _obiegControllers[i].text = _padObieg(_obiegControllers[i].text.trim());
+      _trainControllers[i].text = _padTrain(_trainControllers[i].text.trim());
       _teams[i] = _teams[i].copyWith(obiegAndTrain: _combine(i));
     }
     try {
@@ -216,7 +231,10 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
               textInputAction: TextInputAction.next,
               maxLength: 2,
               decoration: const InputDecoration(labelText: 'Obieg', counterText: '', isDense: true),
-              onSubmitted: (_) => _focusTrain(index),
+              onSubmitted: (_) {
+                _obiegControllers[index].text = _padObieg(_obiegControllers[index].text.trim());
+                _focusTrain(index);
+              },
             ),
           ),
           const SizedBox(width: 12),
@@ -231,6 +249,7 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
               maxLength: 3,
               decoration: const InputDecoration(labelText: 'Pociąg', counterText: '', isDense: true),
               onSubmitted: (_) {
+                _trainControllers[index].text = _padTrain(_trainControllers[index].text.trim());
                 _confirmRow(index);
                 _focusObieg(index + 1);
               },
