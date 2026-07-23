@@ -139,7 +139,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       setState(() => _beaconStatusMessage = null);
     }
 
-    if (!_autoDetectEnabled || stop == null || run == null || alreadyConfirmed) {
+    if (!_autoDetectEnabled ||
+        stop == null ||
+        run == null ||
+        alreadyConfirmed) {
       return;
     }
 
@@ -509,25 +512,35 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     // (linia/typ dnia/obieg) i tak jest wtedy tylko zablokowanym podglądem
     // — nie wnosi nic ponad to, co maszynista już wie, więc zamiast go
     // pokazywać wyszarzony, po prostu go pomijamy.
-    final hasFullRosterContext = (activeShift.obiegNumber?.isNotEmpty ?? false) &&
+    final hasFullRosterContext =
+        (activeShift.obiegNumber?.isNotEmpty ?? false) &&
         (activeShift.trainNumber?.isNotEmpty ?? false);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Zegar punktualności')),
-      body: Column(
-        children: [
-          if (!hasFullRosterContext) _buildPickers(schedule, locked: true),
-          if (schedule.runsForObieg.length > 1) _buildRunPicker(schedule),
-          if (canUseExperimental) _buildAutoDetectPanel(),
-          if (_selectedRun != null && _selectedStop != null)
-            _buildContextStrip(_selectedRun!.stopTimes, schedule),
-          const Divider(height: 1),
-          Expanded(
-            child: _selectedRun == null
-                ? const Center(child: Text('Wybierz linię, typ dnia i obieg'))
-                : _buildStopList(_selectedRun!.stopTimes, schedule),
-          ),
-        ],
+      // Całość w jednym SingleChildScrollView (zamiast Expanded na liście
+      // przystanków) — panel auto-wykrywania z kalibracją potrafi być wysoki
+      // po rozwinięciu, a przy sztywnym Column i braku przewijania jego dolna
+      // część (np. przycisk "Rozpocznij kalibrację") wychodziła poza widoczny
+      // obszar i była zasłaniana/niedostępna pod dolnym banerem zegara.
+      body: SingleChildScrollView(
+        child: Column(
+          children: [
+            if (!hasFullRosterContext) _buildPickers(schedule, locked: true),
+            if (schedule.runsForObieg.length > 1) _buildRunPicker(schedule),
+            if (canUseExperimental) _buildAutoDetectPanel(),
+            if (_selectedRun != null && _selectedStop != null)
+              _buildContextStrip(_selectedRun!.stopTimes, schedule),
+            const Divider(height: 1),
+            if (_selectedRun == null)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 48),
+                child: Center(child: Text('Wybierz linię, typ dnia i obieg')),
+              )
+            else
+              _buildStopList(_selectedRun!.stopTimes, schedule),
+          ],
+        ),
       ),
       bottomNavigationBar: SafeArea(child: _buildClockPanel()),
     );
@@ -1103,6 +1116,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
 
   Widget _buildStopList(List<StopTime> stops, ScheduleProvider schedule) {
     return ListView.builder(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
       itemCount: stops.length,
       itemBuilder: (context, index) {
         final stop = stops[index];
