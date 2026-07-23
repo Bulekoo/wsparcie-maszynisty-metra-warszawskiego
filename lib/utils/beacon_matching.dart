@@ -44,11 +44,23 @@ bool isRemoteIdFallback(String matchIdentifier) =>
 /// stacja/tunel to środowisko z przeszkodami.
 double? estimateBeaconDistanceMeters(ScanResult result) {
   final rssi = result.rssi;
-  if (rssi == 0) return null;
-  final measuredPowerAt1m = result.advertisementData.txPowerLevel ?? -59;
+  // 0 i 127 to sentinele "brak odczytu" w specyfikacji BLE, nie prawdziwy
+  // pomiar.
+  if (rssi == 0 || rssi == 127) return null;
+  final rawTxPower = result.advertisementData.txPowerLevel;
+  // Realna moc odniesienia dla BLE to zawsze wartość ujemna w dBm — 0 w
+  // praktyce oznacza "platforma nie zwróciła wartości" (część platform
+  // zwraca 0 zamiast null, gdy nadajnik nie zadeklarował mocy), nie
+  // rzeczywisty pomiar.
+  final measuredPowerAt1m = (rawTxPower == null || rawTxPower == 0) ? -59 : rawTxPower;
   const pathLossExponent = 2.5;
   final ratio = (measuredPowerAt1m - rssi) / (10 * pathLossExponent);
-  return pow(10, ratio).toDouble();
+  final meters = pow(10, ratio).toDouble();
+  // Zabezpieczenie przed absurdalnymi wynikami przy skrajnym/zaszumionym
+  // RSSI — nadajnik stacyjny w praktyce nigdy nie jest faktycznie setki
+  // metrów dalej.
+  if (!meters.isFinite || meters > 300) return null;
+  return meters;
 }
 
 /// Krótka etykieta do UI, np. "~2.3 m" albo "~14 m" — mniej miejsc po
