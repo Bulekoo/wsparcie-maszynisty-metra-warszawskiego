@@ -10,6 +10,7 @@ import '../models/crew_roster.dart';
 import '../models/machinist_authorization.dart';
 import '../models/metro_line.dart';
 import '../models/relief_roster.dart';
+import '../models/roster_automation_settings.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/directory_provider.dart';
@@ -17,6 +18,8 @@ import '../services/admin_service.dart';
 import '../services/auth_service.dart';
 import '../services/crew_roster_sync_service.dart';
 import '../services/relief_roster_sync_service.dart';
+import '../services/roster_automation_settings_service.dart';
+import 'duty_roster_table_screen.dart';
 import 'roster_photo_import_screen.dart';
 
 /// "Płachty" — dzienny podział drużyn (obieg/pociąg + maszyniści na 3 zmiany)
@@ -35,12 +38,19 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   final _crewSync = CrewRosterSyncService();
   final _reliefSync = ReliefRosterSyncService();
   final _adminService = AdminService();
+  final _rosterAutomationService = RosterAutomationSettingsService();
 
   List<MetroLine> _lines = [];
   int? _lineId;
   String? _lineName;
   DateTime _date = DateTime.now();
   bool _wakacyjny = false;
+
+  /// Reguły automatycznego przydziału obiegów (patrz
+  /// [RosterAutomationSettings]) — wczytane raz przy starcie ekranu;
+  /// [_wakacyjny] startuje z wartości stąd, ale instruktor może ją dla tej
+  /// sesji nadpisać przełącznikiem "Okres wakacyjny".
+  RosterAutomationSettings _rosterAutomation = RosterAutomationSettings.defaults;
 
   StreamSubscription<CrewRoster?>? _crewSub;
   StreamSubscription<ReliefRoster?>? _reliefSub;
@@ -58,6 +68,21 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     super.initState();
     _loadLines();
     _loadUsers();
+    _loadRosterAutomation();
+  }
+
+  Future<void> _loadRosterAutomation() async {
+    try {
+      final settings = await _rosterAutomationService.get();
+      if (!mounted) return;
+      setState(() {
+        _rosterAutomation = settings;
+        _wakacyjny = settings.wakacyjny;
+      });
+    } catch (_) {
+      // Brak dostępu/sieci — zostają wartości domyślne, przełącznik nadal
+      // działa ręcznie.
+    }
   }
 
   Future<void> _loadUsers() async {
@@ -204,6 +229,10 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
 
   /// Dopisuje brakujące standardowe drużyny (I..XIII, D14..D25, S26.. wg
   /// [_wakacyjny]) do dzisiejszej płachty, nie ruszając już wypełnionych.
+  /// Obieg każdej nowej drużyny wypełnia się od razu wg
+  /// [RosterAutomationSettings] (patrz [resolveObiegForTeam]) — sam numer,
+  /// dwucyfrowy, bez pociągu (ten instruktor wpisuje ręcznie, dopisując do
+  /// pola przez [_editObiegAndTrain]).
   Future<void> _generateMissingTeams() async {
     final lineName = _lineName;
     if (lineName == null) return;
@@ -211,7 +240,15 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     final missing =
         defaultTeamIds(line: lineName, wakacyjny: _wakacyjny).where((id) => !existingIds.contains(id));
     final teams = List<CrewTeam>.from(_crewRoster?.teams ?? [])
-      ..addAll(missing.map((id) => CrewTeam(id: id)));
+      ..addAll(missing.map((id) {
+        final obieg = resolveObiegForTeam(
+          settings: _rosterAutomation,
+          line: lineName,
+          teamId: id,
+          date: _date,
+        );
+        return CrewTeam(id: id, obiegAndTrain: obieg == null ? '' : obieg.toString().padLeft(2, '0'));
+      }));
     await _saveCrew(teams);
   }
 
@@ -390,6 +427,22 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     await _saveRelief(stations);
   }
 
+  Future<void> _openTableEdit(BuildContext context) async {
+    final lineName = _lineName;
+    if (lineName == null) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => DutyRosterTableScreen(
+          line: lineName,
+          date: _dateKey,
+          initialTeams: _crewRoster?.teams ?? [],
+          automation: _rosterAutomation,
+        ),
+      ),
+    );
+  }
+
   Future<void> _openPhotoImport(BuildContext context) async {
     final lineName = _lineName;
     if (lineName == null) return;
@@ -441,6 +494,14 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
         appBar: AppBar(
           title: const Text('Płachty'),
           actions: [
+            if (_canEdit)
+              Builder(
+                builder: (context) => IconButton(
+                  icon: const Icon(Icons.table_rows_outlined),
+                  tooltip: 'Szybka edycja obiegów (tabelka)',
+                  onPressed: _lineName == null ? null : () => _openTableEdit(context),
+                ),
+              ),
             if (_canEdit)
               Builder(
                 builder: (context) => IconButton(

@@ -4,6 +4,7 @@ import '../services/app_settings_service.dart';
 import 'admin_provision_accounts_screen.dart';
 import 'admin_users_screen.dart';
 import 'directory_screen.dart';
+import 'roster_automation_settings_screen.dart';
 import 'roster_screen.dart';
 
 class AdminPanelScreen extends StatelessWidget {
@@ -90,6 +91,20 @@ class AdminPanelScreen extends StatelessWidget {
               subtitle: const Text('Ile dni przed wygaśnięciem ostrzegać maszynistę'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => _openNotificationSettings(context),
+            ),
+          ),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.sync_alt),
+              title: const Text('Automatyczny przydział obiegów'),
+              subtitle: const Text(
+                'Okres wakacyjny i tabelki zamian obiegów dla drużyn 1-13',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const RosterAutomationSettingsScreen()),
+              ),
             ),
           ),
           Card(

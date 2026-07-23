@@ -184,6 +184,18 @@ int _teamSortRank(String id) {
 /// z nietypowymi/dodatkowymi numerami na końcu.
 int compareTeamIds(String a, String b) => _teamSortRank(a).compareTo(_teamSortRank(b));
 
+/// Odwrotność [teamIdForArabicNumber] — numer drużyny cyfrą arabską (np.
+/// "IV" -> 4, "XXV D25" -> 25, "S-26" -> 26). Używane przez reguły
+/// automatycznego przydziału obiegów (dotyczą drużyn 1-13) oraz domyślny
+/// przydział "obieg = numer drużyny". Zwraca null dla drużyny instruktorów
+/// (np. "M1") albo nierozpoznanego id.
+int? arabicNumberForTeamId(String id) {
+  if (isInstructorTeamId(id)) return null;
+  final direct = _teamRankMap[id];
+  if (direct != null) return direct + 1;
+  return int.tryParse(_leadingDigits.firstMatch(id)?.group(0) ?? '');
+}
+
 /// Płachta drużyn dla jednej linii i jednego dnia.
 class CrewRoster {
   final String line;

@@ -1,0 +1,216 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../models/crew_roster.dart';
+import '../models/roster_automation_settings.dart';
+import '../services/crew_roster_sync_service.dart';
+
+/// Szybka, tabelkowa edycja obiegu i pociągu całej płachty naraz — zamiast
+/// osobnego okienka na każdą drużynę (patrz [DutyRosterScreen._editObiegAndTrain]).
+/// Tab przechodzi do kolejnego pola (domyślne zachowanie Fluttera dla pól
+/// tekstowych w kolejności deklaracji), Enter zatwierdza wpisany wiersz i
+/// przechodzi dalej, przycisk "Zapisz" wysyła całość naraz.
+class DutyRosterTableScreen extends StatefulWidget {
+  final String line;
+  final String date;
+  final List<CrewTeam> initialTeams;
+  final RosterAutomationSettings? automation;
+
+  const DutyRosterTableScreen({
+    super.key,
+    required this.line,
+    required this.date,
+    required this.initialTeams,
+    this.automation,
+  });
+
+  @override
+  State<DutyRosterTableScreen> createState() => _DutyRosterTableScreenState();
+}
+
+class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
+  final _sync = CrewRosterSyncService();
+  late final List<CrewTeam> _teams;
+  final List<TextEditingController> _obiegControllers = [];
+  final List<TextEditingController> _trainControllers = [];
+  final List<FocusNode> _obiegFocus = [];
+  final List<FocusNode> _trainFocus = [];
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _teams = List<CrewTeam>.from(widget.initialTeams)..sort((a, b) => compareTeamIds(a.id, b.id));
+    for (final t in _teams) {
+      final code = t.obiegAndTrain;
+      final obieg = code.length >= 2 ? code.substring(0, 2) : code;
+      final train = code.length > 2 ? code.substring(2) : '';
+      _obiegControllers.add(TextEditingController(text: obieg));
+      _trainControllers.add(TextEditingController(text: train));
+      _obiegFocus.add(FocusNode());
+      _trainFocus.add(FocusNode());
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final c in _obiegControllers) {
+      c.dispose();
+    }
+    for (final c in _trainControllers) {
+      c.dispose();
+    }
+    for (final f in _obiegFocus) {
+      f.dispose();
+    }
+    for (final f in _trainFocus) {
+      f.dispose();
+    }
+    super.dispose();
+  }
+
+  void _focusObieg(int index) {
+    if (index < 0 || index >= _obiegFocus.length) return;
+    _obiegFocus[index].requestFocus();
+  }
+
+  void _focusTrain(int index) => _trainFocus[index].requestFocus();
+
+  String _combine(int index) {
+    final obieg = _obiegControllers[index].text.trim();
+    final train = _trainControllers[index].text.trim();
+    if (obieg.isEmpty && train.isEmpty) return '';
+    return '$obieg$train';
+  }
+
+  void _confirmRow(int index) => setState(() => _teams[index] = _teams[index].copyWith(obiegAndTrain: _combine(index)));
+
+  /// Wypełnia obieg tym drużynom, które jeszcze nie mają nic wpisanego —
+  /// wg tych samych reguł co przy generowaniu brakujących drużyn (patrz
+  /// [resolveObiegForTeam]), bez ruszania już wypełnionych pól.
+  void _autoFillEmpty() {
+    final automation = widget.automation;
+    if (automation == null) return;
+    final date = DateTime.tryParse(widget.date);
+    if (date == null) return;
+    setState(() {
+      for (var i = 0; i < _teams.length; i++) {
+        if (_obiegControllers[i].text.trim().isNotEmpty) continue;
+        final obieg = resolveObiegForTeam(settings: automation, line: widget.line, teamId: _teams[i].id, date: date);
+        if (obieg != null) _obiegControllers[i].text = obieg.toString().padLeft(2, '0');
+      }
+    });
+  }
+
+  Future<void> _saveAll() async {
+    setState(() => _saving = true);
+    for (var i = 0; i < _teams.length; i++) {
+      _teams[i] = _teams[i].copyWith(obiegAndTrain: _combine(i));
+    }
+    try {
+      await _sync.save(CrewRoster(line: widget.line, date: widget.date, teams: _teams));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Zapisano płachtę')));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Błąd zapisu: $e')));
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('${widget.line} — szybka edycja obiegów'),
+        actions: [
+          if (widget.automation != null)
+            IconButton(
+              icon: const Icon(Icons.auto_fix_high),
+              tooltip: 'Uzupełnij puste wg reguł',
+              onPressed: _autoFillEmpty,
+            ),
+          IconButton(
+            icon: _saving
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  )
+                : const Icon(Icons.save),
+            tooltip: 'Zapisz',
+            onPressed: _saving ? null : _saveAll,
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          const Padding(
+            padding: EdgeInsets.all(12),
+            child: Text(
+              'Tab — kolejne pole. Enter — zatwierdź wiersz i przejdź dalej. '
+              'Zapisz na końcu, żeby wysłać całość.',
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: ListView.separated(
+              itemCount: _teams.length,
+              separatorBuilder: (context, index) => const Divider(height: 1),
+              itemBuilder: (context, index) => _buildRow(index),
+            ),
+          ),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _saving ? null : _saveAll,
+        icon: const Icon(Icons.save),
+        label: const Text('Zapisz'),
+      ),
+    );
+  }
+
+  Widget _buildRow(int index) {
+    final team = _teams[index];
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: Row(
+        children: [
+          SizedBox(width: 90, child: Text(team.id, style: const TextStyle(fontWeight: FontWeight.bold))),
+          const SizedBox(width: 12),
+          SizedBox(
+            width: 70,
+            child: TextField(
+              controller: _obiegControllers[index],
+              focusNode: _obiegFocus[index],
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              textInputAction: TextInputAction.next,
+              maxLength: 2,
+              decoration: const InputDecoration(labelText: 'Obieg', counterText: '', isDense: true),
+              onSubmitted: (_) => _focusTrain(index),
+            ),
+          ),
+          const SizedBox(width: 12),
+          SizedBox(
+            width: 90,
+            child: TextField(
+              controller: _trainControllers[index],
+              focusNode: _trainFocus[index],
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              textInputAction: TextInputAction.done,
+              maxLength: 3,
+              decoration: const InputDecoration(labelText: 'Pociąg', counterText: '', isDense: true),
+              onSubmitted: (_) {
+                _confirmRow(index);
+                _focusObieg(index + 1);
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
