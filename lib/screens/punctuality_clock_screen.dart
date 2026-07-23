@@ -139,10 +139,16 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       setState(() => _beaconStatusMessage = null);
     }
 
+    // W trakcie kalibracji CELOWO nie uruchamiamy żywego auto-wykrywania na
+    // starym/aktualnym progu — inaczej ono samo (auto:true) potwierdzałoby
+    // odjazd pierwsze, zanim maszynista zdąży kliknąć ręcznie, a próbki
+    // kalibracyjne liczą się wyłącznie z ręcznych potwierdzeń (patrz
+    // MotionCalibrationService) — licznik "Próbka X/3" w ogóle by nie ruszył.
     if (!_autoDetectEnabled ||
         stop == null ||
         run == null ||
-        alreadyConfirmed) {
+        alreadyConfirmed ||
+        _calibrationModeActive) {
       return;
     }
 
@@ -910,6 +916,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             _calibrationService.reset();
             _calibrationService.start(_autoDetectAxis);
             setState(() => _calibrationModeActive = true);
+            _syncMotionDetection();
           },
           icon: const Icon(Icons.tune, size: 18),
           label: const Text('Rozpocznij kalibrację (3 prawdziwe odjazdy)'),
@@ -996,6 +1003,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
               _calibrationService.stop();
               _calibrationService.reset();
               setState(() => _calibrationModeActive = false);
+              _syncMotionDetection();
             },
             child: const Text('Przerwij kalibrację'),
           ),
