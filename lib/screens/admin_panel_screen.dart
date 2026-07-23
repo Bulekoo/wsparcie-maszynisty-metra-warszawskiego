@@ -1,6 +1,8 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../services/app_settings_service.dart';
+import 'admin_beacon_registration_screen.dart';
 import 'admin_motion_monitoring_screen.dart';
 import 'admin_provision_accounts_screen.dart';
 import 'admin_users_screen.dart';
@@ -120,6 +122,19 @@ class AdminPanelScreen extends StatelessWidget {
               ),
             ),
           ),
+          if (!kIsWeb)
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.bluetooth_searching),
+                title: const Text('Beacony BLE stacji'),
+                subtitle: const Text('Rejestracja nadajników po stacjach/torach (eksperymentalne, tylko natywnie)'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const AdminBeaconRegistrationScreen()),
+                ),
+              ),
+            ),
           Card(
             child: ListTile(
               leading: const Icon(Icons.schedule),
