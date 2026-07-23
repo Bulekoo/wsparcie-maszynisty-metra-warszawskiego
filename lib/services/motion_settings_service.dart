@@ -29,10 +29,11 @@ class MotionSettingsService {
   static const _enabledKey = 'auto_detect_enabled';
   static const _sensitivityKey = 'auto_detect_sensitivity';
   static const _axisKey = 'auto_detect_axis';
+  static const _axisInvertedKey = 'auto_detect_axis_inverted';
 
-  static const double minSensitivity = 0.5;
-  static const double maxSensitivity = 4.0;
-  static const double defaultSensitivity = 1.5;
+  static const double minSensitivity = 0.0;
+  static const double maxSensitivity = 1.5;
+  static const double defaultSensitivity = 0.4;
   static const MotionAxis defaultAxis = MotionAxis.magnitude;
 
   Future<bool> isEnabled() async {
@@ -65,5 +66,19 @@ class MotionSettingsService {
   Future<void> setAxis(MotionAxis axis) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_axisKey, axis.name);
+  }
+
+  /// Czy próbkę na wybranej osi trzeba odwrócić znak, żeby "do przodu"
+  /// (ruszenie) było zawsze dodatnie — zależy od sposobu zamontowania
+  /// telefonu w kabinie, ustawiane automatycznie przez kalibrację
+  /// (patrz MotionCalibrationService), nie ręcznie.
+  Future<bool> getAxisInverted() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_axisInvertedKey) ?? false;
+  }
+
+  Future<void> setAxisInverted(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_axisInvertedKey, value);
   }
 }

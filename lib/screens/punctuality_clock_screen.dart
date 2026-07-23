@@ -15,6 +15,7 @@ import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/schedule_provider.dart';
 import '../providers/shift_provider.dart';
+import '../services/motion_calibration_service.dart';
 import '../services/motion_detection_service.dart';
 import '../services/motion_permission_service.dart';
 import '../services/motion_settings_service.dart';
@@ -34,6 +35,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   final _motionService = MotionDetectionService();
   final _motionSettings = MotionSettingsService();
   final _motionPermission = MotionPermissionService();
+  final _calibrationService = MotionCalibrationService();
 
   Timer? _timer;
   DateTime _now = DateTime.now();
@@ -44,6 +46,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   bool _autoDetectEnabled = false;
   double _autoDetectSensitivity = MotionSettingsService.defaultSensitivity;
   MotionAxis _autoDetectAxis = MotionSettingsService.defaultAxis;
+  bool _autoDetectAxisInverted = false;
+  bool _calibrationModeActive = false;
   String? _initializedForShiftId;
 
   @override
@@ -59,11 +63,13 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     final enabled = await _motionSettings.isEnabled();
     final sensitivity = await _motionSettings.getSensitivity();
     final axis = await _motionSettings.getAxis();
+    final axisInverted = await _motionSettings.getAxisInverted();
     if (!mounted) return;
     setState(() {
       _autoDetectEnabled = enabled;
       _autoDetectSensitivity = sensitivity;
       _autoDetectAxis = axis;
+      _autoDetectAxisInverted = axisInverted;
     });
     _syncMotionDetection();
   }
@@ -72,6 +78,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   void dispose() {
     _timer?.cancel();
     _motionService.dispose();
+    _calibrationService.dispose();
     super.dispose();
   }
 
@@ -85,6 +92,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       _motionService.start(
         sensitivity: _autoDetectSensitivity,
         axis: _autoDetectAxis,
+        axisInverted: _autoDetectAxisInverted,
         onDepartureDetected: _onAutoDepartureDetected,
       );
     } else {
@@ -180,6 +188,13 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       shiftId: shiftId,
     );
     if (!mounted) return;
+
+    // Kalibracja uczy się WYŁĄCZNIE z ręcznych potwierdzeń — nigdy z auto,
+    // inaczej system uczyłby się na własnych błędach.
+    if (!auto && _calibrationModeActive) {
+      _calibrationService.recordManualConfirmationSample();
+      setState(() {});
+    }
 
     // Best-effort: zasila widok "Sytuacja ruchowa" na wszystkich urządzeniach.
     // Kurs jest identyfikowany naturalnym kluczem (nie lokalnym id z SQLite),
@@ -538,13 +553,13 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
           if (_autoDetectEnabled) ...[
             ListTile(
               dense: true,
-              title: Text('Czułość: ${_autoDetectSensitivity.toStringAsFixed(1)} m/s²'),
+              title: Text('Czułość: ${_autoDetectSensitivity.toStringAsFixed(2)} m/s²'),
               subtitle: Slider(
                 min: MotionSettingsService.minSensitivity,
                 max: MotionSettingsService.maxSensitivity,
-                divisions: 14,
+                divisions: 15,
                 value: _autoDetectSensitivity,
-                label: _autoDetectSensitivity.toStringAsFixed(1),
+                label: _autoDetectSensitivity.toStringAsFixed(2),
                 onChanged: (value) => setState(() => _autoDetectSensitivity = value),
                 onChangeEnd: (value) async {
                   await _motionSettings.setSensitivity(value);
@@ -563,6 +578,11 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                     .toList(),
                 onChanged: (axis) async {
                   if (axis == null) return;
+                  if (_calibrationModeActive) {
+                    _calibrationService.stop();
+                    _calibrationService.reset();
+                    _calibrationModeActive = false;
+                  }
                   setState(() => _autoDetectAxis = axis);
                   await _motionSettings.setAxis(axis);
                   _syncMotionDetection();
@@ -573,15 +593,139 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
               padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
               child: Text(
                 'Funkcja testowa: wymaga telefonu nieruchomo zamocowanego w kabinie. '
-                'Niższa czułość = łatwiej wywołać (ryzyko fałszywych potwierdzeń), '
-                'wyższa = trudniej (ryzyko przeoczenia odjazdu). Wybór konkretnej osi ma '
-                'sens tylko, gdy telefon zawsze leży w tej samej, znanej orientacji — '
-                'w innym wypadku zostaw "dowolny kierunek". Przycisk "Potwierdź '
-                'odjazd" działa zawsze jako pewny wariant.',
+                'Tryb "dowolny kierunek" reaguje jednakowo na ruszenie i hamowanie — '
+                'żeby system wykrywał TYLKO ruszenie, wybierz konkretną oś i skalibruj '
+                'próg poniżej. Przycisk "Potwierdź odjazd" działa zawsze jako pewny '
+                'wariant.',
                 style: TextStyle(fontSize: 11, color: Colors.grey),
               ),
             ),
+            _buildCalibrationSection(),
           ],
+        ],
+      ),
+    );
+  }
+
+  /// Kalibracja progu z 3 prawdziwych, RĘCZNIE potwierdzonych odjazdów — patrz
+  /// MotionCalibrationService. Wymaga wybranej konkretnej osi, bo "dowolny
+  /// kierunek" nie ma znaku (nie da się progować tylko na przyspieszanie).
+  Widget _buildCalibrationSection() {
+    if (_autoDetectAxis == MotionAxis.magnitude) {
+      return const Padding(
+        padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+        child: Text(
+          'Kalibracja: wybierz konkretną oś odniesienia powyżej (nie "dowolny '
+          'kierunek"), żeby móc skalibrować próg z prawdziwych odjazdów.',
+          style: TextStyle(fontSize: 11, color: Colors.orange),
+        ),
+      );
+    }
+
+    if (!_calibrationModeActive) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        child: OutlinedButton.icon(
+          onPressed: () async {
+            final granted = await _motionPermission.requestIfNeeded();
+            if (!granted) {
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Brak zgody na dostęp do czujnika ruchu w przeglądarce'),
+                  ),
+                );
+              }
+              return;
+            }
+            _calibrationService.reset();
+            _calibrationService.start(_autoDetectAxis);
+            setState(() => _calibrationModeActive = true);
+          },
+          icon: const Icon(Icons.tune, size: 18),
+          label: const Text('Rozpocznij kalibrację (3 prawdziwe odjazdy)'),
+        ),
+      );
+    }
+
+    final suggestion = _calibrationService.suggestion;
+    final inconsistent = _calibrationService.hasInconsistentSigns;
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.deepPurple.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Kalibracja w toku — próbka ${_calibrationService.samples.length}/3',
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Naciśnij zwykłe "Potwierdź odjazd" w momencie ruszenia, przy 3 różnych '
+            'prawdziwych odjazdach.',
+            style: TextStyle(fontSize: 11, color: Colors.grey),
+          ),
+          if (inconsistent) ...[
+            const SizedBox(height: 8),
+            const Text(
+              'Próbki niespójne (raz dodatnia, raz ujemna wartość) — prawdopodobnie '
+              'przypadkowy ruch telefonu przy jednym z potwierdzeń. Zresetuj i spróbuj '
+              'ponownie.',
+              style: TextStyle(fontSize: 11, color: Colors.red),
+            ),
+            const SizedBox(height: 6),
+            OutlinedButton(
+              onPressed: () => setState(() => _calibrationService.reset()),
+              child: const Text('Zresetuj próbki'),
+            ),
+          ] else if (suggestion != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Sugerowany próg: ${suggestion.sensitivity.toStringAsFixed(2)} m/s²'
+              '${suggestion.axisInverted ? ' (odwrócona oś)' : ''}',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              children: [
+                FilledButton(
+                  onPressed: () async {
+                    await _motionSettings.setSensitivity(suggestion.sensitivity);
+                    await _motionSettings.setAxisInverted(suggestion.axisInverted);
+                    _calibrationService.stop();
+                    _calibrationService.reset();
+                    setState(() {
+                      _autoDetectSensitivity = suggestion.sensitivity;
+                      _autoDetectAxisInverted = suggestion.axisInverted;
+                      _calibrationModeActive = false;
+                    });
+                    _syncMotionDetection();
+                  },
+                  child: const Text('Zastosuj'),
+                ),
+                OutlinedButton(
+                  onPressed: () => setState(() => _calibrationService.reset()),
+                  child: const Text('Odrzuć i powtórz'),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 6),
+          TextButton(
+            onPressed: () {
+              _calibrationService.stop();
+              _calibrationService.reset();
+              setState(() => _calibrationModeActive = false);
+            },
+            child: const Text('Przerwij kalibrację'),
+          ),
         ],
       ),
     );
