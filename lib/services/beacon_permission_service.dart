@@ -10,24 +10,28 @@ class BeaconPermissionService {
   Future<bool> requestIfNeeded() async {
     if (kIsWeb) return false;
 
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      // Na iOS TYLKO Permission.bluetooth ma realną implementację
+      // (CoreBluetooth, sterowane przez NSBluetoothAlwaysUsageDescription).
+      // Permission.bluetoothScan/bluetoothConnect to pojęcia specyficzne dla
+      // Androida 12+ bez odpowiednika w CoreBluetooth — permission_handler
+      // na iOS zwraca dla nich zawsze "permanently denied", NIEZALEŻNIE od
+      // tego, czy użytkownik zgodził się w prawdziwym systemowym oknie.
+      // Wcześniej wymagaliśmy ich wszystkich razem, więc sprawdzenie nigdy
+      // nie mogło się powieść na iOS mimo realnie udzielonej zgody.
+      final status = await Permission.bluetooth.request();
+      return status.isGranted || status.isLimited;
+    }
+
+    // Android: BLUETOOTH_SCAN/BLUETOOTH_CONNECT (Android 12+) to realne
+    // uprawnienia runtime i to one tu się liczą. Lokalizacja best-effort —
+    // potrzebna tylko na starszym Androidzie (<12), żeby OS w ogóle
+    // przepuścił wyniki skanu BLE; nie blokujemy na jej braku.
     final requiredStatuses = await [
-      Permission.bluetooth,
       Permission.bluetoothScan,
       Permission.bluetoothConnect,
     ].request();
-
-    // Starszy Android (<12, bez osobnych BLUETOOTH_SCAN/CONNECT) potrzebuje
-    // też lokalizacji, żeby system w ogóle przepuścił wyniki skanu BLE — na
-    // nowszym Androidzie (BLUETOOTH_SCAN z neverForLocation) i na iOS
-    // (CoreBluetooth) w ogóle tego nie wymaga. Prosimy o nią best-effort na
-    // Androidzie i NIE blokujemy na jej braku — a na iOS w ogóle nie prosimy,
-    // bo bez klucza NSLocationWhenInUseUsageDescription w Info.plist system
-    // odmawia natychmiast, nawet nie pokazując promptu, co wcześniej
-    // skutkowało fałszywym "brak zgody na Bluetooth" mimo realnie udzielonej
-    // zgody na sam Bluetooth.
-    if (defaultTargetPlatform == TargetPlatform.android) {
-      await Permission.locationWhenInUse.request();
-    }
+    await Permission.locationWhenInUse.request();
 
     return requiredStatuses.values.every((s) => s.isGranted || s.isLimited);
   }
