@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/app_settings_service.dart';
+import 'admin_motion_monitoring_screen.dart';
 import 'admin_provision_accounts_screen.dart';
 import 'admin_users_screen.dart';
 import 'directory_screen.dart';
@@ -104,6 +105,18 @@ class AdminPanelScreen extends StatelessWidget {
               onTap: () => Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => const RosterAutomationSettingsScreen()),
+              ),
+            ),
+          ),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.monitor_heart_outlined),
+              title: const Text('Monitoring auto-wykrywania odjazdu'),
+              subtitle: const Text('Historia auto-wykryć i podgląd czujnika na żywo (eksperymentalne)'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const AdminMotionMonitoringScreen()),
               ),
             ),
           ),

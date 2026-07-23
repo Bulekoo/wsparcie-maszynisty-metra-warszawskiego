@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../data/repositories/departure_confirmation_repository.dart';
 import '../models/day_type.dart';
 import '../models/departure_confirmation.dart';
+import '../models/motion_detection_event.dart';
 import '../models/obieg_type.dart';
 import '../models/run_confirmation.dart';
 import '../models/shift.dart';
@@ -16,6 +17,7 @@ import '../providers/auth_provider.dart';
 import '../providers/schedule_provider.dart';
 import '../providers/shift_provider.dart';
 import '../services/motion_calibration_service.dart';
+import '../services/motion_detection_event_sync_service.dart';
 import '../services/motion_detection_service.dart';
 import '../services/motion_permission_service.dart';
 import '../services/motion_settings_service.dart';
@@ -32,6 +34,7 @@ class PunctualityClockScreen extends StatefulWidget {
 class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   final _confirmationRepo = DepartureConfirmationRepository();
   final _runConfirmationSync = RunConfirmationSyncService();
+  final _motionEventSync = MotionDetectionEventSyncService();
   final _motionService = MotionDetectionService();
   final _motionSettings = MotionSettingsService();
   final _motionPermission = MotionPermissionService();
@@ -42,6 +45,11 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   TrainRun? _selectedRun;
   StopTime? _selectedStop;
   Map<int, DepartureConfirmation> _confirmations = {};
+  // Sesyjne (nie przetrwa restartu/innego urządzenia) śledzenie, które
+  // auto-wykrycia zostały później poprawione ręcznym potwierdzeniem — patrz
+  // MotionDetectionEvent.wasLaterCorrected. Lekka wersja, wystarczająca do
+  // orientacyjnego strojenia progów w kafelku administratora.
+  Map<int, String> _pendingAutoEventDocId = {};
 
   bool _autoDetectEnabled = false;
   double _autoDetectSensitivity = MotionSettingsService.defaultSensitivity;
@@ -156,6 +164,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       _selectedRun = autoRun;
       _selectedStop = null;
       _confirmations = {};
+      _pendingAutoEventDocId = {};
     });
     if (autoRun != null) _loadConfirmations(autoRun);
   }
@@ -196,6 +205,16 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       setState(() {});
     }
 
+    // Jeśli to ręczne potwierdzenie tego samego przystanku, dla którego
+    // wcześniej w tej sesji auto-wykrycie już strzeliło — oznacz je jako
+    // poprawione (do wglądu administratora, patrz kafelek monitoringu).
+    if (!auto) {
+      final pendingDocId = _pendingAutoEventDocId.remove(stop.sequence);
+      if (pendingDocId != null) {
+        unawaited(_motionEventSync.markCorrected(pendingDocId).catchError((_) {}));
+      }
+    }
+
     // Best-effort: zasila widok "Sytuacja ruchowa" na wszystkich urządzeniach.
     // Kurs jest identyfikowany naturalnym kluczem (nie lokalnym id z SQLite),
     // bo id różnią się między urządzeniami — patrz RunConfirmation.
@@ -219,6 +238,34 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             ))
             .catchError((_) {}),
       );
+    }
+
+    // Best-effort: log zdarzenia auto-wykrycia do wglądu administratora
+    // (patrz kafelek monitoringu auto-wykrywania), wyłącznie gdy to auto.
+    if (auto && run.startSeconds != null && appUser != null) {
+      final event = MotionDetectionEvent(
+        method: 'accelerometer',
+        line: line.name,
+        dayType: run.dayType,
+        obiegNumber: run.obiegNumber,
+        isNight: run.isNight,
+        runStartSeconds: run.startSeconds!,
+        stopSequence: stop.sequence,
+        stationCode: stop.stationCode,
+        stationName: stationName,
+        confirmationDate: DepartureConfirmationRepository.todayKey(),
+        detectedAtSeconds: _nowSeconds,
+        deltaSeconds: delta,
+        reporterId: appUser.uid,
+        reporterName: appUser.displayName,
+        params: {
+          'sensitivity': _autoDetectSensitivity,
+          'axis': _autoDetectAxis.name,
+          'axisInverted': _autoDetectAxisInverted,
+        },
+      );
+      _pendingAutoEventDocId[stop.sequence] = event.docId;
+      unawaited(_motionEventSync.push(event).catchError((_) {}));
     }
 
     final confirmed = DepartureConfirmation(
@@ -264,6 +311,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
           _selectedRun = nextRun;
           _selectedStop = nextRunFirstStop;
           _confirmations = {};
+          _pendingAutoEventDocId = {};
         } else {
           _confirmations = {..._confirmations, stop.sequence: confirmed};
           _selectedStop = null;
@@ -400,6 +448,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                             _selectedRun = null;
                             _selectedStop = null;
                             _confirmations = {};
+                            _pendingAutoEventDocId = {};
                           });
                           _syncMotionDetection();
                         },
@@ -429,6 +478,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                             _selectedRun = null;
                             _selectedStop = null;
                             _confirmations = {};
+                            _pendingAutoEventDocId = {};
                           });
                           _syncMotionDetection();
                         },
@@ -491,6 +541,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                   _selectedRun = run;
                   _selectedStop = null;
                   _confirmations = {};
+                  _pendingAutoEventDocId = {};
                 });
                 _syncMotionDetection();
                 _loadConfirmations(run);

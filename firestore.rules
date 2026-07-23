@@ -118,6 +118,20 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // Log zdarzeń auto-wykrycia odjazdu (akcelerometr/BLE), wyłącznie do
+    // wglądu administratora (kafelek monitoringu, patrz
+    // MotionDetectionEventSyncService) — nie zasila "Sytuacji ruchowej", od
+    // tego jest run_confirmations. Zapisuje/koryguje tylko własne zgłoszenia;
+    // update ograniczony do pól korekty, żeby nie dało się retroaktywnie
+    // podmienić danych historycznego wykrycia.
+    match /motion_detection_events/{docId} {
+      allow read: if isApproved();
+      allow create: if isApproved() && request.resource.data.reporterId == request.auth.uid;
+      allow update: if isApproved()
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['wasLaterCorrected', 'correctedAt']);
+      allow delete: if isAdmin();
+    }
+
     // Ręczne zamiany kolejności dwóch kursów na "Sytuacji ruchowej" (np. gdy
     // uszkodzony skład zostaje wyprzedzony na stacji końcowej) — czyta każdy
     // zatwierdzony użytkownik, ale zapisuje/kasuje wyłącznie instruktor lub

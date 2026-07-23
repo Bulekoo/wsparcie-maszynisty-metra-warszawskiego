@@ -24,6 +24,14 @@
         { "fieldPath": "trainNumber", "order": "ASCENDING" },
         { "fieldPath": "timestamp", "order": "ASCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "motion_detection_events",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "line", "order": "ASCENDING" },
+        { "fieldPath": "detectedAtSeconds", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []
