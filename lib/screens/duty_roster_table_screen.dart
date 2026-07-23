@@ -142,6 +142,37 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
     });
   }
 
+  /// Czyści (bez zapisu) obieg i pociąg wszystkich drużyn w tabelce — po
+  /// potwierdzeniu, żeby przypadkowy dotyk nie skasował już wypełnionej
+  /// płachty. Nic nie zmienia się na serwerze, dopóki nie klikniesz "Zapisz".
+  Future<void> _confirmClearTable() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Wyczyścić całą tabelę?'),
+        content: Text(
+          'Obieg i pociąg wszystkich drużyn na linii ${widget.line} znikną z formularza. '
+          'Dopóki nie klikniesz "Zapisz", nic nie zostanie zmienione na serwerze.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.error),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Wyczyść'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    setState(() {
+      for (var i = 0; i < _teams.length; i++) {
+        _obiegControllers[i].clear();
+        _trainControllers[i].clear();
+      }
+    });
+  }
+
   Future<void> _saveAll() async {
     setState(() => _saving = true);
     for (var i = 0; i < _teams.length; i++) {
@@ -167,6 +198,11 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
       appBar: AppBar(
         title: Text('${widget.line} — szybka edycja obiegów'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.clear_all),
+            tooltip: 'Wyczyść tabelę',
+            onPressed: _saving ? null : _confirmClearTable,
+          ),
           if (widget.automation != null)
             IconButton(
               icon: const Icon(Icons.auto_fix_high),
