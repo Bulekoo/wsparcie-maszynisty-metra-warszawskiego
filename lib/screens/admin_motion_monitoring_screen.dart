@@ -417,12 +417,16 @@ class _BleLiveSectionState extends State<_BleLiveSection> {
           ...sortedResults.map((r) {
             final advName = r.advertisementData.advName;
             final matchId = deriveBeaconMatchIdentifier(r);
+            final distanceLabel = beaconDistanceLabel(
+              estimateBeaconDistanceMeters(r),
+            );
             return Card(
               child: ListTile(
                 dense: true,
                 title: Text(advName.isNotEmpty ? advName : '(bez nazwy)'),
                 subtitle: Text(
-                  '${r.device.remoteId.str} • RSSI ${r.rssi}\n$matchId',
+                  '${r.device.remoteId.str} • RSSI ${r.rssi}'
+                  '${distanceLabel.isNotEmpty ? ' • $distanceLabel' : ''}\n$matchId',
                   style: const TextStyle(fontSize: 11),
                 ),
                 isThreeLine: true,

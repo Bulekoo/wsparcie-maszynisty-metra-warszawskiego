@@ -25,10 +25,12 @@ class AdminBeaconRegistrationScreen extends StatefulWidget {
   const AdminBeaconRegistrationScreen({super.key});
 
   @override
-  State<AdminBeaconRegistrationScreen> createState() => _AdminBeaconRegistrationScreenState();
+  State<AdminBeaconRegistrationScreen> createState() =>
+      _AdminBeaconRegistrationScreenState();
 }
 
-class _AdminBeaconRegistrationScreenState extends State<AdminBeaconRegistrationScreen> {
+class _AdminBeaconRegistrationScreenState
+    extends State<AdminBeaconRegistrationScreen> {
   final _scheduleRepository = ScheduleRepository();
   final _beaconSync = BeaconRegistrySyncService();
   final _permission = BeaconPermissionService();
@@ -62,7 +64,9 @@ class _AdminBeaconRegistrationScreenState extends State<AdminBeaconRegistrationS
   Future<void> _selectLine(MetroLine line) async {
     if (line.id == null) return;
     final stations = await _scheduleRepository.getStations(line.id!);
-    stations.sort((a, b) => stationCodeNumber(a.code).compareTo(stationCodeNumber(b.code)));
+    stations.sort(
+      (a, b) => stationCodeNumber(a.code).compareTo(stationCodeNumber(b.code)),
+    );
     if (!mounted) return;
     setState(() {
       _lineId = line.id;
@@ -111,8 +115,9 @@ class _AdminBeaconRegistrationScreenState extends State<AdminBeaconRegistrationS
     super.dispose();
   }
 
-  String _trackLabel(StationTrack track) =>
-      track == StationTrack.ascending ? 'Tor 1 (rosnące numery stacji)' : 'Tor 2 (malejące numery stacji)';
+  String _trackLabel(StationTrack track) => track == StationTrack.ascending
+      ? 'Tor 1 (rosnące numery stacji)'
+      : 'Tor 2 (malejące numery stacji)';
 
   Future<void> _assign(ScanResult result) async {
     final station = _selectedStation;
@@ -120,6 +125,9 @@ class _AdminBeaconRegistrationScreenState extends State<AdminBeaconRegistrationS
     if (station == null || lineName == null) return;
     final matchIdentifier = deriveBeaconMatchIdentifier(result);
     final advName = result.advertisementData.advName;
+    final distanceLabel = beaconDistanceLabel(
+      estimateBeaconDistanceMeters(result),
+    );
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -128,12 +136,18 @@ class _AdminBeaconRegistrationScreenState extends State<AdminBeaconRegistrationS
         content: Text(
           '$lineName • ${station.code} (${station.name})\n${_trackLabel(_selectedTrack)}\n\n'
           'Urządzenie: ${advName.isNotEmpty ? advName : "(bez nazwy)"}\n'
-          'RSSI: ${result.rssi}'
+          'RSSI: ${result.rssi}${distanceLabel.isNotEmpty ? ' ($distanceLabel)' : ''}'
           '${isRemoteIdFallback(matchIdentifier) ? '\n\nUWAGA: ten nadajnik nie rozgłasza nazwy ani danych producenta — dopasowanie oprze się o identyfikator urządzenia, który MOŻE różnić się między telefonami (zwłaszcza na iOS). Warto sprawdzić na drugim telefonie przed zaufaniem tej rejestracji.' : ''}',
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Przypisz')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Anuluj'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Przypisz'),
+          ),
         ],
       ),
     );
@@ -155,7 +169,11 @@ class _AdminBeaconRegistrationScreenState extends State<AdminBeaconRegistrationS
     await _beaconSync.upsert(entry);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Przypisano nadajnik do ${station.code} (${_trackLabel(_selectedTrack)})')),
+      SnackBar(
+        content: Text(
+          'Przypisano nadajnik do ${station.code} (${_trackLabel(_selectedTrack)})',
+        ),
+      ),
     );
   }
 
@@ -164,10 +182,18 @@ class _AdminBeaconRegistrationScreenState extends State<AdminBeaconRegistrationS
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Usunąć rejestrację?'),
-        content: Text('${entry.line} • ${entry.stationCode} • ${_trackLabel(entry.track)}'),
+        content: Text(
+          '${entry.line} • ${entry.stationCode} • ${_trackLabel(entry.track)}',
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Usuń')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Anuluj'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Usuń'),
+          ),
         ],
       ),
     );
@@ -193,7 +219,8 @@ class _AdminBeaconRegistrationScreenState extends State<AdminBeaconRegistrationS
     }
 
     final schedule = context.watch<ScheduleProvider>();
-    final sortedResults = _scanResultsByRemoteId.values.toList()..sort((a, b) => b.rssi.compareTo(a.rssi));
+    final sortedResults = _scanResultsByRemoteId.values.toList()
+      ..sort((a, b) => b.rssi.compareTo(a.rssi));
 
     return Scaffold(
       appBar: AppBar(title: const Text('Beacony BLE stacji')),
@@ -203,7 +230,9 @@ class _AdminBeaconRegistrationScreenState extends State<AdminBeaconRegistrationS
           DropdownButtonFormField<int>(
             decoration: const InputDecoration(labelText: 'Linia'),
             initialValue: _lineId,
-            items: schedule.lines.map((l) => DropdownMenuItem(value: l.id, child: Text(l.name))).toList(),
+            items: schedule.lines
+                .map((l) => DropdownMenuItem(value: l.id, child: Text(l.name)))
+                .toList(),
             onChanged: (id) {
               final line = schedule.lines.firstWhere((l) => l.id == id);
               _selectLine(line);
@@ -215,15 +244,26 @@ class _AdminBeaconRegistrationScreenState extends State<AdminBeaconRegistrationS
             initialValue: _selectedStation,
             isExpanded: true,
             items: _stations
-                .map((s) => DropdownMenuItem(value: s, child: Text('${s.code} — ${s.name}')))
+                .map(
+                  (s) => DropdownMenuItem(
+                    value: s,
+                    child: Text('${s.code} — ${s.name}'),
+                  ),
+                )
                 .toList(),
             onChanged: (s) => setState(() => _selectedStation = s),
           ),
           const SizedBox(height: 8),
           SegmentedButton<StationTrack>(
             segments: const [
-              ButtonSegment(value: StationTrack.ascending, label: Text('Tor 1 (rosnące)')),
-              ButtonSegment(value: StationTrack.descending, label: Text('Tor 2 (malejące)')),
+              ButtonSegment(
+                value: StationTrack.ascending,
+                label: Text('Tor 1 (rosnące)'),
+              ),
+              ButtonSegment(
+                value: StationTrack.descending,
+                label: Text('Tor 2 (malejące)'),
+              ),
             ],
             selected: {_selectedTrack},
             onSelectionChanged: (s) => setState(() => _selectedTrack = s.first),
@@ -232,16 +272,24 @@ class _AdminBeaconRegistrationScreenState extends State<AdminBeaconRegistrationS
           FilledButton.icon(
             onPressed: _toggleScan,
             icon: Icon(_scanning ? Icons.stop : Icons.bluetooth_searching),
-            label: Text(_scanning ? 'Zatrzymaj skanowanie' : 'Skanuj pobliskie nadajniki'),
+            label: Text(
+              _scanning ? 'Zatrzymaj skanowanie' : 'Skanuj pobliskie nadajniki',
+            ),
           ),
           const SizedBox(height: 8),
           ...sortedResults.map((r) {
             final advName = r.advertisementData.advName;
+            final distanceLabel = beaconDistanceLabel(
+              estimateBeaconDistanceMeters(r),
+            );
             return Card(
               child: ListTile(
                 leading: const Icon(Icons.bluetooth),
                 title: Text(advName.isNotEmpty ? advName : '(bez nazwy)'),
-                subtitle: Text('${r.device.remoteId.str} • RSSI ${r.rssi}'),
+                subtitle: Text(
+                  '${r.device.remoteId.str} • RSSI ${r.rssi}'
+                  '${distanceLabel.isNotEmpty ? ' • $distanceLabel' : ''}',
+                ),
                 trailing: FilledButton(
                   onPressed: _selectedStation == null ? null : () => _assign(r),
                   child: const Text('Przypisz'),
@@ -250,7 +298,10 @@ class _AdminBeaconRegistrationScreenState extends State<AdminBeaconRegistrationS
             );
           }),
           const Divider(height: 32),
-          Text('Zarejestrowane nadajniki', style: Theme.of(context).textTheme.titleMedium),
+          Text(
+            'Zarejestrowane nadajniki',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
           const SizedBox(height: 8),
           StreamBuilder<List<BeaconRegistryEntry>>(
             stream: _beaconSync.watchAll(),
@@ -259,26 +310,37 @@ class _AdminBeaconRegistrationScreenState extends State<AdminBeaconRegistrationS
               if (entries.isEmpty) {
                 return const Padding(
                   padding: EdgeInsets.all(12),
-                  child: Text('Brak zarejestrowanych nadajników', style: TextStyle(color: Colors.grey)),
+                  child: Text(
+                    'Brak zarejestrowanych nadajników',
+                    style: TextStyle(color: Colors.grey),
+                  ),
                 );
               }
               entries.sort((a, b) {
                 final lineCompare = a.line.compareTo(b.line);
                 if (lineCompare != 0) return lineCompare;
-                return stationCodeNumber(a.stationCode).compareTo(stationCodeNumber(b.stationCode));
+                return stationCodeNumber(
+                  a.stationCode,
+                ).compareTo(stationCodeNumber(b.stationCode));
               });
               return Column(
                 children: entries
-                    .map((e) => Card(
-                          child: ListTile(
-                            title: Text('${e.line} • ${e.stationCode} • ${_trackLabel(e.track)}'),
-                            subtitle: Text('${e.beaconLabel} • zarejestrował: ${e.registeredByName}'),
-                            trailing: IconButton(
-                              icon: const Icon(Icons.delete_outline),
-                              onPressed: () => _confirmDelete(e),
-                            ),
+                    .map(
+                      (e) => Card(
+                        child: ListTile(
+                          title: Text(
+                            '${e.line} • ${e.stationCode} • ${_trackLabel(e.track)}',
                           ),
-                        ))
+                          subtitle: Text(
+                            '${e.beaconLabel} • zarejestrował: ${e.registeredByName}',
+                          ),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.delete_outline),
+                            onPressed: () => _confirmDelete(e),
+                          ),
+                        ),
+                      ),
+                    )
                     .toList(),
               );
             },
