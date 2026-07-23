@@ -505,11 +505,18 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       );
     }
 
+    // Gdy płachta z góry określiła linię, obieg I pociąg, pasek wyboru
+    // (linia/typ dnia/obieg) i tak jest wtedy tylko zablokowanym podglądem
+    // — nie wnosi nic ponad to, co maszynista już wie, więc zamiast go
+    // pokazywać wyszarzony, po prostu go pomijamy.
+    final hasFullRosterContext = (activeShift.obiegNumber?.isNotEmpty ?? false) &&
+        (activeShift.trainNumber?.isNotEmpty ?? false);
+
     return Scaffold(
       appBar: AppBar(title: const Text('Zegar punktualności')),
       body: Column(
         children: [
-          _buildPickers(schedule, locked: true),
+          if (!hasFullRosterContext) _buildPickers(schedule, locked: true),
           if (schedule.runsForObieg.length > 1) _buildRunPicker(schedule),
           if (canUseExperimental) _buildAutoDetectPanel(),
           if (_selectedRun != null && _selectedStop != null)
