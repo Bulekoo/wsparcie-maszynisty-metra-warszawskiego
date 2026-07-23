@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 
 import '../models/crew_roster.dart';
 import '../models/roster_automation_settings.dart';
@@ -87,16 +88,42 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
 
   /// Wypełnia obieg tym drużynom, które jeszcze nie mają nic wpisanego —
   /// wg tych samych reguł co przy generowaniu brakujących drużyn (patrz
-  /// [resolveObiegForTeam]), bez ruszania już wypełnionych pól.
-  void _autoFillEmpty() {
+  /// [resolveObiegForTeam]), bez ruszania już wypełnionych pól. Łańcuch
+  /// zamian w okresie wakacyjnym liczy się od wczorajszego obiegu tej samej
+  /// drużyny, więc najpierw doczytuje wczorajszą płachtę tej linii.
+  Future<void> _autoFillEmpty() async {
     final automation = widget.automation;
     if (automation == null) return;
     final date = DateTime.tryParse(widget.date);
     if (date == null) return;
+    var previousObiegByTeam = <String, int>{};
+    if (automation.wakacyjny) {
+      final prevDateKey = DateFormat('yyyy-MM-dd').format(date.subtract(const Duration(days: 1)));
+      try {
+        final prevRoster = await _sync.get(line: widget.line, date: prevDateKey);
+        if (prevRoster != null) {
+          previousObiegByTeam = {
+            for (final t in prevRoster.teams)
+              if (t.obiegAndTrain.length >= 2)
+                if (int.tryParse(t.obiegAndTrain.substring(0, 2)) != null)
+                  t.id: int.parse(t.obiegAndTrain.substring(0, 2)),
+          };
+        }
+      } catch (_) {
+        // Brak dostępu/sieci — zostaje fallback do numeru drużyny.
+      }
+    }
+    if (!mounted) return;
     setState(() {
       for (var i = 0; i < _teams.length; i++) {
         if (_obiegControllers[i].text.trim().isNotEmpty) continue;
-        final obieg = resolveObiegForTeam(settings: automation, line: widget.line, teamId: _teams[i].id, date: date);
+        final obieg = resolveObiegForTeam(
+          settings: automation,
+          line: widget.line,
+          teamId: _teams[i].id,
+          date: date,
+          previousObieg: previousObiegByTeam[_teams[i].id],
+        );
         if (obieg != null) _obiegControllers[i].text = obieg.toString().padLeft(2, '0');
       }
     });

@@ -36,11 +36,12 @@ typedef SwapRules = Map<String, Map<RosterWeekdayGroup, Map<int, int>>>;
 /// [RosterAutomationSettingsService]).
 ///
 /// Zasada bazowa (zawsze, dla każdej drużyny): obieg = numer drużyny — patrz
-/// [arabicNumberForTeamId]. W okresie wakacyjnym ([wakacyjny]) drużyny 1-13
-/// (jedyne, dla których obieg w ogóle się zmienia dzień do dnia) dostają
-/// zamiast tego obieg wskazany w [swapRules] dla danej linii i grupy dni
-/// tygodnia (patrz [RosterWeekdayGroup]) — jeśli reguła dla tej drużyny nie
-/// jest zdefiniowana, zostaje przy obiegu = swój numer.
+/// [arabicNumberForTeamId]. Drużyny 1-13 są jedynymi, dla których obieg w
+/// ogóle zmienia się dzień do dnia — w okresie wakacyjnym ([wakacyjny]) ich
+/// obieg jest ŁAŃCUCHEM: [swapRules] mapuje obieg z dnia POPRZEDNIEGO na
+/// obieg dzisiejszy (dla danej linii i grupy dni tygodnia, patrz
+/// [RosterWeekdayGroup]) — kluczem nie jest stały numer drużyny, tylko jej
+/// faktyczny obieg sprzed jednego dnia (patrz [resolveObiegForTeam]).
 class RosterAutomationSettings {
   final bool wakacyjny;
   final SwapRules swapRules;
@@ -111,17 +112,29 @@ class RosterAutomationSettings {
 /// Rozwiązuje obieg drużyny na dany dzień wg reguł [settings] — patrz
 /// dokumentację [RosterAutomationSettings]. Zwraca null tylko dla drużyny
 /// instruktorów (dla niej pojęcie "obieg" nie ma zastosowania).
+///
+/// Dla drużyn 1-13 w okresie wakacyjnym tabelki zamian to ŁAŃCUCH dzień po
+/// dniu — kluczem wyszukania w tabelce danego dnia tygodnia nie jest stały
+/// numer drużyny, tylko obieg, jaki TA SAMA drużyna faktycznie miała
+/// POPRZEDNIEGO dnia ([previousObieg], patrz wywołania). Nie ma "początku
+/// łańcucha" do specjalnego traktowania: gdy [previousObieg] nie jest
+/// znany (brak płachty z poprzedniego dnia, drużyny wtedy nie było, albo
+/// pole było puste) albo gdy poprzedni dzień nie był wakacyjny, punktem
+/// startowym jest po prostu numer drużyny — a jeśli tabelka danego dnia nie
+/// ma reguły dla wyliczonego klucza, obieg zostaje bez zmian (przechodzi
+/// dalej niezmieniony, a nie wraca do numeru drużyny).
 int? resolveObiegForTeam({
   required RosterAutomationSettings settings,
   required String line,
   required String teamId,
   required DateTime date,
+  int? previousObieg,
 }) {
   final n = arabicNumberForTeamId(teamId);
   if (n == null) return null;
   if (settings.wakacyjny && n >= 1 && n <= 13) {
-    final override = settings.rulesFor(line, rosterWeekdayGroupFor(date))[n];
-    if (override != null) return override;
+    final base = previousObieg ?? n;
+    return settings.rulesFor(line, rosterWeekdayGroupFor(date))[base] ?? base;
   }
   return n;
 }

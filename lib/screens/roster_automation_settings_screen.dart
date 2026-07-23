@@ -131,7 +131,8 @@ class _RosterAutomationSettingsScreenState extends State<RosterAutomationSetting
             SwitchListTile(
               title: const Text('Okres wakacyjny'),
               subtitle: const Text(
-                'Gdy włączony: drużyny 1-13 dostają obieg wg tabelek poniżej zamiast swojego numeru',
+                'Gdy włączony: obieg drużyn 1-13 z dnia poprzedniego jest przeliczany wg '
+                'tabelek poniżej (klucz to wczorajszy obieg, nie stały numer drużyny)',
               ),
               value: _wakacyjny,
               onChanged: (v) => setState(() => _wakacyjny = v),
@@ -153,8 +154,9 @@ class _RosterAutomationSettingsScreenState extends State<RosterAutomationSetting
       padding: const EdgeInsets.all(12),
       children: [
         Text(
-          'Dla drużyn 1-13, tylko gdy okres wakacyjny jest włączony. Puste pole = '
-          'brak zamiany (obieg = numer drużyny).',
+          'Dotyczy tylko obiegów 1-13, tylko gdy okres wakacyjny jest włączony. Pole "Wczoraj N" '
+          'to obieg z dnia poprzedniego (nie numer drużyny) — wpisz, na jaki obieg ma się zmienić '
+          'danego dnia tygodnia. Puste pole = obieg zostaje bez zmian.',
           style: Theme.of(context).textTheme.bodySmall,
         ),
         for (final group in RosterWeekdayGroup.values) _buildGroupCard(line, group),
@@ -183,7 +185,7 @@ class _RosterAutomationSettingsScreenState extends State<RosterAutomationSetting
                       controller: _controllers[_key(line, group, team)],
                       keyboardType: TextInputType.number,
                       decoration: InputDecoration(
-                        labelText: 'Dr. $team',
+                        labelText: 'Wczoraj $team',
                         isDense: true,
                         border: const OutlineInputBorder(),
                       ),

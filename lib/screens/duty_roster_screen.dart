@@ -227,6 +227,29 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     await _reliefSync.save(ReliefRoster(line: lineName, date: _dateKey, stations: stations));
   }
 
+  /// Wczorajszy obieg każdej drużyny na tej linii (pierwsze 2 cyfry
+  /// [CrewTeam.obiegAndTrain], jeśli już wpisane) — łańcuch zamian w okresie
+  /// wakacyjnym liczy się od tego, co drużyna faktycznie miała dzień
+  /// wcześniej, a nie od jej stałego numeru (patrz [resolveObiegForTeam]).
+  Future<Map<String, int>> _previousObiegByTeam(String lineName) async {
+    if (!_wakacyjny) return {};
+    final prevDateKey = DateFormat('yyyy-MM-dd').format(_date.subtract(const Duration(days: 1)));
+    try {
+      final prevRoster = await _crewSync.get(line: lineName, date: prevDateKey);
+      if (prevRoster == null) return {};
+      final result = <String, int>{};
+      for (final t in prevRoster.teams) {
+        final code = t.obiegAndTrain;
+        if (code.length < 2) continue;
+        final value = int.tryParse(code.substring(0, 2));
+        if (value != null) result[t.id] = value;
+      }
+      return result;
+    } catch (_) {
+      return {};
+    }
+  }
+
   /// Dopisuje brakujące standardowe drużyny (I..XIII, D14..D25, S26.. wg
   /// [_wakacyjny]) do dzisiejszej płachty, nie ruszając już wypełnionych.
   /// Obieg każdej nowej drużyny wypełnia się od razu wg
@@ -239,6 +262,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     final existingIds = (_crewRoster?.teams ?? []).map((t) => t.id).toSet();
     final missing =
         defaultTeamIds(line: lineName, wakacyjny: _wakacyjny).where((id) => !existingIds.contains(id));
+    final previousObieg = await _previousObiegByTeam(lineName);
     final teams = List<CrewTeam>.from(_crewRoster?.teams ?? [])
       ..addAll(missing.map((id) {
         final obieg = resolveObiegForTeam(
@@ -246,6 +270,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
           line: lineName,
           teamId: id,
           date: _date,
+          previousObieg: previousObieg[id],
         );
         return CrewTeam(id: id, obiegAndTrain: obieg == null ? '' : obieg.toString().padLeft(2, '0'));
       }));
