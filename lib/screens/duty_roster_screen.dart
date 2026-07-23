@@ -304,7 +304,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
           date: _date,
           previousObieg: previousObieg[id],
         );
-        return CrewTeam(id: id, obiegAndTrain: obieg == null ? '' : obieg.toString().padLeft(2, '0'));
+        return CrewTeam(id: id, obiegAndTrain: obieg ?? '');
       }));
     await _saveCrew(teams);
   }
@@ -526,7 +526,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
       if (obieg == null) continue;
       final currentCode = teams[i].obiegAndTrain;
       final train = currentCode.length > 2 ? currentCode.substring(2) : '';
-      teams[i] = teams[i].copyWith(obiegAndTrain: '${obieg.toString().padLeft(2, '0')}$train');
+      teams[i] = teams[i].copyWith(obiegAndTrain: '$obieg$train');
     }
     await _saveCrew(teams);
   }

@@ -137,7 +137,7 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
           date: date,
           previousObieg: previousObiegByTeam[_teams[i].id],
         );
-        if (obieg != null) _obiegControllers[i].text = obieg.toString().padLeft(2, '0');
+        if (obieg != null) _obiegControllers[i].text = obieg;
       }
     });
   }

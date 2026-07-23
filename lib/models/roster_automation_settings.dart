@@ -110,20 +110,20 @@ class RosterAutomationSettings {
 }
 
 /// Rozwiązuje obieg drużyny na dany dzień wg reguł [settings] — patrz
-/// dokumentację [RosterAutomationSettings]. Zwraca null tylko dla drużyny
-/// instruktorów (dla niej pojęcie "obieg" nie ma zastosowania).
+/// dokumentację [RosterAutomationSettings]. Zwraca dwucyfrowy numer obiegu
+/// jako string (np. `'07'`), null tylko dla drużyny instruktorów (dla niej
+/// pojęcie "obieg" nie ma zastosowania), albo literał `'XX'` — patrz niżej.
 ///
 /// Dla drużyn 1-13 w okresie wakacyjnym tabelki zamian to ŁAŃCUCH dzień po
 /// dniu — kluczem wyszukania w tabelce danego dnia tygodnia nie jest stały
 /// numer drużyny, tylko obieg, jaki TA SAMA drużyna faktycznie miała
-/// POPRZEDNIEGO dnia ([previousObieg], patrz wywołania). Nie ma "początku
-/// łańcucha" do specjalnego traktowania: gdy [previousObieg] nie jest
-/// znany (brak płachty z poprzedniego dnia, drużyny wtedy nie było, albo
-/// pole było puste) albo gdy poprzedni dzień nie był wakacyjny, punktem
-/// startowym jest po prostu numer drużyny — a jeśli tabelka danego dnia nie
-/// ma reguły dla wyliczonego klucza, obieg zostaje bez zmian (przechodzi
-/// dalej niezmieniony, a nie wraca do numeru drużyny).
-int? resolveObiegForTeam({
+/// POPRZEDNIEGO dnia ([previousObieg], patrz wywołania). Gdy [previousObieg]
+/// nie jest znany (brak płachty z poprzedniego dnia, drużyny wtedy nie było,
+/// albo pole było puste), punktem startowym jest po prostu numer drużyny.
+/// Jeśli tabelka danego dnia tygodnia NIE MA reguły dla wyliczonego klucza
+/// (puste miejsce w ustawieniach administratora), zwracamy `'XX'` zamiast
+/// zgadywać obieg — instruktor musi wtedy uzupełnić go ręcznie.
+String? resolveObiegForTeam({
   required RosterAutomationSettings settings,
   required String line,
   required String teamId,
@@ -134,7 +134,8 @@ int? resolveObiegForTeam({
   if (n == null) return null;
   if (settings.wakacyjny && n >= 1 && n <= 13) {
     final base = previousObieg ?? n;
-    return settings.rulesFor(line, rosterWeekdayGroupFor(date))[base] ?? base;
+    final resolved = settings.rulesFor(line, rosterWeekdayGroupFor(date))[base];
+    return resolved == null ? 'XX' : resolved.toString().padLeft(2, '0');
   }
-  return n;
+  return n.toString().padLeft(2, '0');
 }
