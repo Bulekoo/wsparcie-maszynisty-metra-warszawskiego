@@ -16,6 +16,13 @@
   -->
   <base href="$FLUTTER_BASE_HREF">
 
+  <!-- Bez tego przeglądarka pokazuje swój domyślny biały ekran, zanim
+       Flutter zdąży się załadować i narysować pierwszą klatkę (widoczne
+       przy każdym odświeżeniu strony). -->
+  <style>
+    html, body { background-color: #000000; }
+  </style>
+
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
   <meta name="description" content="A new Flutter project.">
