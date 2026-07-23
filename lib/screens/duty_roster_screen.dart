@@ -52,6 +52,12 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   /// sesji nadpisać przełącznikiem "Okres wakacyjny".
   RosterAutomationSettings _rosterAutomation = RosterAutomationSettings.defaults;
 
+  /// [_rosterAutomation] z podmienioną flagą [wakacyjny] na aktualny stan
+  /// przełącznika na tym ekranie — instruktor przełącza go tu na bieżąco (a
+  /// nie w panelu administratora), więc to ON JEST rozstrzygający dla
+  /// automatyzacji, nie wartość wczytana raz przy starcie ekranu.
+  RosterAutomationSettings get _effectiveAutomation => _rosterAutomation.copyWith(wakacyjny: _wakacyjny);
+
   StreamSubscription<CrewRoster?>? _crewSub;
   StreamSubscription<ReliefRoster?>? _reliefSub;
   CrewRoster? _crewRoster;
@@ -193,6 +199,32 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     return realMax.isBefore(cap) ? realMax : cap;
   }
 
+  bool get _canGoPrevDay {
+    final minDate = _today.subtract(const Duration(days: 1));
+    final normalizedDate = DateTime(_date.year, _date.month, _date.day);
+    return normalizedDate.isAfter(minDate);
+  }
+
+  bool get _canGoNextDay {
+    final normalizedDate = DateTime(_date.year, _date.month, _date.day);
+    return normalizedDate.isBefore(_effectiveMaxDate);
+  }
+
+  /// Krok o jeden dzień strzałką — te same granice co w [_pickDate] (od
+  /// wczoraj do [_effectiveMaxDate]), żeby maszynista nie mógł strzałką
+  /// wyjść poza dni, które i tak są dla niego zablokowane w kalendarzu.
+  void _stepDay(int deltaDays) {
+    final next = DateTime(_date.year, _date.month, _date.day + deltaDays);
+    final minDate = _today.subtract(const Duration(days: 1));
+    if (next.isBefore(minDate) || next.isAfter(_effectiveMaxDate)) return;
+    setState(() {
+      _date = next;
+      _crewRoster = null;
+      _reliefRoster = null;
+    });
+    _resubscribe();
+  }
+
   Future<void> _pickDate() async {
     final minDate = _today.subtract(const Duration(days: 1));
     final maxDate = _effectiveMaxDate;
@@ -266,7 +298,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     final teams = List<CrewTeam>.from(_crewRoster?.teams ?? [])
       ..addAll(missing.map((id) {
         final obieg = resolveObiegForTeam(
-          settings: _rosterAutomation,
+          settings: _effectiveAutomation,
           line: lineName,
           teamId: id,
           date: _date,
@@ -452,6 +484,53 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     await _saveRelief(stations);
   }
 
+  /// Nadpisuje obieg (nie pociąg) każdej JUŻ ISTNIEJĄCEJ drużyny 1-13 wg
+  /// reguł automatyzacji — w odróżnieniu od [_generateMissingTeams], które
+  /// dotyka tylko nowo dopisywanych drużyn. Przydaje się, gdy płachta
+  /// została już wygenerowana zanim reguły/przełącznik wakacyjny były
+  /// poprawnie ustawione i trzeba to skorygować bez kasowania całego dnia.
+  Future<void> _confirmRecomputeRotatingObiegs(BuildContext context) async {
+    final lineName = _lineName;
+    if (lineName == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Przeliczyć obiegi drużyn 1-13?'),
+        content: const Text(
+          'Obieg (nie pociąg) każdej już wpisanej drużyny 1-13 zostanie nadpisany wg '
+          'aktualnych reguł automatyzacji i wczorajszej płachty. Drużyny spoza 1-13 nie '
+          'zmienią się.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Przelicz'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    final previousObieg = await _previousObiegByTeam(lineName);
+    final teams = List<CrewTeam>.from(_crewRoster?.teams ?? []);
+    for (var i = 0; i < teams.length; i++) {
+      final n = arabicNumberForTeamId(teams[i].id);
+      if (n == null || n < 1 || n > 13) continue;
+      final obieg = resolveObiegForTeam(
+        settings: _effectiveAutomation,
+        line: lineName,
+        teamId: teams[i].id,
+        date: _date,
+        previousObieg: previousObieg[teams[i].id],
+      );
+      if (obieg == null) continue;
+      final currentCode = teams[i].obiegAndTrain;
+      final train = currentCode.length > 2 ? currentCode.substring(2) : '';
+      teams[i] = teams[i].copyWith(obiegAndTrain: '${obieg.toString().padLeft(2, '0')}$train');
+    }
+    await _saveCrew(teams);
+  }
+
   Future<void> _openTableEdit(BuildContext context) async {
     final lineName = _lineName;
     if (lineName == null) return;
@@ -462,7 +541,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
           line: lineName,
           date: _dateKey,
           initialTeams: _crewRoster?.teams ?? [],
-          automation: _rosterAutomation,
+          automation: _effectiveAutomation,
         ),
       ),
     );
@@ -530,6 +609,14 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
             if (_canEdit)
               Builder(
                 builder: (context) => IconButton(
+                  icon: const Icon(Icons.sync),
+                  tooltip: 'Przelicz obiegi 1-13 wg reguł',
+                  onPressed: _lineName == null ? null : () => _confirmRecomputeRotatingObiegs(context),
+                ),
+              ),
+            if (_canEdit)
+              Builder(
+                builder: (context) => IconButton(
                   icon: const Icon(Icons.document_scanner),
                   tooltip: 'Importuj ze zdjęcia',
                   onPressed: _lineName == null ? null : () => _openPhotoImport(context),
@@ -588,10 +675,20 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
               }).toList(),
             ),
           ),
+          IconButton(
+            icon: const Icon(Icons.chevron_left),
+            tooltip: 'Poprzedni dzień',
+            onPressed: _canGoPrevDay ? () => _stepDay(-1) : null,
+          ),
           TextButton.icon(
             onPressed: _pickDate,
             icon: const Icon(Icons.calendar_today, size: 18),
             label: Text(DateFormat('dd.MM.yyyy').format(_date)),
+          ),
+          IconButton(
+            icon: const Icon(Icons.chevron_right),
+            tooltip: 'Następny dzień',
+            onPressed: _canGoNextDay ? () => _stepDay(1) : null,
           ),
         ],
       ),
