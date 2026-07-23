@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/repositories/schedule_repository.dart';
 import '../models/crew_roster.dart';
@@ -46,6 +47,14 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   DateTime _date = DateTime.now();
   bool _wakacyjny = false;
 
+  /// Czy dzielić płachtę na kilka wąskich kolumn obok siebie wyskalowanych
+  /// do ekranu (patrz [_bestColumnCount]), czy trzymać ją jako jedną,
+  /// czytelną kolumnę w naturalnym rozmiarze, którą trzeba przewijać —
+  /// osobista preferencja wyświetlania, zapamiętywana lokalnie na tym
+  /// urządzeniu (patrz [_loadSplitColumnsPref]).
+  bool _splitColumns = true;
+  static const _splitColumnsPrefKey = 'duty_roster_split_columns';
+
   /// Reguły automatycznego przydziału obiegów (patrz
   /// [RosterAutomationSettings]) — wczytane raz przy starcie ekranu;
   /// [_wakacyjny] startuje z wartości stąd, ale instruktor może ją dla tej
@@ -75,6 +84,19 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     _loadLines();
     _loadUsers();
     _loadRosterAutomation();
+    _loadSplitColumnsPref();
+  }
+
+  Future<void> _loadSplitColumnsPref() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() => _splitColumns = prefs.getBool(_splitColumnsPrefKey) ?? true);
+  }
+
+  Future<void> _toggleSplitColumns() async {
+    setState(() => _splitColumns = !_splitColumns);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_splitColumnsPrefKey, _splitColumns);
   }
 
   Future<void> _loadRosterAutomation() async {
@@ -598,6 +620,13 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
         appBar: AppBar(
           title: const Text('Płachty'),
           actions: [
+            IconButton(
+              icon: Icon(_splitColumns ? Icons.view_week : Icons.view_agenda),
+              tooltip: _splitColumns
+                  ? 'Płachta w kolumnach — dotknij, by pokazać jako jedną, przewijaną kolumnę'
+                  : 'Płachta w jednej kolumnie — dotknij, by dzielić na kolumny do ekranu',
+              onPressed: _toggleSplitColumns,
+            ),
             if (_canEdit)
               Builder(
                 builder: (context) => IconButton(
@@ -736,23 +765,34 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
                 // automatycznie do kształtu dostępnego miejsca (więcej
                 // wąskich kolumn na szerokim ekranie niż na telefonie), żeby
                 // wynikowa skala (a więc i rozmiar tekstu) była jak największa.
-                : Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        final columns = _bestColumnCount(
-                          teams.length,
-                          constraints.maxWidth,
-                          constraints.maxHeight,
-                        );
-                        return FittedBox(
-                          fit: BoxFit.contain,
-                          alignment: Alignment.topCenter,
-                          child: _buildCrewSheet(teams, columns),
-                        );
-                      },
-                    ),
-                  ),
+                // Wyłączenie [_splitColumns] pokazuje zamiast tego jedną
+                // kolumnę w naturalnym rozmiarze (bez FittedBox) — czytelniej
+                // przy dużej liczbie drużyn, kosztem przewijania.
+                : _splitColumns
+                    ? Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final columns = _bestColumnCount(
+                              teams.length,
+                              constraints.maxWidth,
+                              constraints.maxHeight,
+                            );
+                            return FittedBox(
+                              fit: BoxFit.contain,
+                              alignment: Alignment.topCenter,
+                              child: _buildCrewSheet(teams, columns),
+                            );
+                          },
+                        ),
+                      )
+                    : SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(8),
+                          child: _buildCrewColumn(teams),
+                        ),
+                      ),
           ),
         ],
       ),
@@ -1077,28 +1117,36 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
                     )
                   : const Text('Brak stacji na ten dzień'),
             )
-          // Ta sama zasada co przy płachcie drużyn: cała tabela wyskalowana
-          // do dostępnego miejsca naraz, bez przewijania. Jedyna różnica —
-          // w komórce zmiany może być kilku maszynistów naraz, nie tylko
-          // jeden + kursant.
-          : Padding(
-              padding: const EdgeInsets.all(8),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final columns = _bestColumnCount(
-                    stations.length,
-                    constraints.maxWidth,
-                    constraints.maxHeight,
-                    rowHeight: _stationRowHeight,
-                  );
-                  return FittedBox(
-                    fit: BoxFit.contain,
-                    alignment: Alignment.topCenter,
-                    child: _buildStationSheet(stations, columns),
-                  );
-                },
-              ),
-            ),
+          // Ta sama zasada co przy płachcie drużyn (i to samo [_splitColumns])
+          // co przy tabeli drużyn: cała tabela wyskalowana do dostępnego
+          // miejsca naraz, bez przewijania. Jedyna różnica — w komórce zmiany
+          // może być kilku maszynistów naraz, nie tylko jeden + kursant.
+          : _splitColumns
+              ? Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final columns = _bestColumnCount(
+                        stations.length,
+                        constraints.maxWidth,
+                        constraints.maxHeight,
+                        rowHeight: _stationRowHeight,
+                      );
+                      return FittedBox(
+                        fit: BoxFit.contain,
+                        alignment: Alignment.topCenter,
+                        child: _buildStationSheet(stations, columns),
+                      );
+                    },
+                  ),
+                )
+              : SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(8),
+                    child: _buildStationColumn(stations),
+                  ),
+                ),
       floatingActionButton: _canEdit
           ? Row(
               mainAxisSize: MainAxisSize.min,
