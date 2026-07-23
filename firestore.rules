@@ -132,6 +132,16 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // Rejestr "stacja+tor -> nadajnik BLE" (patrz BeaconRegistrySyncService)
+    // — czyta każdy zatwierdzony użytkownik (potrzebne w czasie jazdy do
+    // wykrywania odjazdu), zapisuje wyłącznie administrator: błędne
+    // mapowanie cicho psuje bezpieczeństwo automatyki, a to jednorazowa
+    // czynność administratora obchodzącego stacje osobiście.
+    match /beacon_registry/{docId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+
     // Ręczne zamiany kolejności dwóch kursów na "Sytuacji ruchowej" (np. gdy
     // uszkodzony skład zostaje wyprzedzony na stacji końcowej) — czyta każdy
     // zatwierdzony użytkownik, ale zapisuje/kasuje wyłącznie instruktor lub

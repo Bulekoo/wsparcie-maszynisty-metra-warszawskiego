@@ -17,6 +17,7 @@ import '../providers/auth_provider.dart';
 import '../providers/schedule_provider.dart';
 import '../services/run_confirmation_sync_service.dart';
 import '../services/train_order_swap_sync_service.dart';
+import '../utils/station_direction.dart';
 
 /// Symulacja ruchu pociągów na wybranej linii "na żywo": pozycje kursów są
 /// szacowane wg rozkładu, a gdy ktoś (na dowolnym urządzeniu) potwierdzi
@@ -65,14 +66,6 @@ class _ActiveTrain {
   });
 
   bool get hasLiveConfirmation => lastConfirmation != null;
-}
-
-/// Numer z kodu stacji (np. "A1" -> 1, "C21" -> 21) — do sortowania stacji
-/// tak, żeby najniższy numer zawsze wypadał po lewej, a najwyższy po prawej,
-/// niezależnie od tego, w którą stronę idzie `sequence` w bazie.
-int _stationCodeNumber(String code) {
-  final match = RegExp(r'\d+').firstMatch(code);
-  return match != null ? int.parse(match.group(0)!) : 0;
 }
 
 class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
@@ -147,7 +140,7 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
     // numeracja `sequence` w bazie. Dolny tor schematu to kierunek rosnących
     // numerów (np. A1 -> A23), górny to malejących.
     final stations = await _scheduleRepository.getStations(line.id!);
-    stations.sort((a, b) => _stationCodeNumber(a.code).compareTo(_stationCodeNumber(b.code)));
+    stations.sort((a, b) => stationCodeNumber(a.code).compareTo(stationCodeNumber(b.code)));
     final runs = await _loadCandidateRuns(line.id!);
     if (!mounted) return;
     setState(() {
