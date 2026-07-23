@@ -203,11 +203,20 @@ class _LiveTabState extends State<_LiveTab> {
   MotionAxis _axis = MotionSettingsService.defaultAxis;
   bool _axisInverted = false;
 
+  // Krótka historia próbek do wykresu liniowego — tylko ostatnie
+  // _historyWindow, starsze na bieżąco odcinane, żeby bufor nie rósł bez
+  // końca przy długo włączonym podglądzie.
+  static const _historyWindow = Duration(seconds: 6);
+  final List<({DateTime time, double x, double y, double z})> _history = [];
+
   Future<void> _toggle() async {
     if (_running) {
       await _sub?.cancel();
       _sub = null;
-      setState(() => _running = false);
+      setState(() {
+        _running = false;
+        _history.clear();
+      });
       return;
     }
     _sensitivity = await _motionSettings.getSensitivity();
@@ -218,7 +227,15 @@ class _LiveTabState extends State<_LiveTab> {
         userAccelerometerEventStream(
           samplingPeriod: SensorInterval.gameInterval,
         ).listen((event) {
-          if (mounted) setState(() => _last = event);
+          if (!mounted) return;
+          final now = DateTime.now();
+          setState(() {
+            _last = event;
+            _history.add((time: now, x: event.x, y: event.y, z: event.z));
+            _history.removeWhere(
+              (s) => now.difference(s.time) > _historyWindow,
+            );
+          });
         });
     setState(() => _running = true);
   }
@@ -278,6 +295,10 @@ class _LiveTabState extends State<_LiveTab> {
           _ReadoutRow(label: 'X', value: e.x),
           _ReadoutRow(label: 'Y', value: e.y),
           _ReadoutRow(label: 'Z', value: e.z),
+          const SizedBox(height: 12),
+          _AccelHistoryChart(history: _history, sensitivity: _sensitivity),
+          const SizedBox(height: 4),
+          const _ChartLegend(),
           const Divider(),
           Text(
             'Skonfigurowana oś: ${_axis.label}${_axisInverted ? ' (odwrócona)' : ''}',
@@ -472,4 +493,157 @@ class _ReadoutRow extends StatelessWidget {
       ),
     );
   }
+}
+
+// Kolory osi X/Y/Z — utrwalona konwencja z narzędzi do czujników/3D
+// (czerwony/zielony/niebieski), nie dowolny wybór — każdy, kto już widział
+// podgląd akcelerometru/żyroskopu, rozpozna to od razu.
+const _axisColorX = Colors.redAccent;
+const _axisColorY = Colors.greenAccent;
+const _axisColorZ = Colors.lightBlueAccent;
+const _axisColorThreshold = Colors.amber;
+
+class _ChartLegend extends StatelessWidget {
+  const _ChartLegend();
+
+  Widget _dot(Color color, String label) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Container(
+        width: 10,
+        height: 10,
+        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+      ),
+      const SizedBox(width: 4),
+      Text(label, style: const TextStyle(fontSize: 11, color: Colors.grey)),
+    ],
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 12,
+      children: [
+        _dot(_axisColorX, 'X'),
+        _dot(_axisColorY, 'Y'),
+        _dot(_axisColorZ, 'Z'),
+        _dot(_axisColorThreshold, 'Próg'),
+      ],
+    );
+  }
+}
+
+/// Wykres liniowy ostatnich kilku sekund odczytów akcelerometru — trzy cienkie
+/// linie (X/Y/Z) plus pozioma linia progu czułości, żeby od razu widzieć na
+/// oko, jak blisko odczyty są progu wyzwalającego auto-wykrycie.
+class _AccelHistoryChart extends StatelessWidget {
+  final List<({DateTime time, double x, double y, double z})> history;
+  final double sensitivity;
+
+  const _AccelHistoryChart({required this.history, required this.sensitivity});
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 140,
+      width: double.infinity,
+      child: CustomPaint(
+        painter: _AccelChartPainter(history: history, sensitivity: sensitivity),
+      ),
+    );
+  }
+}
+
+class _AccelChartPainter extends CustomPainter {
+  final List<({DateTime time, double x, double y, double z})> history;
+  final double sensitivity;
+
+  _AccelChartPainter({required this.history, required this.sensitivity});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bg = Paint()..color = Colors.white.withValues(alpha: 0.03);
+    canvas.drawRect(Offset.zero & size, bg);
+
+    if (history.length < 2) return;
+
+    // Skala pionowa: co najmniej próg czułości + margines, a przy większych
+    // wychyleniach (prawdziwe ruszenie) rozszerza się, żeby nic nie ucinać.
+    var maxAbs = sensitivity;
+    for (final s in history) {
+      maxAbs = [
+        maxAbs,
+        s.x.abs(),
+        s.y.abs(),
+        s.z.abs(),
+      ].reduce((a, b) => a > b ? a : b);
+    }
+    final range = maxAbs * 1.2;
+
+    final startTime = history.first.time;
+    final endTime = history.last.time;
+    final totalMs = endTime
+        .difference(startTime)
+        .inMilliseconds
+        .clamp(1, 1 << 30);
+
+    double xFor(DateTime t) =>
+        size.width * (t.difference(startTime).inMilliseconds / totalMs);
+    double yFor(double v) => size.height / 2 - (v / range) * (size.height / 2);
+
+    void drawZeroAndThreshold() {
+      final zeroPaint = Paint()
+        ..color = Colors.white.withValues(alpha: 0.15)
+        ..strokeWidth = 1;
+      final zeroY = yFor(0);
+      canvas.drawLine(Offset(0, zeroY), Offset(size.width, zeroY), zeroPaint);
+
+      final thresholdPaint = Paint()
+        ..color = _axisColorThreshold.withValues(alpha: 0.6)
+        ..strokeWidth = 1;
+      for (final v in [sensitivity, -sensitivity]) {
+        final y = yFor(v);
+        const dash = 6.0;
+        var x = 0.0;
+        while (x < size.width) {
+          canvas.drawLine(
+            Offset(x, y),
+            Offset((x + dash).clamp(0, size.width), y),
+            thresholdPaint,
+          );
+          x += dash * 2;
+        }
+      }
+    }
+
+    void drawSeries(
+      double Function(({DateTime time, double x, double y, double z})) pick,
+      Color color,
+    ) {
+      final paint = Paint()
+        ..color = color
+        ..strokeWidth = 2
+        ..style = PaintingStyle.stroke
+        ..strokeJoin = StrokeJoin.round
+        ..strokeCap = StrokeCap.round;
+      final path = Path();
+      for (var i = 0; i < history.length; i++) {
+        final point = Offset(xFor(history[i].time), yFor(pick(history[i])));
+        if (i == 0) {
+          path.moveTo(point.dx, point.dy);
+        } else {
+          path.lineTo(point.dx, point.dy);
+        }
+      }
+      canvas.drawPath(path, paint);
+    }
+
+    drawZeroAndThreshold();
+    drawSeries((s) => s.x, _axisColorX);
+    drawSeries((s) => s.y, _axisColorY);
+    drawSeries((s) => s.z, _axisColorZ);
+  }
+
+  @override
+  bool shouldRepaint(covariant _AccelChartPainter oldDelegate) => true;
 }
