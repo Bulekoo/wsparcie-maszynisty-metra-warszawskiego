@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -16,12 +17,17 @@ import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/schedule_provider.dart';
 import '../providers/shift_provider.dart';
+import '../services/auto_detect_method_service.dart';
+import '../services/beacon_detection_service.dart';
+import '../services/beacon_permission_service.dart';
+import '../services/beacon_registry_sync_service.dart';
 import '../services/motion_calibration_service.dart';
 import '../services/motion_detection_event_sync_service.dart';
 import '../services/motion_detection_service.dart';
 import '../services/motion_permission_service.dart';
 import '../services/motion_settings_service.dart';
 import '../services/run_confirmation_sync_service.dart';
+import '../utils/station_direction.dart';
 import 'start_shift_screen.dart';
 
 class PunctualityClockScreen extends StatefulWidget {
@@ -39,6 +45,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   final _motionSettings = MotionSettingsService();
   final _motionPermission = MotionPermissionService();
   final _calibrationService = MotionCalibrationService();
+  final _beaconService = BeaconDetectionService();
+  final _beaconPermission = BeaconPermissionService();
+  final _beaconRegistrySync = BeaconRegistrySyncService();
+  final _autoDetectMethodService = AutoDetectMethodService();
 
   Timer? _timer;
   DateTime _now = DateTime.now();
@@ -56,6 +66,11 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   MotionAxis _autoDetectAxis = MotionSettingsService.defaultAxis;
   bool _autoDetectAxisInverted = false;
   bool _calibrationModeActive = false;
+  AutoDetectMethod _autoDetectMethod = AutoDetectMethodService.defaultMethod;
+  // Powód, dla którego BLE akurat teraz nic nie nasłuchuje (np. brak
+  // rejestracji beacona dla tej stacji) — wyłącznie do wyświetlenia w panelu,
+  // nie steruje żadną logiką.
+  String? _beaconStatusMessage;
   String? _initializedForShiftId;
 
   @override
@@ -65,6 +80,14 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       setState(() => _now = DateTime.now());
     });
     _loadMotionSettings();
+    _loadAutoDetectMethod();
+  }
+
+  Future<void> _loadAutoDetectMethod() async {
+    final method = await _autoDetectMethodService.getMethod();
+    if (!mounted) return;
+    setState(() => _autoDetectMethod = method);
+    _syncMotionDetection();
   }
 
   Future<void> _loadMotionSettings() async {
@@ -87,25 +110,90 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     _timer?.cancel();
     _motionService.dispose();
     _calibrationService.dispose();
+    _beaconService.dispose();
     super.dispose();
   }
 
-  /// Uruchamia albo zatrzymuje nasłuchiwanie czujnika ruchu w zależności od
-  /// tego, czy funkcja jest włączona i czy jest aktualnie wybrany przystanek
-  /// bez potwierdzonego jeszcze dzisiaj odjazdu.
+  /// Uruchamia albo zatrzymuje nasłuchiwanie wybranej metody auto-wykrywania
+  /// w zależności od tego, czy funkcja jest włączona i czy jest aktualnie
+  /// wybrany przystanek bez potwierdzonego jeszcze dzisiaj odjazdu. Tylko
+  /// JEDNA metoda naraz — obie sterują tym samym callbackiem, więc
+  /// uruchomienie obu podwajałoby wykrycia. Fire-and-forget: metoda BLE
+  /// wymaga odczytu z Firestore, więc realna praca jest asynchroniczna, ale
+  /// wszystkie miejsca wywołania w tym pliku nie czekają na wynik (tak samo
+  /// jak wcześniej, gdy ta funkcja była w pełni synchroniczna).
   void _syncMotionDetection() {
+    unawaited(_applyAutoDetectMethod());
+  }
+
+  Future<void> _applyAutoDetectMethod() async {
     final stop = _selectedStop;
-    final alreadyConfirmed = stop != null && _confirmations[stop.sequence] != null;
-    if (_autoDetectEnabled && stop != null && !alreadyConfirmed) {
+    final run = _selectedRun;
+    final alreadyConfirmed =
+        stop != null && _confirmations[stop.sequence] != null;
+
+    _motionService.stop();
+    _beaconService.stop();
+    if (!mounted) return;
+    if (_beaconStatusMessage != null) {
+      setState(() => _beaconStatusMessage = null);
+    }
+
+    if (!_autoDetectEnabled || stop == null || run == null || alreadyConfirmed) {
+      return;
+    }
+
+    if (_autoDetectMethod == AutoDetectMethod.accelerometer) {
       _motionService.start(
         sensitivity: _autoDetectSensitivity,
         axis: _autoDetectAxis,
         axisInverted: _autoDetectAxisInverted,
         onDepartureDetected: _onAutoDepartureDetected,
       );
-    } else {
-      _motionService.stop();
+      return;
     }
+
+    // BLE — natywnie tylko.
+    if (kIsWeb) {
+      if (mounted) {
+        setState(
+          () => _beaconStatusMessage =
+              'Beacon BLE niedostępny w wersji przeglądarkowej',
+        );
+      }
+      return;
+    }
+    final schedule = context.read<ScheduleProvider>();
+    final matchingLines = schedule.lines.where((l) => l.id == run.lineId);
+    final line = matchingLines.isEmpty ? null : matchingLines.first;
+    final track = runDirectionAtStop(run, stop.sequence);
+    if (line == null || track == null) {
+      if (mounted) {
+        setState(
+          () => _beaconStatusMessage =
+              'Nie można ustalić kierunku jazdy na tym przystanku',
+        );
+      }
+      return;
+    }
+    final entry = await _beaconRegistrySync.getEntry(
+      line: line.name,
+      stationCode: stop.stationCode,
+      track: track,
+    );
+    if (!mounted) return;
+    if (entry == null) {
+      setState(
+        () => _beaconStatusMessage =
+            'Brak zarejestrowanego beacona dla tej stacji/kierunku',
+      );
+      return;
+    }
+    await _beaconService.start(
+      matchIdentifier: entry.matchIdentifier,
+      onDepartureDetected: _onAutoDepartureDetected,
+    );
+    if (mounted) setState(() {});
   }
 
   void _onAutoDepartureDetected() {
@@ -145,7 +233,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   /// się jeszcze nie zaczął — pierwszy kurs dnia.
   TrainRun? _autoSelectRun(List<TrainRun> runs) {
     if (runs.isEmpty) return null;
-    final serviceNow = _nowSeconds < 3 * 3600 ? _nowSeconds + 86400 : _nowSeconds;
+    final serviceNow = _nowSeconds < 3 * 3600
+        ? _nowSeconds + 86400
+        : _nowSeconds;
     TrainRun? best;
     for (final run in runs) {
       final start = run.startSeconds;
@@ -171,7 +261,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
 
   Future<void> _loadConfirmations(TrainRun run) async {
     if (run.id == null) return;
-    final confirmations = await _confirmationRepo.getConfirmationsForRun(run.id!);
+    final confirmations = await _confirmationRepo.getConfirmationsForRun(
+      run.id!,
+    );
     if (!mounted || run != _selectedRun) return;
     setState(() => _confirmations = confirmations);
   }
@@ -211,7 +303,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     if (!auto) {
       final pendingDocId = _pendingAutoEventDocId.remove(stop.sequence);
       if (pendingDocId != null) {
-        unawaited(_motionEventSync.markCorrected(pendingDocId).catchError((_) {}));
+        unawaited(
+          _motionEventSync.markCorrected(pendingDocId).catchError((_) {}),
+        );
       }
     }
 
@@ -221,21 +315,23 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     if (run.startSeconds != null && appUser != null) {
       unawaited(
         _runConfirmationSync
-            .push(RunConfirmation(
-              line: line.name,
-              dayType: run.dayType,
-              obiegNumber: run.obiegNumber,
-              isNight: run.isNight,
-              runStartSeconds: run.startSeconds!,
-              stopSequence: stop.sequence,
-              stationCode: stop.stationCode,
-              stationName: stationName,
-              confirmationDate: DepartureConfirmationRepository.todayKey(),
-              actualSeconds: _nowSeconds,
-              deltaSeconds: delta,
-              reporterId: appUser.uid,
-              reporterName: appUser.displayName,
-            ))
+            .push(
+              RunConfirmation(
+                line: line.name,
+                dayType: run.dayType,
+                obiegNumber: run.obiegNumber,
+                isNight: run.isNight,
+                runStartSeconds: run.startSeconds!,
+                stopSequence: stop.sequence,
+                stationCode: stop.stationCode,
+                stationName: stationName,
+                confirmationDate: DepartureConfirmationRepository.todayKey(),
+                actualSeconds: _nowSeconds,
+                deltaSeconds: delta,
+                reporterId: appUser.uid,
+                reporterName: appUser.displayName,
+              ),
+            )
             .catchError((_) {}),
       );
     }
@@ -300,7 +396,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     } else {
       final runs = schedule.runsForObieg;
       final runIndex = runs.indexWhere((r) => r.id == run.id);
-      final nextRun = (runIndex != -1 && runIndex + 1 < runs.length) ? runs[runIndex + 1] : null;
+      final nextRun = (runIndex != -1 && runIndex + 1 < runs.length)
+          ? runs[runIndex + 1]
+          : null;
       final nextRunFirstStop = nextRun?.stopTimes.firstWhere(
         (s) => s.scheduledSeconds != null,
         orElse: () => nextRun.stopTimes.first,
@@ -361,7 +459,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     final schedule = context.watch<ScheduleProvider>();
     final appUser = context.watch<AuthProvider>().appUser;
     final canUseExperimental =
-        appUser?.role == UserRole.administrator || appUser?.isBetaTester == true;
+        appUser?.role == UserRole.administrator ||
+        appUser?.isBetaTester == true;
     final activeShift = context.watch<ShiftProvider>().activeShift;
 
     if (activeShift == null) {
@@ -373,7 +472,11 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.play_circle_outline, size: 48, color: Colors.grey),
+                const Icon(
+                  Icons.play_circle_outline,
+                  size: 48,
+                  color: Colors.grey,
+                ),
                 const SizedBox(height: 16),
                 const Text(
                   'Żeby potwierdzać odjazdy, najpierw rozpocznij służbę.',
@@ -397,7 +500,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
 
     if (_initializedForShiftId != activeShift.id) {
       _initializedForShiftId = activeShift.id;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _applyShiftContext(activeShift));
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _applyShiftContext(activeShift),
+      );
     }
 
     return Scaffold(
@@ -437,7 +542,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                   ),
                   initialValue: schedule.selectedLineId,
                   items: schedule.lines
-                      .map((l) => DropdownMenuItem(value: l.id, child: Text(l.name)))
+                      .map(
+                        (l) =>
+                            DropdownMenuItem(value: l.id, child: Text(l.name)),
+                      )
                       .toList(),
                   onChanged: locked
                       ? null
@@ -464,10 +572,12 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                   initialValue: schedule.selectedDayType,
                   isExpanded: true,
                   items: DayType.values
-                      .map((d) => DropdownMenuItem(
-                            value: d,
-                            child: Text(d.label, overflow: TextOverflow.ellipsis),
-                          ))
+                      .map(
+                        (d) => DropdownMenuItem(
+                          value: d,
+                          child: Text(d.label, overflow: TextOverflow.ellipsis),
+                        ),
+                      )
                       .toList(),
                   onChanged: locked
                       ? null
@@ -487,31 +597,38 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             ],
           ),
           const SizedBox(height: 8),
-          Builder(builder: (context) {
-            // Obieg blokujemy tylko, gdy służba faktycznie go określiła
-            // (dotyczy maszynisty) — instruktor/administrator zaczynający
-            // służbę bez obiegu musi wciąż móc go tu wybrać ręcznie, inaczej
-            // ekran byłby zablokowany bez możliwości wyboru czegokolwiek.
-            final obiegLocked = locked && schedule.selectedObiegNumber != null;
-            return DropdownButtonFormField<String>(
-              decoration: InputDecoration(
-                labelText: 'Obieg',
-                helperText: obiegLocked ? lockedHelperText : null,
-              ),
-              initialValue: schedule.selectedObiegNumber,
-              items: schedule.obiegNumbers
-                  .map((o) => DropdownMenuItem(
+          Builder(
+            builder: (context) {
+              // Obieg blokujemy tylko, gdy służba faktycznie go określiła
+              // (dotyczy maszynisty) — instruktor/administrator zaczynający
+              // służbę bez obiegu musi wciąż móc go tu wybrać ręcznie, inaczej
+              // ekran byłby zablokowany bez możliwości wyboru czegokolwiek.
+              final obiegLocked =
+                  locked && schedule.selectedObiegNumber != null;
+              return DropdownButtonFormField<String>(
+                decoration: InputDecoration(
+                  labelText: 'Obieg',
+                  helperText: obiegLocked ? lockedHelperText : null,
+                ),
+                initialValue: schedule.selectedObiegNumber,
+                items: schedule.obiegNumbers
+                    .map(
+                      (o) => DropdownMenuItem(
                         value: o.obiegNumber,
                         child: Text(_obiegLabel(o.obiegNumber, o.hasNight)),
-                      ))
-                  .toList(),
-              onChanged: (obiegLocked || schedule.selectedLineId == null)
-                  ? null
-                  : (obiegNumber) {
-                      if (obiegNumber != null) _onObiegSelected(schedule, obiegNumber);
-                    },
-            );
-          }),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (obiegLocked || schedule.selectedLineId == null)
+                    ? null
+                    : (obiegNumber) {
+                        if (obiegNumber != null) {
+                          _onObiegSelected(schedule, obiegNumber);
+                        }
+                      },
+              );
+            },
+          ),
         ],
       ),
     );
@@ -528,8 +645,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
           final run = schedule.runsForObieg[index];
           final isSelected = run == _selectedRun;
           final startLabel = run.stopTimes
-              .firstWhere((s) => s.scheduledSeconds != null,
-                  orElse: () => run.stopTimes.first)
+              .firstWhere(
+                (s) => s.scheduledSeconds != null,
+                orElse: () => run.stopTimes.first,
+              )
               .scheduledLabel;
           return Padding(
             padding: const EdgeInsets.only(right: 8),
@@ -573,7 +692,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                 style: TextStyle(fontSize: 13),
               ),
             ),
-            if (_autoDetectEnabled && _motionService.isActive)
+            if (_autoDetectEnabled &&
+                (_motionService.isActive || _beaconService.isActive))
               const Icon(Icons.sensors, size: 16, color: Colors.green),
           ],
         ),
@@ -583,14 +703,28 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             title: const Text('Włącz auto-wykrywanie na tym urządzeniu'),
             value: _autoDetectEnabled,
             onChanged: (value) async {
-              if (value) {
+              if (value &&
+                  _autoDetectMethod == AutoDetectMethod.accelerometer) {
                 final granted = await _motionPermission.requestIfNeeded();
                 if (!granted) {
                   if (mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
-                        content: Text('Brak zgody na dostęp do czujnika ruchu w przeglądarce'),
+                        content: Text(
+                          'Brak zgody na dostęp do czujnika ruchu w przeglądarce',
+                        ),
                       ),
+                    );
+                  }
+                  return;
+                }
+              }
+              if (value && _autoDetectMethod == AutoDetectMethod.ble) {
+                final granted = await _beaconPermission.requestIfNeeded();
+                if (!granted) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Brak zgody na Bluetooth')),
                     );
                   }
                   return;
@@ -604,54 +738,116 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
           if (_autoDetectEnabled) ...[
             ListTile(
               dense: true,
-              title: Text('Czułość: ${_autoDetectSensitivity.toStringAsFixed(2)} m/s²'),
-              subtitle: Slider(
-                min: MotionSettingsService.minSensitivity,
-                max: MotionSettingsService.maxSensitivity,
-                divisions: 15,
-                value: _autoDetectSensitivity,
-                label: _autoDetectSensitivity.toStringAsFixed(2),
-                onChanged: (value) => setState(() => _autoDetectSensitivity = value),
-                onChangeEnd: (value) async {
-                  await _motionSettings.setSensitivity(value);
-                  _syncMotionDetection();
-                },
-              ),
-            ),
-            ListTile(
-              dense: true,
-              title: const Text('Oś odniesienia'),
-              subtitle: DropdownButton<MotionAxis>(
-                isExpanded: true,
-                value: _autoDetectAxis,
-                items: MotionAxis.values
-                    .map((a) => DropdownMenuItem(value: a, child: Text(a.label)))
-                    .toList(),
-                onChanged: (axis) async {
-                  if (axis == null) return;
-                  if (_calibrationModeActive) {
-                    _calibrationService.stop();
-                    _calibrationService.reset();
-                    _calibrationModeActive = false;
+              title: const Text('Metoda auto-wykrywania'),
+              subtitle: SegmentedButton<AutoDetectMethod>(
+                segments: [
+                  const ButtonSegment(
+                    value: AutoDetectMethod.accelerometer,
+                    label: Text('Akcelerometr'),
+                    icon: Icon(Icons.vibration, size: 16),
+                  ),
+                  ButtonSegment(
+                    value: AutoDetectMethod.ble,
+                    label: const Text('Beacon BLE'),
+                    icon: const Icon(Icons.bluetooth, size: 16),
+                    enabled: !kIsWeb,
+                  ),
+                ],
+                selected: {_autoDetectMethod},
+                onSelectionChanged: (selection) async {
+                  final method = selection.first;
+                  if (method == AutoDetectMethod.ble) {
+                    final granted = await _beaconPermission.requestIfNeeded();
+                    if (!granted) {
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Brak zgody na Bluetooth'),
+                          ),
+                        );
+                      }
+                      return;
+                    }
                   }
-                  setState(() => _autoDetectAxis = axis);
-                  await _motionSettings.setAxis(axis);
+                  await _autoDetectMethodService.setMethod(method);
+                  setState(() => _autoDetectMethod = method);
                   _syncMotionDetection();
                 },
               ),
             ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
-              child: Text(
-                'Funkcja testowa: wymaga telefonu nieruchomo zamocowanego w kabinie. '
-                'Tryb "dowolny kierunek" reaguje jednakowo na ruszenie i hamowanie — '
-                'żeby system wykrywał TYLKO ruszenie, wybierz konkretną oś i skalibruj '
-                'próg poniżej. Przycisk "Potwierdź odjazd" działa zawsze jako pewny '
-                'wariant.',
-                style: TextStyle(fontSize: 11, color: Colors.grey),
+            if (_autoDetectMethod == AutoDetectMethod.ble) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: Text(
+                  _beaconStatusMessage ??
+                      (_beaconService.isActive
+                          ? 'Nasłuchuję zarejestrowanego beacona dla tej stacji/kierunku.'
+                          : 'Wybierz przystanek, żeby rozpocząć nasłuch.'),
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: _beaconStatusMessage != null
+                        ? Colors.orange
+                        : Colors.grey,
+                  ),
+                ),
               ),
-            ),
-            _buildCalibrationSection(),
+            ] else ...[
+              ListTile(
+                dense: true,
+                title: Text(
+                  'Czułość: ${_autoDetectSensitivity.toStringAsFixed(2)} m/s²',
+                ),
+                subtitle: Slider(
+                  min: MotionSettingsService.minSensitivity,
+                  max: MotionSettingsService.maxSensitivity,
+                  divisions: 15,
+                  value: _autoDetectSensitivity,
+                  label: _autoDetectSensitivity.toStringAsFixed(2),
+                  onChanged: (value) =>
+                      setState(() => _autoDetectSensitivity = value),
+                  onChangeEnd: (value) async {
+                    await _motionSettings.setSensitivity(value);
+                    _syncMotionDetection();
+                  },
+                ),
+              ),
+              ListTile(
+                dense: true,
+                title: const Text('Oś odniesienia'),
+                subtitle: DropdownButton<MotionAxis>(
+                  isExpanded: true,
+                  value: _autoDetectAxis,
+                  items: MotionAxis.values
+                      .map(
+                        (a) => DropdownMenuItem(value: a, child: Text(a.label)),
+                      )
+                      .toList(),
+                  onChanged: (axis) async {
+                    if (axis == null) return;
+                    if (_calibrationModeActive) {
+                      _calibrationService.stop();
+                      _calibrationService.reset();
+                      _calibrationModeActive = false;
+                    }
+                    setState(() => _autoDetectAxis = axis);
+                    await _motionSettings.setAxis(axis);
+                    _syncMotionDetection();
+                  },
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: Text(
+                  'Funkcja testowa: wymaga telefonu nieruchomo zamocowanego w kabinie. '
+                  'Tryb "dowolny kierunek" reaguje jednakowo na ruszenie i hamowanie — '
+                  'żeby system wykrywał TYLKO ruszenie, wybierz konkretną oś i skalibruj '
+                  'próg poniżej. Przycisk "Potwierdź odjazd" działa zawsze jako pewny '
+                  'wariant.',
+                  style: TextStyle(fontSize: 11, color: Colors.grey),
+                ),
+              ),
+              _buildCalibrationSection(),
+            ],
           ],
         ],
       ),
@@ -683,7 +879,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(
-                    content: Text('Brak zgody na dostęp do czujnika ruchu w przeglądarce'),
+                    content: Text(
+                      'Brak zgody na dostęp do czujnika ruchu w przeglądarce',
+                    ),
                   ),
                 );
               }
@@ -748,8 +946,12 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
               children: [
                 FilledButton(
                   onPressed: () async {
-                    await _motionSettings.setSensitivity(suggestion.sensitivity);
-                    await _motionSettings.setAxisInverted(suggestion.axisInverted);
+                    await _motionSettings.setSensitivity(
+                      suggestion.sensitivity,
+                    );
+                    await _motionSettings.setAxisInverted(
+                      suggestion.axisInverted,
+                    );
                     _calibrationService.stop();
                     _calibrationService.reset();
                     setState(() {
@@ -792,7 +994,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
 
   Widget _buildContextStrip(List<StopTime> stops, ScheduleProvider schedule) {
     final selected = _selectedStop!;
-    final currentIndex = stops.indexWhere((s) => s.sequence == selected.sequence);
+    final currentIndex = stops.indexWhere(
+      (s) => s.sequence == selected.sequence,
+    );
     if (currentIndex == -1) return const SizedBox.shrink();
 
     // Okno 5 stacji: 1 poprzednia, aktualna, 3 kolejne.
@@ -800,7 +1004,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
 
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
-      color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
+      color: Theme.of(
+        context,
+      ).colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
       child: Row(
         children: List.generate(5, (i) {
           final stopIndex = windowStart + i;
@@ -811,17 +1017,24 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
           final stop = stops[stopIndex];
           return Expanded(
             child: GestureDetector(
-              onTap: stop.scheduledSeconds != null ? () => _selectStop(stop) : null,
+              onTap: stop.scheduledSeconds != null
+                  ? () => _selectStop(stop)
+                  : null,
               child: Container(
                 margin: const EdgeInsets.symmetric(horizontal: 2),
                 padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
                 decoration: BoxDecoration(
                   color: isCurrent
-                      ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.25)
+                      ? Theme.of(
+                          context,
+                        ).colorScheme.primary.withValues(alpha: 0.25)
                       : null,
                   borderRadius: BorderRadius.circular(8),
                   border: isCurrent
-                      ? Border.all(color: Theme.of(context).colorScheme.primary, width: 1.5)
+                      ? Border.all(
+                          color: Theme.of(context).colorScheme.primary,
+                          width: 1.5,
+                        )
                       : null,
                 ),
                 child: Column(
@@ -840,7 +1053,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: isCurrent ? 13 : 12,
-                        fontWeight: isCurrent ? FontWeight.bold : FontWeight.normal,
+                        fontWeight: isCurrent
+                            ? FontWeight.bold
+                            : FontWeight.normal,
                       ),
                     ),
                     if (stop.scheduledLabel != null) ...[
@@ -849,7 +1064,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                         stop.scheduledLabel!,
                         style: TextStyle(
                           fontSize: 11,
-                          fontStyle: stop.estimated ? FontStyle.italic : FontStyle.normal,
+                          fontStyle: stop.estimated
+                              ? FontStyle.italic
+                              : FontStyle.normal,
                           color: stop.estimated ? Colors.grey : null,
                         ),
                       ),
@@ -861,7 +1078,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                         style: TextStyle(
                           fontSize: 10,
                           fontWeight: FontWeight.bold,
-                          color: _colorForDelta(_confirmations[stop.sequence]!.deltaSeconds),
+                          color: _colorForDelta(
+                            _confirmations[stop.sequence]!.deltaSeconds,
+                          ),
                         ),
                       ),
                     ],
@@ -880,7 +1099,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       itemCount: stops.length,
       itemBuilder: (context, index) {
         final stop = stops[index];
-        final isSelected = _selectedStop?.id == stop.id && _selectedStop?.sequence == stop.sequence;
+        final isSelected =
+            _selectedStop?.id == stop.id &&
+            _selectedStop?.sequence == stop.sequence;
         final hasTime = stop.scheduledSeconds != null;
         final confirmation = _confirmations[stop.sequence];
         return ListTile(
@@ -898,7 +1119,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                       stop.scheduledLabel!,
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
-                        fontStyle: stop.estimated ? FontStyle.italic : FontStyle.normal,
+                        fontStyle: stop.estimated
+                            ? FontStyle.italic
+                            : FontStyle.normal,
                         color: stop.estimated ? Colors.grey : null,
                       ),
                     ),
@@ -953,7 +1176,11 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             const SizedBox(height: 4),
             Text(
               label,
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: color),
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w700,
+                color: color,
+              ),
             ),
             const SizedBox(height: 12),
             SizedBox(
