@@ -256,6 +256,28 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     return best ?? runs.first;
   }
 
+  /// Przystanek, od którego maszynista powinien wznowić po (ponownym)
+  /// wejściu na ten kurs — pierwszy z rozkładowym czasem PO ostatnio
+  /// potwierdzonym odjeździe, wg tej samej kolejności co przejście do
+  /// kolejnego przystanku w [_confirmDeparture]. Null, gdy na tym kursie nie
+  /// potwierdzono jeszcze żadnego odjazdu (wymaga ręcznego wskazania — np.
+  /// pierwsze wejście na zegar w tej służbie) albo gdy to już ostatni
+  /// przystanek kursu.
+  StopTime? _resumeStopAfterConfirmations(
+    TrainRun run,
+    Map<int, DepartureConfirmation> confirmations,
+  ) {
+    if (confirmations.isEmpty) return null;
+    final lastConfirmedSequence = confirmations.keys.reduce((a, b) => a > b ? a : b);
+    final stops = run.stopTimes;
+    final currentIndex = stops.indexWhere((s) => s.sequence == lastConfirmedSequence);
+    if (currentIndex == -1) return null;
+    for (var i = currentIndex + 1; i < stops.length; i++) {
+      if (stops[i].scheduledSeconds != null) return stops[i];
+    }
+    return null;
+  }
+
   void _onObiegSelected(ScheduleProvider schedule, String obiegNumber) async {
     await schedule.selectObieg(obiegNumber);
     final autoRun = _autoSelectRun(schedule.runsForObieg);
@@ -265,7 +287,18 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       _confirmations = {};
       _pendingAutoEventDocId = {};
     });
-    if (autoRun != null) _loadConfirmations(autoRun);
+    if (autoRun != null) await _loadConfirmations(autoRun);
+    // Krótkie opuszczenie zegara (np. zgłoszenie usterki) i powrót tworzy
+    // nową instancję ekranu, która bez tego znów zaczynałaby od zera —
+    // odjazdy potwierdzone przed wyjściem są jednak trwałe (Firestore/SQLite,
+    // patrz [_confirmationRepo]), więc wracamy do stacji zaraz po ostatnim
+    // potwierdzonym odjeździe zamiast każąc wybierać ją ponownie.
+    if (!mounted || _selectedRun != autoRun || autoRun == null) return;
+    final resumeStop = _resumeStopAfterConfirmations(autoRun, _confirmations);
+    if (resumeStop != null) {
+      setState(() => _selectedStop = resumeStop);
+      _syncMotionDetection();
+    }
   }
 
   Future<void> _loadConfirmations(TrainRun run) async {
