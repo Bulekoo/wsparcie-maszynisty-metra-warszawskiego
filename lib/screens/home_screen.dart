@@ -93,19 +93,22 @@ class _HomeScreenState extends State<HomeScreen> {
       final days = await AppSettingsService().getAuthorizationWarningDays();
       if (!mounted) return;
       final now = DateTime.now();
-      final expiring = appUser.authorizations
-          .where((a) => a.expiresAt.difference(now).inDays <= days)
-          .toList()
-        ..sort((a, b) => a.expiresAt.compareTo(b.expiresAt));
+      final expiring =
+          appUser.authorizations
+              .where((a) => a.expiresAt.difference(now).inDays <= days)
+              .toList()
+            ..sort((a, b) => a.expiresAt.compareTo(b.expiresAt));
       if (!mounted) return;
       setState(() => _expiringSoon = expiring);
       if (expiring.isEmpty) return;
 
       final dateFormat = DateFormat('dd.MM.yyyy');
       final body = expiring
-          .map((a) => a.isExpired
-              ? '${a.type.label}: wygasła ${dateFormat.format(a.expiresAt)}'
-              : '${a.type.label}: do ${dateFormat.format(a.expiresAt)}')
+          .map(
+            (a) => a.isExpired
+                ? '${a.type.label}: wygasła ${dateFormat.format(a.expiresAt)}'
+                : '${a.type.label}: do ${dateFormat.format(a.expiresAt)}',
+          )
           .join(', ');
       await AuthorizationNotificationService().showExpiryWarning(
         title: 'Kończąca się autoryzacja',
@@ -153,8 +156,13 @@ class _HomeScreenState extends State<HomeScreen> {
           String? succNumber;
 
           if (myShift == 1) {
-            final yesterdayKey = DateFormat('yyyy-MM-dd').format(today.subtract(const Duration(days: 1)));
-            final yesterdayRoster = await crewSync.get(line: line, date: yesterdayKey);
+            final yesterdayKey = DateFormat(
+              'yyyy-MM-dd',
+            ).format(today.subtract(const Duration(days: 1)));
+            final yesterdayRoster = await crewSync.get(
+              line: line,
+              date: yesterdayKey,
+            );
             CrewTeam? yTeam;
             for (final t in yesterdayRoster?.teams ?? const <CrewTeam>[]) {
               if (t.id == team.id) {
@@ -184,8 +192,13 @@ class _HomeScreenState extends State<HomeScreen> {
               predName = team.shift2.machinistName;
               predNumber = team.shift2.machinistEvidenceNumber;
             }
-            final tomorrowKey = DateFormat('yyyy-MM-dd').format(today.add(const Duration(days: 1)));
-            final tomorrowRoster = await crewSync.get(line: line, date: tomorrowKey);
+            final tomorrowKey = DateFormat(
+              'yyyy-MM-dd',
+            ).format(today.add(const Duration(days: 1)));
+            final tomorrowRoster = await crewSync.get(
+              line: line,
+              date: tomorrowKey,
+            );
             CrewTeam? tTeam;
             for (final t in tomorrowRoster?.teams ?? const <CrewTeam>[]) {
               if (t.id == team.id) {
@@ -220,10 +233,10 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   String _romanShift(int shift) => switch (shift) {
-        1 => 'I',
-        2 => 'II',
-        _ => 'III',
-      };
+    1 => 'I',
+    2 => 'II',
+    _ => 'III',
+  };
 
   /// Pokazuje numer telefonu osoby z wyciągu płachty (poprzednik/następca) z
   /// opcją zadzwonienia albo napisania SMS-a — numer szukany w spisie
@@ -232,11 +245,13 @@ class _HomeScreenState extends State<HomeScreen> {
     final directory = context.read<DirectoryProvider>();
     if (directory.contacts.isEmpty) await directory.loadContacts();
     if (!mounted) return;
-    final contact = evidenceNumber.isEmpty ? null : directory.findByEvidenceNumber(evidenceNumber);
+    final contact = evidenceNumber.isEmpty
+        ? null
+        : directory.findByEvidenceNumber(evidenceNumber);
     if (contact == null || contact.mobile.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Brak numeru telefonu dla $name')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Brak numeru telefonu dla $name')));
       return;
     }
     final mobile = contact.mobile;
@@ -290,7 +305,9 @@ class _HomeScreenState extends State<HomeScreen> {
     // checklisty przed/po jeździe go nie dotyczą — pomijamy ekran całkiem,
     // zamiast tylko chować go za przyciskiem "pomiń".
     final shiftRole = shiftProvider.activeShift?.role;
-    final isDriverShift = shiftRole == UserRole.maszynista || shiftRole == UserRole.starszyMaszynista;
+    final isDriverShift =
+        shiftRole == UserRole.maszynista ||
+        shiftRole == UserRole.starszyMaszynista;
 
     Map<String, int>? checklistResult;
     if (isDriverShift) {
@@ -310,7 +327,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final appUser = context.read<AuthProvider>().appUser;
     final isInstructorOrAdmin =
-        appUser?.role == UserRole.instruktor || appUser?.role == UserRole.administrator;
+        appUser?.role == UserRole.instruktor ||
+        appUser?.role == UserRole.administrator;
     String? instructorNotes;
     if (isInstructorOrAdmin && activeLineName != null) {
       if (!mounted) return;
@@ -337,7 +355,11 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(shiftProvider.errorMessage ?? 'Nie udało się zakończyć zmiany')),
+        SnackBar(
+          content: Text(
+            shiftProvider.errorMessage ?? 'Nie udało się zakończyć zmiany',
+          ),
+        ),
       );
     }
   }
@@ -350,7 +372,11 @@ class _HomeScreenState extends State<HomeScreen> {
   /// aplikacji) — nie tylko dopisujemy notatkę do raportu.
   Future<String?> _recordStpTrips({required String lineName}) async {
     final dateKey = DateFormat('yyyy-MM-dd').format(DateTime.now());
-    final selected = await showStpTripPicker(context, lineName: lineName, date: dateKey);
+    final selected = await showStpTripPicker(
+      context,
+      lineName: lineName,
+      date: dateKey,
+    );
     if (selected == null || selected.isEmpty) return null;
     if (!mounted) return null;
 
@@ -360,7 +386,10 @@ class _HomeScreenState extends State<HomeScreen> {
         final adminService = AdminService();
         final currentUid = context.read<AuthProvider>().appUser?.uid ?? '';
         final users = await adminService.listUsers();
-        final byServiceNumber = {for (final u in users) if (u.serviceNumber.isNotEmpty) u.serviceNumber: u};
+        final byServiceNumber = {
+          for (final u in users)
+            if (u.serviceNumber.isNotEmpty) u.serviceNumber: u,
+        };
         for (final candidate in linked) {
           final user = byServiceNumber[candidate.evidenceNumber];
           if (user == null) continue;
@@ -394,7 +423,9 @@ class _HomeScreenState extends State<HomeScreen> {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
     } else if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Nie udało się otworzyć narzędzia Przerwy')),
+        const SnackBar(
+          content: Text('Nie udało się otworzyć narzędzia Przerwy'),
+        ),
       );
     }
   }
@@ -404,8 +435,10 @@ class _HomeScreenState extends State<HomeScreen> {
     final auth = context.watch<AuthProvider>();
     final shiftProvider = context.watch<ShiftProvider>();
     final appUser = auth.appUser;
-    final canSeeReports = appUser != null &&
-        (appUser.role == UserRole.instruktor || appUser.role == UserRole.administrator);
+    final canSeeReports =
+        appUser != null &&
+        (appUser.role == UserRole.instruktor ||
+            appUser.role == UserRole.administrator);
     final isAdmin = appUser?.role == UserRole.administrator;
     final activeShift = shiftProvider.activeShift;
 
@@ -424,12 +457,16 @@ class _HomeScreenState extends State<HomeScreen> {
                   GestureDetector(
                     onTap: () => Navigator.push(
                       context,
-                      MaterialPageRoute(builder: (_) => const MyAuthorizationsScreen()),
+                      MaterialPageRoute(
+                        builder: (_) => const MyAuthorizationsScreen(),
+                      ),
                     ),
                     child: Icon(
                       Icons.warning_amber_rounded,
                       size: 16,
-                      color: _expiringSoon.any((a) => a.isExpired) ? Colors.red : Colors.orange,
+                      color: _expiringSoon.any((a) => a.isExpired)
+                          ? Colors.red
+                          : Colors.orange,
                     ),
                   ),
                 ],
@@ -437,7 +474,10 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             Text(
               _headerDateTimeLabel,
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.normal),
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.normal,
+              ),
             ),
           ],
         ),
@@ -452,7 +492,13 @@ class _HomeScreenState extends State<HomeScreen> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  Text(appUser.displayName, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                  Text(
+                    appUser.displayName,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                   Text(
                     appUser.role.label,
                     style: const TextStyle(fontSize: 11, color: Colors.grey),
@@ -467,9 +513,9 @@ class _HomeScreenState extends State<HomeScreen> {
             onPressed: appUser == null
                 ? null
                 : () => Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => const ProfileScreen()),
-                    ),
+                    context,
+                    MaterialPageRoute(builder: (_) => const ProfileScreen()),
+                  ),
           ),
           IconButton(
             icon: const Icon(Icons.logout),
@@ -480,7 +526,8 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       body: Column(
         children: [
-          if (_handover != null && appUser != null) _buildHandoverBanner(context, appUser),
+          if (_handover != null && appUser != null)
+            _buildHandoverBanner(context, appUser),
           _buildShiftBanner(context, activeShift, shiftProvider),
           Expanded(
             child: GridView(
@@ -502,7 +549,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   color: Colors.blueAccent,
                   onTap: () => Navigator.push(
                     context,
-                    MaterialPageRoute(builder: (_) => const PunctualityClockScreen()),
+                    MaterialPageRoute(
+                      builder: (_) => const PunctualityClockScreen(),
+                    ),
                   ),
                 ),
                 _HomeTile(
@@ -520,7 +569,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   color: Colors.deepPurpleAccent,
                   onTap: () => Navigator.push(
                     context,
-                    MaterialPageRoute(builder: (_) => const TrafficSituationScreen()),
+                    MaterialPageRoute(
+                      builder: (_) => const TrafficSituationScreen(),
+                    ),
                   ),
                 ),
                 _HomeTile(
@@ -529,7 +580,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   color: Colors.orangeAccent,
                   onTap: () => Navigator.push(
                     context,
-                    MaterialPageRoute(builder: (_) => const IncidentFormScreen()),
+                    MaterialPageRoute(
+                      builder: (_) => const IncidentFormScreen(),
+                    ),
                   ),
                 ),
                 if (appUser != null)
@@ -539,7 +592,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: Colors.deepOrange,
                     onTap: () => Navigator.push(
                       context,
-                      MaterialPageRoute(builder: (_) => const RollingStockLogbooksScreen()),
+                      MaterialPageRoute(
+                        builder: (_) => const RollingStockLogbooksScreen(),
+                      ),
                     ),
                   ),
                 _HomeTile(
@@ -585,7 +640,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: Colors.redAccent,
                     onTap: () => Navigator.push(
                       context,
-                      MaterialPageRoute(builder: (_) => const InstructorReportsScreen()),
+                      MaterialPageRoute(
+                        builder: (_) => const InstructorReportsScreen(),
+                      ),
                     ),
                   ),
                 // Płachty ogląda każdy zatwierdzony użytkownik (maszynista
@@ -598,7 +655,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: Colors.pink,
                     onTap: () => Navigator.push(
                       context,
-                      MaterialPageRoute(builder: (_) => const DutyRosterScreen()),
+                      MaterialPageRoute(
+                        builder: (_) => const DutyRosterScreen(),
+                      ),
                     ),
                   ),
                 if (canSeeReports)
@@ -608,7 +667,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: Colors.lightBlueAccent,
                     onTap: () => Navigator.push(
                       context,
-                      MaterialPageRoute(builder: (_) => const AuthorizationsScreen()),
+                      MaterialPageRoute(
+                        builder: (_) => const AuthorizationsScreen(),
+                      ),
                     ),
                   ),
                 // Podgląd WŁASNYCH autoryzacji — dla każdego zatwierdzonego
@@ -621,7 +682,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: Colors.lightBlue,
                     onTap: () => Navigator.push(
                       context,
-                      MaterialPageRoute(builder: (_) => const MyAuthorizationsScreen()),
+                      MaterialPageRoute(
+                        builder: (_) => const MyAuthorizationsScreen(),
+                      ),
                     ),
                   ),
                 if (isAdmin)
@@ -638,7 +701,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: Colors.brown.shade200,
                     onTap: () => Navigator.push(
                       context,
-                      MaterialPageRoute(builder: (_) => const ReliefPlannerScreen()),
+                      MaterialPageRoute(
+                        builder: (_) => const ReliefPlannerScreen(),
+                      ),
                     ),
                   ),
                 if (isAdmin)
@@ -648,7 +713,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: Colors.brown.shade400,
                     onTap: () => Navigator.push(
                       context,
-                      MaterialPageRoute(builder: (_) => const ReliefPlannerScreenV2()),
+                      MaterialPageRoute(
+                        builder: (_) => const ReliefPlannerScreenV2(),
+                      ),
                     ),
                   ),
                 if (isAdmin)
@@ -658,7 +725,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: Colors.amber,
                     onTap: () => Navigator.push(
                       context,
-                      MaterialPageRoute(builder: (_) => const AdminPanelScreen()),
+                      MaterialPageRoute(
+                        builder: (_) => const AdminPanelScreen(),
+                      ),
                     ),
                   ),
               ],
@@ -713,12 +782,18 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Ja', style: TextStyle(fontSize: 10, color: Colors.grey)),
+                    const Text(
+                      'Ja',
+                      style: TextStyle(fontSize: 10, color: Colors.grey),
+                    ),
                     Text(
                       appUser.displayName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ],
                 ),
@@ -741,10 +816,16 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _handoverPersonTile({required String label, String? name, String? evidenceNumber}) {
+  Widget _handoverPersonTile({
+    required String label,
+    String? name,
+    String? evidenceNumber,
+  }) {
     final hasPerson = name != null && name.isNotEmpty;
     return InkWell(
-      onTap: hasPerson ? () => _showContactActions(name, evidenceNumber ?? '') : null,
+      onTap: hasPerson
+          ? () => _showContactActions(name, evidenceNumber ?? '')
+          : null,
       borderRadius: BorderRadius.circular(6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -765,7 +846,11 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildShiftBanner(BuildContext context, Shift? activeShift, ShiftProvider shiftProvider) {
+  Widget _buildShiftBanner(
+    BuildContext context,
+    Shift? activeShift,
+    ShiftProvider shiftProvider,
+  ) {
     if (activeShift == null) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
@@ -786,7 +871,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final details = [
       'Linia ${activeShift.lineName}',
       if (activeShift.obiegNumber != null) 'Obieg ${activeShift.obiegNumber}',
-      if (activeShift.trainNumber != null) 'Pociąg ${activeShift.trainNumber}',
+      if (shiftProvider.currentTrainNumber != null)
+        'Pociąg ${shiftProvider.currentTrainNumber}',
     ].join(' · ');
 
     return Container(
@@ -805,8 +891,13 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Na służbie',
-                    style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
+                const Text(
+                  'Na służbie',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: Colors.green,
+                  ),
+                ),
                 Text(details, style: const TextStyle(fontSize: 12)),
                 Text(
                   'Od ${DateFormat('HH:mm').format(activeShift.startedAt)}',

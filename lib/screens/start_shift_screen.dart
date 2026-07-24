@@ -8,6 +8,8 @@ import '../providers/auth_provider.dart';
 import '../providers/schedule_provider.dart';
 import '../providers/shift_provider.dart';
 import '../services/crew_roster_sync_service.dart';
+import '../utils/crew_roster_matching.dart';
+import '../utils/roster_codes.dart';
 import 'shift_checklist_gate_screen.dart';
 
 class StartShiftScreen extends StatefulWidget {
@@ -54,45 +56,42 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
 
     for (final line in schedule.lines) {
       if (!mounted) return;
-      final roster = await crewSync.get(line: line.name, date: dateKey).catchError((_) => null);
+      final roster = await crewSync
+          .get(line: line.name, date: dateKey)
+          .catchError((_) => null);
       if (roster == null) continue;
 
-      for (final team in roster.teams) {
-        final shifts = [team.shift1, team.shift2, team.shift3];
-        final assigned = shifts.any((s) =>
-            s.machinistEvidenceNumber == appUser.serviceNumber ||
-            s.traineeEvidenceNumber == appUser.serviceNumber);
-        if (!assigned) continue;
+      final team = findTeamForServiceNumber(roster, appUser.serviceNumber);
+      if (team == null) continue;
 
-        if (!mounted) return;
-        setState(() {
-          _lineId = line.id;
-          _prefilledFromRoster = true;
-        });
-        await schedule.selectLine(line.id!);
-        if (!mounted) return;
-        if (_isDriver) await schedule.selectDayType(_dayType);
-        if (!mounted) return;
+      if (!mounted) return;
+      setState(() {
+        _lineId = line.id;
+        _prefilledFromRoster = true;
+      });
+      await schedule.selectLine(line.id!);
+      if (!mounted) return;
+      if (_isDriver) await schedule.selectDayType(_dayType);
+      if (!mounted) return;
 
-        final code = team.obiegAndTrain;
-        if (RegExp(r'^\d{5}$').hasMatch(code)) {
-          final obiegRaw = code.substring(0, 2);
-          final obiegStripped = int.parse(obiegRaw).toString();
-          final trainNumber = code.substring(2);
-          String? matchedObieg;
-          for (final o in schedule.obiegNumbers) {
-            if (o.obiegNumber == obiegRaw || o.obiegNumber == obiegStripped) {
-              matchedObieg = o.obiegNumber;
-              break;
-            }
+      final code = team.obiegAndTrain;
+      if (RegExp(r'^\d{5}$').hasMatch(code)) {
+        final obiegRaw = obiegPart(code);
+        final obiegStripped = int.parse(obiegRaw).toString();
+        final trainNumber = trainPart(code);
+        String? matchedObieg;
+        for (final o in schedule.obiegNumbers) {
+          if (o.obiegNumber == obiegRaw || o.obiegNumber == obiegStripped) {
+            matchedObieg = o.obiegNumber;
+            break;
           }
-          setState(() {
-            if (matchedObieg != null) _obiegNumber = matchedObieg;
-            _trainNumberController.text = trainNumber;
-          });
         }
-        return;
+        setState(() {
+          if (matchedObieg != null) _obiegNumber = matchedObieg;
+          _trainNumberController.text = trainNumber;
+        });
       }
+      return;
     }
   }
 
@@ -102,7 +101,8 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
     super.dispose();
   }
 
-  UserRole get _accountRole => context.read<AuthProvider>().appUser?.role ?? UserRole.maszynista;
+  UserRole get _accountRole =>
+      context.read<AuthProvider>().appUser?.role ?? UserRole.maszynista;
 
   /// Instruktor bywa danego dnia maszynistą, a administrator powinien móc
   /// przetestować obie ścieżki — dlatego dla tych kont pokazujemy wybór roli
@@ -112,7 +112,11 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
       case UserRole.instruktor:
         return [UserRole.instruktor, UserRole.maszynista];
       case UserRole.administrator:
-        return [UserRole.administrator, UserRole.maszynista, UserRole.instruktor];
+        return [
+          UserRole.administrator,
+          UserRole.maszynista,
+          UserRole.instruktor,
+        ];
       case UserRole.maszynista:
       case UserRole.starszyMaszynista:
         return const [];
@@ -122,7 +126,8 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
   UserRole get _effectiveRole => _actingRole ?? _accountRole;
 
   bool get _isDriver =>
-      _effectiveRole == UserRole.maszynista || _effectiveRole == UserRole.starszyMaszynista;
+      _effectiveRole == UserRole.maszynista ||
+      _effectiveRole == UserRole.starszyMaszynista;
 
   Future<void> _onLineChanged(ScheduleProvider schedule, int? lineId) async {
     if (lineId == null) return;
@@ -135,7 +140,10 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _onDayTypeChanged(ScheduleProvider schedule, DayType? dayType) async {
+  Future<void> _onDayTypeChanged(
+    ScheduleProvider schedule,
+    DayType? dayType,
+  ) async {
     if (dayType == null) return;
     setState(() {
       _dayType = dayType;
@@ -204,6 +212,7 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
       dayTypeCode: isDriver ? _dayType.code : null,
       obiegNumber: isDriver ? _obiegNumber : null,
       trainNumber: isDriver ? _trainNumberController.text.trim() : null,
+      serviceNumber: isDriver ? appUser.serviceNumber : null,
       preChecklistDone: checklistResult?['done'],
       preChecklistTotal: checklistResult?['total'],
     );
@@ -215,7 +224,9 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
       Navigator.pop(context);
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(shift.errorMessage ?? 'Nie udało się rozpocząć służby')),
+        SnackBar(
+          content: Text(shift.errorMessage ?? 'Nie udało się rozpocząć służby'),
+        ),
       );
     }
   }
@@ -258,10 +269,14 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
             ],
             if (selectableRoles.isNotEmpty) ...[
               DropdownButtonFormField<UserRole>(
-                decoration: const InputDecoration(labelText: 'Dzisiaj pełnię funkcję'),
+                decoration: const InputDecoration(
+                  labelText: 'Dzisiaj pełnię funkcję',
+                ),
                 initialValue: _effectiveRole,
                 items: selectableRoles
-                    .map((r) => DropdownMenuItem(value: r, child: Text(r.label)))
+                    .map(
+                      (r) => DropdownMenuItem(value: r, child: Text(r.label)),
+                    )
                     .toList(),
                 onChanged: (role) => _onRoleChanged(schedule, role),
               ),
@@ -271,7 +286,9 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
               decoration: const InputDecoration(labelText: 'Linia'),
               initialValue: _lineId,
               items: schedule.lines
-                  .map((l) => DropdownMenuItem(value: l.id, child: Text(l.name)))
+                  .map(
+                    (l) => DropdownMenuItem(value: l.id, child: Text(l.name)),
+                  )
                   .toList(),
               onChanged: (lineId) => _onLineChanged(schedule, lineId),
               validator: (v) => v == null ? 'Wybierz linię' : null,
@@ -283,10 +300,12 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
                 initialValue: _dayType,
                 isExpanded: true,
                 items: DayType.values
-                    .map((d) => DropdownMenuItem(
-                          value: d,
-                          child: Text(d.label, overflow: TextOverflow.ellipsis),
-                        ))
+                    .map(
+                      (d) => DropdownMenuItem(
+                        value: d,
+                        child: Text(d.label, overflow: TextOverflow.ellipsis),
+                      ),
+                    )
                     .toList(),
                 onChanged: (dayType) => _onDayTypeChanged(schedule, dayType),
               ),
@@ -295,9 +314,16 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
                 decoration: const InputDecoration(labelText: 'Obieg'),
                 initialValue: _obiegNumber,
                 items: schedule.obiegNumbers
-                    .map((o) => DropdownMenuItem(value: o.obiegNumber, child: Text(o.obiegNumber)))
+                    .map(
+                      (o) => DropdownMenuItem(
+                        value: o.obiegNumber,
+                        child: Text(o.obiegNumber),
+                      ),
+                    )
                     .toList(),
-                onChanged: _lineId == null ? null : (v) => setState(() => _obiegNumber = v),
+                onChanged: _lineId == null
+                    ? null
+                    : (v) => setState(() => _obiegNumber = v),
                 validator: (v) => v == null ? 'Wybierz obieg' : null,
               ),
               const SizedBox(height: 16),
@@ -305,14 +331,18 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
                 controller: _trainNumberController,
                 decoration: const InputDecoration(labelText: 'Numer pociągu'),
                 keyboardType: TextInputType.number,
-                validator: (v) => (v == null || v.trim().isEmpty) ? 'Podaj numer pociągu' : null,
+                validator: (v) => (v == null || v.trim().isEmpty)
+                    ? 'Podaj numer pociągu'
+                    : null,
               ),
             ],
             const SizedBox(height: 24),
             FilledButton.icon(
               onPressed: (_lineId == null || _isStarting) ? null : _start,
               icon: const Icon(Icons.play_circle_fill),
-              label: Text(_isStarting ? 'Rozpoczynanie...' : 'Dalej: checklista'),
+              label: Text(
+                _isStarting ? 'Rozpoczynanie...' : 'Dalej: checklista',
+              ),
             ),
           ],
         ),

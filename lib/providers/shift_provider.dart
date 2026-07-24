@@ -1,28 +1,68 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 
 import '../data/repositories/departure_confirmation_repository.dart';
 import '../data/repositories/incident_repository.dart';
 import '../data/repositories/shift_repository.dart';
+import '../models/crew_roster.dart';
 import '../models/incident.dart';
 import '../models/shift.dart';
 import '../models/user_role.dart';
+import '../services/crew_roster_sync_service.dart';
+import '../utils/crew_roster_matching.dart';
+import '../utils/roster_codes.dart';
 
 class ShiftProvider extends ChangeNotifier {
   final _repository = ShiftRepository();
   final _confirmationRepo = DepartureConfirmationRepository();
   final _incidentRepo = IncidentRepository();
+  final _crewRosterSync = CrewRosterSyncService();
   static final _timeFormat = DateFormat('HH:mm:ss');
+  static final _dateFormat = DateFormat('yyyy-MM-dd');
 
   Shift? activeShift;
   bool isLoading = false;
   String? errorMessage;
+
+  StreamSubscription<CrewRoster?>? _rosterSub;
+  String? _liveTrainNumber;
+
+  /// Aktualny numer pociągu drużyny tej osoby na dzisiejszej (żywej)
+  /// płachcie — a nie ten zamrożony na dokumencie służby przy jej
+  /// rozpoczęciu (patrz Shift.trainNumber). Dzięki temu zmiana numeru przez
+  /// instruktora w trakcie służby jest widoczna od razu, bez kończenia i
+  /// ponownego rozpoczynania służby. Spada do zamrożonej wartości, gdy nie
+  /// da się dopasować drużyny na żywo (np. brak numeru służbowego na
+  /// płachcie, płachta jeszcze nie doczytana).
+  String? get currentTrainNumber =>
+      _liveTrainNumber ?? activeShift?.trainNumber;
+
+  void _watchRoster(Shift? shift) {
+    _rosterSub?.cancel();
+    _rosterSub = null;
+    _liveTrainNumber = null;
+    final serviceNumber = shift?.serviceNumber;
+    if (shift == null || serviceNumber == null || serviceNumber.isEmpty) return;
+    _rosterSub = _crewRosterSync
+        .watch(line: shift.lineName, date: _dateFormat.format(shift.startedAt))
+        .listen((roster) {
+          final team = roster == null
+              ? null
+              : findTeamForServiceNumber(roster, serviceNumber);
+          final train = team == null ? '' : trainPart(team.obiegAndTrain);
+          _liveTrainNumber = train.isEmpty ? null : train;
+          notifyListeners();
+        });
+  }
 
   Future<void> loadActiveShift(String uid) async {
     isLoading = true;
     notifyListeners();
     try {
       activeShift = await _repository.getActiveShiftForUser(uid);
+      _watchRoster(activeShift);
     } catch (e) {
       errorMessage = 'Nie udało się wczytać aktywnej służby';
     }
@@ -39,6 +79,7 @@ class ShiftProvider extends ChangeNotifier {
     String? dayTypeCode,
     String? obiegNumber,
     String? trainNumber,
+    String? serviceNumber,
     int? preChecklistDone,
     int? preChecklistTotal,
   }) async {
@@ -53,10 +94,12 @@ class ShiftProvider extends ChangeNotifier {
         dayTypeCode: dayTypeCode,
         obiegNumber: obiegNumber,
         trainNumber: trainNumber,
+        serviceNumber: serviceNumber,
         preChecklistDone: preChecklistDone,
         preChecklistTotal: preChecklistTotal,
       );
       activeShift = await _repository.getShift(id);
+      _watchRoster(activeShift);
       notifyListeners();
       return true;
     } catch (e) {
@@ -75,31 +118,37 @@ class ShiftProvider extends ChangeNotifier {
     if (shift == null) return null;
     errorMessage = null;
     try {
-      final confirmations = await _confirmationRepo.getConfirmationsForShift(shift.id);
+      final confirmations = await _confirmationRepo.getConfirmationsForShift(
+        shift.id,
+      );
       final departures = confirmations
-          .map((c) => ShiftDeparture(
-                stationName: c.stationName,
-                scheduledLabel: _timeFormat.format(
-                  DateTime(2000).add(
-                    Duration(seconds: (c.actualSeconds - c.deltaSeconds) % 86400),
-                  ),
+          .map(
+            (c) => ShiftDeparture(
+              stationName: c.stationName,
+              scheduledLabel: _timeFormat.format(
+                DateTime(2000).add(
+                  Duration(seconds: (c.actualSeconds - c.deltaSeconds) % 86400),
                 ),
-                actualLabel: _timeFormat.format(
-                  DateTime(2000).add(Duration(seconds: c.actualSeconds % 86400)),
-                ),
-                deltaSeconds: c.deltaSeconds,
-              ))
+              ),
+              actualLabel: _timeFormat.format(
+                DateTime(2000).add(Duration(seconds: c.actualSeconds % 86400)),
+              ),
+              deltaSeconds: c.deltaSeconds,
+            ),
+          )
           .toList();
 
       final localIncidents = await _incidentRepo.getIncidentsForShift(shift.id);
       final incidents = localIncidents
-          .map((i) => ShiftIncidentSummary(
-                categoryLabel: i.category.label,
-                severityLabel: i.severity.label,
-                location: i.location,
-                description: i.description,
-                timestamp: i.timestamp,
-              ))
+          .map(
+            (i) => ShiftIncidentSummary(
+              categoryLabel: i.category.label,
+              severityLabel: i.severity.label,
+              location: i.location,
+              description: i.description,
+              timestamp: i.timestamp,
+            ),
+          )
           .toList();
 
       await _repository.endShift(
@@ -112,6 +161,7 @@ class ShiftProvider extends ChangeNotifier {
       );
       final ended = await _repository.getShift(shift.id);
       activeShift = null;
+      _watchRoster(null);
       notifyListeners();
       return ended;
     } catch (e) {
@@ -119,5 +169,11 @@ class ShiftProvider extends ChangeNotifier {
       notifyListeners();
       return null;
     }
+  }
+
+  @override
+  void dispose() {
+    _rosterSub?.cancel();
+    super.dispose();
   }
 }

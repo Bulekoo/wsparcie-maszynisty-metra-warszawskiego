@@ -22,10 +22,12 @@ class RollingStockLogbooksScreen extends StatefulWidget {
   const RollingStockLogbooksScreen({super.key});
 
   @override
-  State<RollingStockLogbooksScreen> createState() => _RollingStockLogbooksScreenState();
+  State<RollingStockLogbooksScreen> createState() =>
+      _RollingStockLogbooksScreenState();
 }
 
-class _RollingStockLogbooksScreenState extends State<RollingStockLogbooksScreen> {
+class _RollingStockLogbooksScreenState
+    extends State<RollingStockLogbooksScreen> {
   late Future<_LogbooksOverview> _future;
 
   @override
@@ -39,11 +41,17 @@ class _RollingStockLogbooksScreenState extends State<RollingStockLogbooksScreen>
     final faults = await IncidentSyncService().fetchAllRollingStockFaults();
     final openByTrain = <String, int>{};
     for (final trainNumber in trains.map((t) => t.number)) {
-      final entries = faults.where((f) => f.trainNumber == trainNumber).toList();
-      final resolvedIds =
-          entries.where((e) => e.isResolution).map((e) => e.resolvesIncidentId).whereType<String>().toSet();
-      final openCount =
-          entries.where((e) => !e.isResolution && !resolvedIds.contains(e.firestoreId)).length;
+      final entries = faults
+          .where((f) => f.trainNumber == trainNumber)
+          .toList();
+      final resolvedIds = entries
+          .where((e) => e.isResolution)
+          .map((e) => e.resolvesIncidentId)
+          .whereType<String>()
+          .toSet();
+      final openCount = entries
+          .where((e) => !e.isResolution && !resolvedIds.contains(e.firestoreId))
+          .length;
       openByTrain[trainNumber] = openCount;
     }
     return _LogbooksOverview(trains: trains, openCountByTrain: openByTrain);
@@ -53,7 +61,8 @@ class _RollingStockLogbooksScreenState extends State<RollingStockLogbooksScreen>
   Widget build(BuildContext context) {
     final appUser = context.watch<AuthProvider>().appUser;
     final isInstructorOrAdmin =
-        appUser?.role == UserRole.instruktor || appUser?.role == UserRole.administrator;
+        appUser?.role == UserRole.instruktor ||
+        appUser?.role == UserRole.administrator;
 
     if (!isInstructorOrAdmin) {
       return const _MyTrainLogbook();
@@ -68,7 +77,9 @@ class _RollingStockLogbooksScreenState extends State<RollingStockLogbooksScreen>
             return const Center(child: CircularProgressIndicator());
           }
           if (snapshot.hasError) {
-            return const Center(child: Text('Nie udało się wczytać zestawienia taboru'));
+            return const Center(
+              child: Text('Nie udało się wczytać zestawienia taboru'),
+            );
           }
           final overview = snapshot.data!;
           return ListView.builder(
@@ -78,8 +89,9 @@ class _RollingStockLogbooksScreenState extends State<RollingStockLogbooksScreen>
               final openCount = overview.openCountByTrain[train.number] ?? 0;
               return ListTile(
                 leading: CircleAvatar(
-                  backgroundColor:
-                      openCount > 0 ? Colors.red.withValues(alpha: 0.2) : Colors.green.withValues(alpha: 0.15),
+                  backgroundColor: openCount > 0
+                      ? Colors.red.withValues(alpha: 0.2)
+                      : Colors.green.withValues(alpha: 0.15),
                   child: Icon(
                     openCount > 0 ? Icons.error_outline : Icons.check,
                     color: openCount > 0 ? Colors.red : Colors.green,
@@ -87,12 +99,18 @@ class _RollingStockLogbooksScreenState extends State<RollingStockLogbooksScreen>
                   ),
                 ),
                 title: Text('Skład ${train.number}'),
-                subtitle: Text(FleetModelGroup.knownLabels[train.modelGroup] ?? train.modelGroup),
+                subtitle: Text(
+                  FleetModelGroup.knownLabels[train.modelGroup] ??
+                      train.modelGroup,
+                ),
                 trailing: openCount > 0
                     ? Chip(
                         label: Text('$openCount otwarte'),
                         backgroundColor: Colors.red.withValues(alpha: 0.15),
-                        labelStyle: const TextStyle(fontSize: 11, color: Colors.red),
+                        labelStyle: const TextStyle(
+                          fontSize: 11,
+                          color: Colors.red,
+                        ),
                       )
                     : null,
                 onTap: () => Navigator.push(
@@ -128,7 +146,7 @@ class _MyTrainLogbook extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final shiftProvider = context.watch<ShiftProvider>();
-    final trainNumber = shiftProvider.activeShift?.trainNumber;
+    final trainNumber = shiftProvider.currentTrainNumber;
 
     if (trainNumber == null || trainNumber.isEmpty) {
       return Scaffold(
@@ -149,7 +167,9 @@ class _MyTrainLogbook extends StatelessWidget {
       future: _findTrain(trainNumber),
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
-          return const Scaffold(body: Center(child: CircularProgressIndicator()));
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
         }
         final train = snapshot.data;
         return TrainLogbookScreen(

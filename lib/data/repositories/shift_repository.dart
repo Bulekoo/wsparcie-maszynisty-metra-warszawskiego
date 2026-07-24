@@ -11,7 +11,8 @@ class ShiftRepository {
   // ShiftProvider, co pozwala go złapać istniejącą obsługą try/catch.
   FirebaseFirestore get _firestore => FirebaseFirestore.instance;
 
-  CollectionReference<Map<String, dynamic>> get _collection => _firestore.collection('shifts');
+  CollectionReference<Map<String, dynamic>> get _collection =>
+      _firestore.collection('shifts');
 
   Future<String> startShift({
     required String uid,
@@ -22,6 +23,7 @@ class ShiftRepository {
     String? dayTypeCode,
     String? obiegNumber,
     String? trainNumber,
+    String? serviceNumber,
     int? preChecklistDone,
     int? preChecklistTotal,
   }) async {
@@ -34,6 +36,7 @@ class ShiftRepository {
       'dayTypeCode': dayTypeCode,
       'obiegNumber': obiegNumber,
       'trainNumber': trainNumber,
+      'serviceNumber': serviceNumber,
       'status': ShiftStatus.active.code,
       'startedAt': FieldValue.serverTimestamp(),
       'endedAt': null,
@@ -62,7 +65,8 @@ class ShiftRepository {
       'incidents': incidents.map((i) => i.toMap()).toList(),
       'postChecklistDone': postChecklistDone,
       'postChecklistTotal': postChecklistTotal,
-      if (instructorNotes != null && instructorNotes.isNotEmpty) 'instructorNotes': instructorNotes,
+      if (instructorNotes != null && instructorNotes.isNotEmpty)
+        'instructorNotes': instructorNotes,
     });
   }
 
@@ -77,8 +81,10 @@ class ShiftRepository {
   }
 
   Future<List<Shift>> getShiftsForUser(String uid) async {
-    final snap =
-        await _collection.where('uid', isEqualTo: uid).orderBy('startedAt', descending: true).get();
+    final snap = await _collection
+        .where('uid', isEqualTo: uid)
+        .orderBy('startedAt', descending: true)
+        .get();
     return snap.docs.map((d) => Shift.fromMap(d.id, d.data())).toList();
   }
 
@@ -100,7 +106,9 @@ class ShiftRepository {
   /// pokazania instruktorowi, kto jest teraz aktywny na zmianie (patrz
   /// AuthorizationsScreen).
   Future<List<Shift>> getAllActiveShifts() async {
-    final snap = await _collection.where('status', isEqualTo: ShiftStatus.active.code).get();
+    final snap = await _collection
+        .where('status', isEqualTo: ShiftStatus.active.code)
+        .get();
     return snap.docs.map((d) => Shift.fromMap(d.id, d.data())).toList();
   }
 }

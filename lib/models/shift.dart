@@ -7,8 +7,10 @@ enum ShiftStatus { active, ended }
 extension ShiftStatusCode on ShiftStatus {
   String get code => name;
 
-  static ShiftStatus fromCode(String? code) =>
-      ShiftStatus.values.firstWhere((s) => s.code == code, orElse: () => ShiftStatus.active);
+  static ShiftStatus fromCode(String? code) => ShiftStatus.values.firstWhere(
+    (s) => s.code == code,
+    orElse: () => ShiftStatus.active,
+  );
 }
 
 class ShiftDeparture {
@@ -25,18 +27,18 @@ class ShiftDeparture {
   });
 
   Map<String, dynamic> toMap() => {
-        'stationName': stationName,
-        'scheduledLabel': scheduledLabel,
-        'actualLabel': actualLabel,
-        'deltaSeconds': deltaSeconds,
-      };
+    'stationName': stationName,
+    'scheduledLabel': scheduledLabel,
+    'actualLabel': actualLabel,
+    'deltaSeconds': deltaSeconds,
+  };
 
   factory ShiftDeparture.fromMap(Map<String, dynamic> map) => ShiftDeparture(
-        stationName: map['stationName'] as String? ?? '',
-        scheduledLabel: map['scheduledLabel'] as String?,
-        actualLabel: map['actualLabel'] as String? ?? '',
-        deltaSeconds: (map['deltaSeconds'] as num?)?.toInt() ?? 0,
-      );
+    stationName: map['stationName'] as String? ?? '',
+    scheduledLabel: map['scheduledLabel'] as String?,
+    actualLabel: map['actualLabel'] as String? ?? '',
+    deltaSeconds: (map['deltaSeconds'] as num?)?.toInt() ?? 0,
+  );
 }
 
 class ShiftIncidentSummary {
@@ -55,19 +57,22 @@ class ShiftIncidentSummary {
   });
 
   Map<String, dynamic> toMap() => {
-        'categoryLabel': categoryLabel,
-        'severityLabel': severityLabel,
-        'location': location,
-        'description': description,
-        'timestamp': timestamp.toIso8601String(),
-      };
+    'categoryLabel': categoryLabel,
+    'severityLabel': severityLabel,
+    'location': location,
+    'description': description,
+    'timestamp': timestamp.toIso8601String(),
+  };
 
-  factory ShiftIncidentSummary.fromMap(Map<String, dynamic> map) => ShiftIncidentSummary(
+  factory ShiftIncidentSummary.fromMap(Map<String, dynamic> map) =>
+      ShiftIncidentSummary(
         categoryLabel: map['categoryLabel'] as String? ?? '',
         severityLabel: map['severityLabel'] as String? ?? '',
         location: map['location'] as String? ?? '',
         description: map['description'] as String? ?? '',
-        timestamp: DateTime.tryParse(map['timestamp'] as String? ?? '') ?? DateTime.now(),
+        timestamp:
+            DateTime.tryParse(map['timestamp'] as String? ?? '') ??
+            DateTime.now(),
       );
 }
 
@@ -81,6 +86,12 @@ class Shift {
   final String? dayTypeCode;
   final String? obiegNumber;
   final String? trainNumber;
+
+  /// Numer służbowy zamrożony przy rozpoczęciu służby — używany do
+  /// dopasowania drużyny na żywej płachcie (patrz
+  /// ShiftProvider.currentTrainNumber), żeby zmiana numeru pociągu przez
+  /// instruktora była widoczna od razu, bez kończenia i zaczynania służby.
+  final String? serviceNumber;
   final ShiftStatus status;
   final DateTime startedAt;
   final DateTime? endedAt;
@@ -108,6 +119,7 @@ class Shift {
     this.dayTypeCode,
     this.obiegNumber,
     this.trainNumber,
+    this.serviceNumber,
     required this.status,
     required this.startedAt,
     this.endedAt,
@@ -121,28 +133,29 @@ class Shift {
   });
 
   factory Shift.fromMap(String id, Map<String, dynamic> map) => Shift(
-        id: id,
-        uid: map['uid'] as String? ?? '',
-        driverName: map['driverName'] as String? ?? '',
-        role: UserRoleCode.fromCode(map['role'] as String?),
-        lineId: (map['lineId'] as num?)?.toInt() ?? 0,
-        lineName: map['lineName'] as String? ?? '',
-        dayTypeCode: map['dayTypeCode'] as String?,
-        obiegNumber: map['obiegNumber'] as String?,
-        trainNumber: map['trainNumber'] as String?,
-        status: ShiftStatusCode.fromCode(map['status'] as String?),
-        startedAt: (map['startedAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
-        endedAt: (map['endedAt'] as Timestamp?)?.toDate(),
-        preChecklistDone: (map['preChecklistDone'] as num?)?.toInt(),
-        preChecklistTotal: (map['preChecklistTotal'] as num?)?.toInt(),
-        postChecklistDone: (map['postChecklistDone'] as num?)?.toInt(),
-        postChecklistTotal: (map['postChecklistTotal'] as num?)?.toInt(),
-        departures: ((map['departures'] as List<dynamic>?) ?? [])
-            .map((d) => ShiftDeparture.fromMap(d as Map<String, dynamic>))
-            .toList(),
-        incidents: ((map['incidents'] as List<dynamic>?) ?? [])
-            .map((i) => ShiftIncidentSummary.fromMap(i as Map<String, dynamic>))
-            .toList(),
-        instructorNotes: map['instructorNotes'] as String?,
-      );
+    id: id,
+    uid: map['uid'] as String? ?? '',
+    driverName: map['driverName'] as String? ?? '',
+    role: UserRoleCode.fromCode(map['role'] as String?),
+    lineId: (map['lineId'] as num?)?.toInt() ?? 0,
+    lineName: map['lineName'] as String? ?? '',
+    dayTypeCode: map['dayTypeCode'] as String?,
+    obiegNumber: map['obiegNumber'] as String?,
+    trainNumber: map['trainNumber'] as String?,
+    serviceNumber: map['serviceNumber'] as String?,
+    status: ShiftStatusCode.fromCode(map['status'] as String?),
+    startedAt: (map['startedAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+    endedAt: (map['endedAt'] as Timestamp?)?.toDate(),
+    preChecklistDone: (map['preChecklistDone'] as num?)?.toInt(),
+    preChecklistTotal: (map['preChecklistTotal'] as num?)?.toInt(),
+    postChecklistDone: (map['postChecklistDone'] as num?)?.toInt(),
+    postChecklistTotal: (map['postChecklistTotal'] as num?)?.toInt(),
+    departures: ((map['departures'] as List<dynamic>?) ?? [])
+        .map((d) => ShiftDeparture.fromMap(d as Map<String, dynamic>))
+        .toList(),
+    incidents: ((map['incidents'] as List<dynamic>?) ?? [])
+        .map((i) => ShiftIncidentSummary.fromMap(i as Map<String, dynamic>))
+        .toList(),
+    instructorNotes: map['instructorNotes'] as String?,
+  );
 }
