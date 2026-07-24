@@ -786,12 +786,20 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
                           },
                         ),
                       )
-                    : SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: SingleChildScrollView(
-                          padding: const EdgeInsets.all(8),
-                          child: _buildCrewColumn(teams),
-                        ),
+                    : LayoutBuilder(
+                        builder: (context, constraints) {
+                          final shiftColWidth = math.max(
+                            _shiftColWidth,
+                            (constraints.maxWidth - 16 - _teamColWidth) / 3,
+                          );
+                          return SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.all(8),
+                              child: _buildCrewColumn(teams, shiftColWidth: shiftColWidth),
+                            ),
+                          );
+                        },
                       ),
           ),
         ],
@@ -862,15 +870,19 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     );
   }
 
-  Widget _buildCrewColumn(List<CrewTeam> teams) {
-    final totalWidth = _teamColWidth + _shiftColWidth * 3;
+  // [shiftColWidth] domyślnie to sztywna szerokość kolumny w podzielonym
+  // widoku ([_splitColumns]); w widoku jednokolumnowym wywołujący przekazuje
+  // szerokość wyliczoną z dostępnego miejsca, żeby płachta wypełniała cały
+  // ekran zamiast zostawiać puste marginesy po bokach.
+  Widget _buildCrewColumn(List<CrewTeam> teams, {double shiftColWidth = _shiftColWidth}) {
+    final totalWidth = _teamColWidth + shiftColWidth * 3;
     return SizedBox(
       width: totalWidth,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _crewSheetHeaderRow(),
-          for (final team in teams) _crewSheetTeamRow(team),
+          _crewSheetHeaderRow(shiftColWidth: shiftColWidth),
+          for (final team in teams) _crewSheetTeamRow(team, shiftColWidth: shiftColWidth),
         ],
       ),
     );
@@ -878,16 +890,16 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
 
   static const _headerStyle = TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey);
 
-  Widget _crewSheetHeaderRow() {
+  Widget _crewSheetHeaderRow({double shiftColWidth = _shiftColWidth}) {
     return Container(
       height: _headerRowHeight,
       decoration: BoxDecoration(border: Border(bottom: BorderSide(color: Colors.grey.shade600))),
-      child: const Row(
+      child: Row(
         children: [
-          SizedBox(width: _teamColWidth, child: Center(child: Text('Drużyna', style: _headerStyle))),
-          SizedBox(width: _shiftColWidth, child: Center(child: Text('Zmiana I', style: _headerStyle))),
-          SizedBox(width: _shiftColWidth, child: Center(child: Text('Zmiana II', style: _headerStyle))),
-          SizedBox(width: _shiftColWidth, child: Center(child: Text('Zmiana III', style: _headerStyle))),
+          const SizedBox(width: _teamColWidth, child: Center(child: Text('Drużyna', style: _headerStyle))),
+          SizedBox(width: shiftColWidth, child: const Center(child: Text('Zmiana I', style: _headerStyle))),
+          SizedBox(width: shiftColWidth, child: const Center(child: Text('Zmiana II', style: _headerStyle))),
+          SizedBox(width: shiftColWidth, child: const Center(child: Text('Zmiana III', style: _headerStyle))),
         ],
       ),
     );
@@ -907,7 +919,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     if (confirmed == true) await _deleteTeam(team);
   }
 
-  Widget _crewSheetTeamRow(CrewTeam team) {
+  Widget _crewSheetTeamRow(CrewTeam team, {double shiftColWidth = _shiftColWidth}) {
     return Container(
       height: _teamRowHeight,
       decoration: BoxDecoration(border: Border(bottom: BorderSide(color: Colors.grey.shade800))),
@@ -938,9 +950,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
               ),
             ),
           ),
-          _crewSheetShiftCell(team, 1),
-          _crewSheetShiftCell(team, 2),
-          _crewSheetShiftCell(team, 3),
+          _crewSheetShiftCell(team, 1, shiftColWidth: shiftColWidth),
+          _crewSheetShiftCell(team, 2, shiftColWidth: shiftColWidth),
+          _crewSheetShiftCell(team, 3, shiftColWidth: shiftColWidth),
         ],
       ),
     );
@@ -962,7 +974,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     return context.read<DirectoryProvider>().findByEvidenceNumber(evidenceNumber)?.isTrainee ?? false;
   }
 
-  Widget _crewSheetShiftCell(CrewTeam team, int shiftNumber) {
+  Widget _crewSheetShiftCell(CrewTeam team, int shiftNumber, {double shiftColWidth = _shiftColWidth}) {
     final shift = switch (shiftNumber) {
       1 => team.shift1,
       2 => team.shift2,
@@ -1027,7 +1039,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     );
 
     return SizedBox(
-      width: _shiftColWidth,
+      width: shiftColWidth,
       child: DragTarget<_CrewDragPayload>(
         onWillAcceptWithDetails: (details) =>
             _canEdit && (details.data.teamId != team.id || details.data.shift != shiftNumber),
@@ -1140,12 +1152,20 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
                     },
                   ),
                 )
-              : SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(8),
-                    child: _buildStationColumn(stations),
-                  ),
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    final shiftColWidth = math.max(
+                      _shiftColWidth,
+                      (constraints.maxWidth - 16 - _teamColWidth) / 3,
+                    );
+                    return SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.all(8),
+                        child: _buildStationColumn(stations, shiftColWidth: shiftColWidth),
+                      ),
+                    );
+                  },
                 ),
       floatingActionButton: _canEdit
           ? Row(
@@ -1192,36 +1212,36 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     );
   }
 
-  Widget _buildStationColumn(List<ReliefStation> stations) {
-    final totalWidth = _teamColWidth + _shiftColWidth * 3;
+  Widget _buildStationColumn(List<ReliefStation> stations, {double shiftColWidth = _shiftColWidth}) {
+    final totalWidth = _teamColWidth + shiftColWidth * 3;
     return SizedBox(
       width: totalWidth,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _stationSheetHeaderRow(),
-          for (final station in stations) _stationSheetRow(station),
+          _stationSheetHeaderRow(shiftColWidth: shiftColWidth),
+          for (final station in stations) _stationSheetRow(station, shiftColWidth: shiftColWidth),
         ],
       ),
     );
   }
 
-  Widget _stationSheetHeaderRow() {
+  Widget _stationSheetHeaderRow({double shiftColWidth = _shiftColWidth}) {
     return Container(
       height: _headerRowHeight,
       decoration: BoxDecoration(border: Border(bottom: BorderSide(color: Colors.grey.shade600))),
-      child: const Row(
+      child: Row(
         children: [
-          SizedBox(width: _teamColWidth, child: Center(child: Text('Stacja', style: _headerStyle))),
-          SizedBox(width: _shiftColWidth, child: Center(child: Text('Zmiana I', style: _headerStyle))),
-          SizedBox(width: _shiftColWidth, child: Center(child: Text('Zmiana II', style: _headerStyle))),
-          SizedBox(width: _shiftColWidth, child: Center(child: Text('Zmiana III', style: _headerStyle))),
+          const SizedBox(width: _teamColWidth, child: Center(child: Text('Stacja', style: _headerStyle))),
+          SizedBox(width: shiftColWidth, child: const Center(child: Text('Zmiana I', style: _headerStyle))),
+          SizedBox(width: shiftColWidth, child: const Center(child: Text('Zmiana II', style: _headerStyle))),
+          SizedBox(width: shiftColWidth, child: const Center(child: Text('Zmiana III', style: _headerStyle))),
         ],
       ),
     );
   }
 
-  Widget _stationSheetRow(ReliefStation station) {
+  Widget _stationSheetRow(ReliefStation station, {double shiftColWidth = _shiftColWidth}) {
     return Container(
       height: _stationRowHeight,
       decoration: BoxDecoration(border: Border(bottom: BorderSide(color: Colors.grey.shade800))),
@@ -1240,18 +1260,18 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
               ),
             ),
           ),
-          _stationSheetShiftCell(station, 1),
-          _stationSheetShiftCell(station, 2),
-          _stationSheetShiftCell(station, 3),
+          _stationSheetShiftCell(station, 1, shiftColWidth: shiftColWidth),
+          _stationSheetShiftCell(station, 2, shiftColWidth: shiftColWidth),
+          _stationSheetShiftCell(station, 3, shiftColWidth: shiftColWidth),
         ],
       ),
     );
   }
 
-  Widget _stationSheetShiftCell(ReliefStation station, int shiftNumber) {
+  Widget _stationSheetShiftCell(ReliefStation station, int shiftNumber, {double shiftColWidth = _shiftColWidth}) {
     final entries = station.entries.where((e) => e.shift == shiftNumber).toList();
     return SizedBox(
-      width: _shiftColWidth,
+      width: shiftColWidth,
       child: DragTarget<_StationDragPayload>(
         onWillAcceptWithDetails: (details) =>
             _canEdit && (details.data.stationName != station.name || details.data.shift != shiftNumber),
