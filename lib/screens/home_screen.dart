@@ -6,12 +6,14 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/crew_roster.dart';
+import '../models/line_speed_restriction.dart';
 import '../models/machinist_authorization.dart';
 import '../models/shift.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/checklist_provider.dart';
 import '../providers/directory_provider.dart';
+import '../providers/line_speed_restriction_provider.dart';
 import '../providers/shift_provider.dart';
 import '../services/admin_service.dart';
 import '../services/app_settings_service.dart';
@@ -82,6 +84,18 @@ class _HomeScreenState extends State<HomeScreen> {
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _now = DateTime.now());
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Ograniczenia dotyczą konkretnej linii — nasłuch przełącza się razem z
+    // linią aktywnej służby (albo wyłącza, gdy nikt nie jest na służbie).
+    // Sam watchLine jest no-opem, gdy linia się nie zmieniła, więc częste
+    // odpalanie tego (przy każdej zmianie ShiftProvider, nie tylko linii)
+    // jest tanie.
+    final lineName = context.read<ShiftProvider>().activeShift?.lineName;
+    context.read<LineSpeedRestrictionProvider>().watchLine(lineName);
   }
 
   /// Sprawdza WŁASNE autoryzacje względem progu ostrzeżenia ustawionego przez
@@ -435,6 +449,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
     final shiftProvider = context.watch<ShiftProvider>();
+    final restrictionProvider = context.watch<LineSpeedRestrictionProvider>();
     final appUser = auth.appUser;
     final canSeeReports =
         appUser != null &&
@@ -530,6 +545,11 @@ class _HomeScreenState extends State<HomeScreen> {
           if (_handover != null && appUser != null)
             _buildHandoverBanner(context, appUser),
           _buildShiftBanner(context, activeShift, shiftProvider),
+          if (restrictionProvider.activeRestrictions.isNotEmpty)
+            _buildActiveRestrictionsBanner(
+              context,
+              restrictionProvider.activeRestrictions,
+            ),
           Expanded(
             child: GridView(
               padding: const EdgeInsets.all(16),
@@ -923,6 +943,55 @@ class _HomeScreenState extends State<HomeScreen> {
             child: const Text('Zakończ zmianę'),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildActiveRestrictionsBanner(
+    BuildContext context,
+    List<LineSpeedRestriction> restrictions,
+  ) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.amber.withValues(alpha: 0.15),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.amber),
+      ),
+      child: InkWell(
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => const LineSpeedRestrictionsScreen(),
+          ),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(Icons.speed, color: Colors.amber),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Ograniczenia prędkości',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.amber,
+                    ),
+                  ),
+                  for (final r in restrictions)
+                    Text(
+                      'Szlak ${r.segmentCode} ${r.trackLabel} · ${r.speedKmh} km/h',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
