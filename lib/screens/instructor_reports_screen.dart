@@ -20,7 +20,8 @@ class InstructorReportsScreen extends StatefulWidget {
   const InstructorReportsScreen({super.key});
 
   @override
-  State<InstructorReportsScreen> createState() => _InstructorReportsScreenState();
+  State<InstructorReportsScreen> createState() =>
+      _InstructorReportsScreenState();
 }
 
 class _InstructorReportsScreenState extends State<InstructorReportsScreen> {
@@ -64,19 +65,6 @@ class _InstructorReportsScreenState extends State<InstructorReportsScreen> {
     await _incidentsFuture;
   }
 
-  IconData _iconFor(IncidentCategory category) {
-    switch (category) {
-      case IncidentCategory.technical:
-        return Icons.build;
-      case IncidentCategory.event:
-        return Icons.warning_amber;
-      case IncidentCategory.passenger:
-        return Icons.person;
-      case IncidentCategory.other:
-        return Icons.info;
-    }
-  }
-
   Color _colorFor(IncidentSeverity severity) {
     switch (severity) {
       case IncidentSeverity.low:
@@ -89,12 +77,18 @@ class _InstructorReportsScreenState extends State<InstructorReportsScreen> {
   }
 
   String? _trainInfo(Incident incident) {
-    if (!incident.isRollingStockFault || incident.trainNumber == null) return null;
-    final modelLabel = FleetModelGroup.knownLabels[incident.trainModelGroup] ?? incident.trainModelGroup;
+    if (!incident.isRollingStockFault || incident.trainNumber == null) {
+      return null;
+    }
+    final modelLabel =
+        FleetModelGroup.knownLabels[incident.trainModelGroup] ??
+        incident.trainModelGroup;
     final carsPart = incident.affectedCars.isNotEmpty
         ? ' · ${incident.affectedCars.length == 1 ? 'wagon' : 'wagony'} ${incident.affectedCars.join(', ')}'
         : '';
-    final faultPart = incident.faultCode != null ? ' · kategoria ${incident.faultCode}' : '';
+    final faultPart = incident.faultCode != null
+        ? ' · kategoria ${incident.faultCode}'
+        : '';
     return 'Skład ${incident.trainNumber} ($modelLabel)$carsPart$faultPart';
   }
 
@@ -121,7 +115,9 @@ class _InstructorReportsScreenState extends State<InstructorReportsScreen> {
       return const Center(child: CircularProgressIndicator());
     }
     if (shifts.isEmpty) {
-      return Center(child: Text('Brak zmian na linii ${activeShift.lineName}.'));
+      return Center(
+        child: Text('Brak zmian na linii ${activeShift.lineName}.'),
+      );
     }
     return ListView.builder(
       itemCount: shifts.length,
@@ -129,8 +125,12 @@ class _InstructorReportsScreenState extends State<InstructorReportsScreen> {
         final shift = shifts[index];
         return ListTile(
           leading: Icon(
-            shift.status == ShiftStatus.active ? Icons.play_circle : Icons.check_circle,
-            color: shift.status == ShiftStatus.active ? Colors.green : Colors.grey,
+            shift.status == ShiftStatus.active
+                ? Icons.play_circle
+                : Icons.check_circle,
+            color: shift.status == ShiftStatus.active
+                ? Colors.green
+                : Colors.grey,
           ),
           title: Text(shift.driverName),
           subtitle: Text(
@@ -143,13 +143,17 @@ class _InstructorReportsScreenState extends State<InstructorReportsScreen> {
           trailing: shift.incidents.isNotEmpty
               ? Badge(
                   label: Text('${shift.incidents.length}'),
-                  child: const Icon(Icons.report_problem, color: Colors.orangeAccent),
+                  child: const Icon(
+                    Icons.report_problem,
+                    color: Colors.orangeAccent,
+                  ),
                 )
               : null,
           onTap: () => Navigator.push(
             context,
             MaterialPageRoute(
-              builder: (_) => ShiftReportScreen(shift: shift, showDriverName: true),
+              builder: (_) =>
+                  ShiftReportScreen(shift: shift, showDriverName: true),
             ),
           ),
         );
@@ -200,8 +204,13 @@ class _InstructorReportsScreenState extends State<InstructorReportsScreen> {
               final trainInfo = _trainInfo(incident);
               return ListTile(
                 leading: CircleAvatar(
-                  backgroundColor: _colorFor(incident.severity).withValues(alpha: 0.2),
-                  child: Icon(_iconFor(incident.category), color: _colorFor(incident.severity)),
+                  backgroundColor: _colorFor(
+                    incident.severity,
+                  ).withValues(alpha: 0.2),
+                  child: Icon(
+                    incident.category.icon,
+                    color: _colorFor(incident.severity),
+                  ),
                 ),
                 title: Text(
                   '${incident.category.label}'
@@ -237,10 +246,7 @@ class _InstructorReportsScreenState extends State<InstructorReportsScreen> {
           ),
         ),
         body: TabBarView(
-          children: [
-            _buildShiftsTab(context),
-            _buildIncidentsTab(context),
-          ],
+          children: [_buildShiftsTab(context), _buildIncidentsTab(context)],
         ),
       ),
     );

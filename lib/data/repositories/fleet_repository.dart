@@ -33,7 +33,21 @@ class FleetRepository {
   Future<FleetTrain?> getTrain(String modelGroupId, String number) async {
     await _ensureLoaded();
     for (final train in _trains!) {
-      if (train.modelGroup == modelGroupId && train.number == number) return train;
+      if (train.modelGroup == modelGroupId && train.number == number) {
+        return train;
+      }
+    }
+    return null;
+  }
+
+  /// Szuka składu po samym numerze, niezależnie od serii — używane do
+  /// podpowiedzenia typu/serii na podstawie numeru pociągu z aktywnej
+  /// służby (patrz ShiftProvider.currentTrainNumber), gdzie seria nie jest
+  /// jeszcze znana.
+  Future<FleetTrain?> findTrainByNumber(String number) async {
+    await _ensureLoaded();
+    for (final train in _trains!) {
+      if (train.number == number) return train;
     }
     return null;
   }
@@ -45,7 +59,8 @@ class FleetRepository {
     _modelGroups = (data['modelGroups'] as List)
         .map((m) => FleetModelGroup.fromMap(m as Map<String, dynamic>))
         .toList();
-    _trains =
-        (data['trains'] as List).map((t) => FleetTrain.fromMap(t as Map<String, dynamic>)).toList();
+    _trains = (data['trains'] as List)
+        .map((t) => FleetTrain.fromMap(t as Map<String, dynamic>))
+        .toList();
   }
 }

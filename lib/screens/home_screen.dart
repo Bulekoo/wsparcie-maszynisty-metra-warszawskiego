@@ -27,6 +27,7 @@ import 'duty_roster_screen.dart';
 import 'incident_form_screen.dart';
 import 'incident_list_screen.dart';
 import 'instructor_reports_screen.dart';
+import 'line_speed_restrictions_screen.dart';
 import 'my_authorizations_screen.dart';
 import 'my_shifts_screen.dart';
 import 'profile_screen.dart';
@@ -582,6 +583,17 @@ class _HomeScreenState extends State<HomeScreen> {
                     context,
                     MaterialPageRoute(
                       builder: (_) => const IncidentFormScreen(),
+                    ),
+                  ),
+                ),
+                _HomeTile(
+                  icon: Icons.speed,
+                  label: 'Ograniczenia na linii',
+                  color: Colors.amber,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const LineSpeedRestrictionsScreen(),
                     ),
                   ),
                 ),

@@ -11,6 +11,7 @@ import 'providers/auth_provider.dart';
 import 'providers/checklist_provider.dart';
 import 'providers/directory_provider.dart';
 import 'providers/incident_provider.dart';
+import 'providers/line_speed_restriction_provider.dart';
 import 'providers/roster_provider.dart';
 import 'providers/schedule_provider.dart';
 import 'providers/shift_provider.dart';
@@ -34,10 +35,15 @@ class MaszynistaApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => AuthProvider()),
         ChangeNotifierProvider(create: (_) => DirectoryProvider()),
         ChangeNotifierProvider(create: (_) => ScheduleProvider()..loadLines()),
-        ChangeNotifierProvider(create: (_) => IncidentProvider()..loadIncidents()),
-        ChangeNotifierProvider(create: (_) => ChecklistProvider()..loadChecklists()),
+        ChangeNotifierProvider(
+          create: (_) => IncidentProvider()..loadIncidents(),
+        ),
+        ChangeNotifierProvider(
+          create: (_) => ChecklistProvider()..loadChecklists(),
+        ),
         ChangeNotifierProvider(create: (_) => RosterProvider()),
         ChangeNotifierProvider(create: (_) => ShiftProvider()),
+        ChangeNotifierProvider(create: (_) => LineSpeedRestrictionProvider()),
       ],
       child: MaterialApp(
         title: 'Maszynista Metra',

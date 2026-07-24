@@ -193,5 +193,25 @@ service cloud.firestore {
       allow create: if isApproved() && request.resource.data.reporterId == request.auth.uid;
       allow read, list: if isApproved();
     }
+
+    // Zgłoszenia ograniczeń prędkości na szlaku. Czyta każdy zatwierdzony
+    // użytkownik (żeby zgłaszający widział status własnego zgłoszenia, a
+    // maszyniści zbliżający się do odcinka dostali powiadomienie).
+    // Zgłoszenie instruktora/administratora trafia od razu jako
+    // 'confirmed' (aktywne); zgłoszenie kogokolwiek innego musi wejść jako
+    // 'pending' — status NIE jest zaufany po stronie klienta, tylko
+    // wymuszony tu wg PRAWDZIWEJ roli z dokumentu użytkownika. Potwierdzać/
+    // odrzucać/kończyć (update) może wyłącznie instruktor/administrator.
+    match /line_speed_restrictions/{docId} {
+      allow read: if isApproved();
+      allow create: if isApproved()
+                    && request.resource.data.reportedByUid == request.auth.uid
+                    && (
+                         (isInstruktorOrAdmin() && request.resource.data.status == 'confirmed')
+                         || (!isInstruktorOrAdmin() && request.resource.data.status == 'pending')
+                       );
+      allow update: if isInstruktorOrAdmin();
+      allow delete: if isAdmin();
+    }
   }
 }

@@ -1,18 +1,68 @@
-enum IncidentCategory { technical, event, passenger, other }
+import 'package:flutter/material.dart';
+
+/// `event`/`other` nie są już wybieralne w formularzu (patrz [ReportKind])
+/// — zostają w enumie WYŁĄCZNIE dla poprawnego odczytu starszych zgłoszeń
+/// (Incident.fromMap/fromFirestore używają IncidentCategory.values.byName,
+/// więc usunięcie wartości rzucałoby wyjątkiem przy odczycie starych
+/// danych).
+enum IncidentCategory { technical, infrastructure, event, passenger, other }
 
 enum IncidentSeverity { low, medium, high }
+
+/// Cztery zgłoszenia do wyboru w formularzu — jedna lista, zamiast osobnej
+/// kategorii i osobnego przełącznika "dotyczy taboru" jak wcześniej.
+/// [speedRestriction] NIE mapuje się na [IncidentCategory] — to osobny byt
+/// (LineSpeedRestriction), z własnym obiegiem zatwierdzania.
+enum ReportKind {
+  rollingStockFault,
+  lineFault,
+  speedRestriction,
+  passengerAccident,
+}
+
+extension ReportKindLabel on ReportKind {
+  String get label {
+    switch (this) {
+      case ReportKind.rollingStockFault:
+        return 'Usterka taboru';
+      case ReportKind.lineFault:
+        return 'Usterka na linii';
+      case ReportKind.speedRestriction:
+        return 'Ograniczenia czasowe na linii';
+      case ReportKind.passengerAccident:
+        return 'Wypadek z pasażerem';
+    }
+  }
+}
 
 extension IncidentCategoryLabel on IncidentCategory {
   String get label {
     switch (this) {
       case IncidentCategory.technical:
-        return 'Usterka techniczna';
+        return 'Usterka taboru';
+      case IncidentCategory.infrastructure:
+        return 'Usterka na linii';
       case IncidentCategory.event:
         return 'Zdarzenie na trasie';
       case IncidentCategory.passenger:
-        return 'Zdarzenie z pasażerem';
+        return 'Wypadek z pasażerem';
       case IncidentCategory.other:
         return 'Inne';
+    }
+  }
+
+  IconData get icon {
+    switch (this) {
+      case IncidentCategory.technical:
+        return Icons.build;
+      case IncidentCategory.infrastructure:
+        return Icons.construction;
+      case IncidentCategory.event:
+        return Icons.warning_amber;
+      case IncidentCategory.passenger:
+        return Icons.person;
+      case IncidentCategory.other:
+        return Icons.info;
     }
   }
 }
@@ -89,77 +139,83 @@ class Incident {
   });
 
   Map<String, dynamic> toMap() => {
-        'id': id,
-        'timestamp': timestamp.toIso8601String(),
-        'category': category.name,
-        'severity': severity.name,
-        'location': location,
-        'description': description,
-        'synced': synced ? 1 : 0,
-        'shiftId': shiftId,
-        'isRollingStockFault': isRollingStockFault ? 1 : 0,
-        'trainModelGroup': trainModelGroup,
-        'trainNumber': trainNumber,
-        'affectedCars': affectedCars.join(','),
-        'faultCode': faultCode,
-        'isResolution': isResolution ? 1 : 0,
-        'resolvesIncidentId': resolvesIncidentId,
-      };
+    'id': id,
+    'timestamp': timestamp.toIso8601String(),
+    'category': category.name,
+    'severity': severity.name,
+    'location': location,
+    'description': description,
+    'synced': synced ? 1 : 0,
+    'shiftId': shiftId,
+    'isRollingStockFault': isRollingStockFault ? 1 : 0,
+    'trainModelGroup': trainModelGroup,
+    'trainNumber': trainNumber,
+    'affectedCars': affectedCars.join(','),
+    'faultCode': faultCode,
+    'isResolution': isResolution ? 1 : 0,
+    'resolvesIncidentId': resolvesIncidentId,
+  };
 
   factory Incident.fromMap(Map<String, dynamic> map) => Incident(
-        id: map['id'] as int?,
-        timestamp: DateTime.parse(map['timestamp'] as String),
-        category: IncidentCategory.values.byName(map['category'] as String),
-        severity: IncidentSeverity.values.byName(map['severity'] as String),
-        location: map['location'] as String,
-        description: map['description'] as String,
-        synced: (map['synced'] as int) == 1,
-        shiftId: map['shiftId'] as String?,
-        isRollingStockFault: (map['isRollingStockFault'] as int? ?? 0) == 1,
-        trainModelGroup: map['trainModelGroup'] as String?,
-        trainNumber: map['trainNumber'] as String?,
-        affectedCars: ((map['affectedCars'] as String?) ?? '')
-            .split(',')
-            .where((c) => c.isNotEmpty)
-            .toList(),
-        faultCode: map['faultCode'] as String?,
-        isResolution: (map['isResolution'] as int? ?? 0) == 1,
-        resolvesIncidentId: map['resolvesIncidentId'] as String?,
-      );
+    id: map['id'] as int?,
+    timestamp: DateTime.parse(map['timestamp'] as String),
+    category: IncidentCategory.values.byName(map['category'] as String),
+    severity: IncidentSeverity.values.byName(map['severity'] as String),
+    location: map['location'] as String,
+    description: map['description'] as String,
+    synced: (map['synced'] as int) == 1,
+    shiftId: map['shiftId'] as String?,
+    isRollingStockFault: (map['isRollingStockFault'] as int? ?? 0) == 1,
+    trainModelGroup: map['trainModelGroup'] as String?,
+    trainNumber: map['trainNumber'] as String?,
+    affectedCars: ((map['affectedCars'] as String?) ?? '')
+        .split(',')
+        .where((c) => c.isNotEmpty)
+        .toList(),
+    faultCode: map['faultCode'] as String?,
+    isResolution: (map['isResolution'] as int? ?? 0) == 1,
+    resolvesIncidentId: map['resolvesIncidentId'] as String?,
+  );
 
-  Map<String, dynamic> toFirestore({required String reporterId, required String reporterName}) => {
-        'reporterId': reporterId,
-        'reporterName': reporterName,
-        'timestamp': timestamp.toIso8601String(),
-        'category': category.name,
-        'severity': severity.name,
-        'location': location,
-        'description': description,
-        'isRollingStockFault': isRollingStockFault,
-        'trainModelGroup': trainModelGroup,
-        'trainNumber': trainNumber,
-        'affectedCars': affectedCars,
-        'faultCode': faultCode,
-        'isResolution': isResolution,
-        'resolvesIncidentId': resolvesIncidentId,
-      };
+  Map<String, dynamic> toFirestore({
+    required String reporterId,
+    required String reporterName,
+  }) => {
+    'reporterId': reporterId,
+    'reporterName': reporterName,
+    'timestamp': timestamp.toIso8601String(),
+    'category': category.name,
+    'severity': severity.name,
+    'location': location,
+    'description': description,
+    'isRollingStockFault': isRollingStockFault,
+    'trainModelGroup': trainModelGroup,
+    'trainNumber': trainNumber,
+    'affectedCars': affectedCars,
+    'faultCode': faultCode,
+    'isResolution': isResolution,
+    'resolvesIncidentId': resolvesIncidentId,
+  };
 
-  factory Incident.fromFirestore(Map<String, dynamic> data, {String? firestoreId}) => Incident(
-        timestamp: DateTime.parse(data['timestamp'] as String),
-        category: IncidentCategory.values.byName(data['category'] as String),
-        severity: IncidentSeverity.values.byName(data['severity'] as String),
-        location: data['location'] as String,
-        description: data['description'] as String,
-        synced: true,
-        isRollingStockFault: data['isRollingStockFault'] as bool? ?? false,
-        trainModelGroup: data['trainModelGroup'] as String?,
-        trainNumber: data['trainNumber'] as String?,
-        affectedCars: ((data['affectedCars'] as List?)?.cast<String>()) ?? const [],
-        faultCode: data['faultCode'] as String?,
-        reporterId: data['reporterId'] as String?,
-        reporterName: data['reporterName'] as String?,
-        isResolution: data['isResolution'] as bool? ?? false,
-        resolvesIncidentId: data['resolvesIncidentId'] as String?,
-        firestoreId: firestoreId,
-      );
+  factory Incident.fromFirestore(
+    Map<String, dynamic> data, {
+    String? firestoreId,
+  }) => Incident(
+    timestamp: DateTime.parse(data['timestamp'] as String),
+    category: IncidentCategory.values.byName(data['category'] as String),
+    severity: IncidentSeverity.values.byName(data['severity'] as String),
+    location: data['location'] as String,
+    description: data['description'] as String,
+    synced: true,
+    isRollingStockFault: data['isRollingStockFault'] as bool? ?? false,
+    trainModelGroup: data['trainModelGroup'] as String?,
+    trainNumber: data['trainNumber'] as String?,
+    affectedCars: ((data['affectedCars'] as List?)?.cast<String>()) ?? const [],
+    faultCode: data['faultCode'] as String?,
+    reporterId: data['reporterId'] as String?,
+    reporterName: data['reporterName'] as String?,
+    isResolution: data['isResolution'] as bool? ?? false,
+    resolvesIncidentId: data['resolvesIncidentId'] as String?,
+    firestoreId: firestoreId,
+  );
 }

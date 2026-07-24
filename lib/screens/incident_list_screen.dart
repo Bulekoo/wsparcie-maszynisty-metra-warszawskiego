@@ -10,26 +10,19 @@ class IncidentListScreen extends StatelessWidget {
   const IncidentListScreen({super.key});
 
   String? _trainInfo(Incident incident) {
-    if (!incident.isRollingStockFault || incident.trainNumber == null) return null;
-    final modelLabel = FleetModelGroup.knownLabels[incident.trainModelGroup] ?? incident.trainModelGroup;
+    if (!incident.isRollingStockFault || incident.trainNumber == null) {
+      return null;
+    }
+    final modelLabel =
+        FleetModelGroup.knownLabels[incident.trainModelGroup] ??
+        incident.trainModelGroup;
     final carsPart = incident.affectedCars.isNotEmpty
         ? ' · ${incident.affectedCars.length == 1 ? 'wagon' : 'wagony'} ${incident.affectedCars.join(', ')}'
         : '';
-    final faultPart = incident.faultCode != null ? ' · kategoria ${incident.faultCode}' : '';
+    final faultPart = incident.faultCode != null
+        ? ' · kategoria ${incident.faultCode}'
+        : '';
     return 'Skład ${incident.trainNumber} ($modelLabel)$carsPart$faultPart';
-  }
-
-  IconData _iconFor(IncidentCategory category) {
-    switch (category) {
-      case IncidentCategory.technical:
-        return Icons.build;
-      case IncidentCategory.event:
-        return Icons.warning_amber;
-      case IncidentCategory.passenger:
-        return Icons.person;
-      case IncidentCategory.other:
-        return Icons.info;
-    }
   }
 
   Color _colorFor(IncidentSeverity severity) {
@@ -59,8 +52,13 @@ class IncidentListScreen extends StatelessWidget {
                 final trainInfo = _trainInfo(incident);
                 return ListTile(
                   leading: CircleAvatar(
-                    backgroundColor: _colorFor(incident.severity).withValues(alpha: 0.2),
-                    child: Icon(_iconFor(incident.category), color: _colorFor(incident.severity)),
+                    backgroundColor: _colorFor(
+                      incident.severity,
+                    ).withValues(alpha: 0.2),
+                    child: Icon(
+                      incident.category.icon,
+                      color: _colorFor(incident.severity),
+                    ),
                   ),
                   title: Text(incident.category.label),
                   subtitle: Text(
