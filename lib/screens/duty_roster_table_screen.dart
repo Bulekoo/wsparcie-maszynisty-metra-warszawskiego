@@ -1,10 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
 
 import '../models/crew_roster.dart';
 import '../models/roster_automation_settings.dart';
+import '../models/train_number_change.dart';
+import '../providers/auth_provider.dart';
 import '../services/crew_roster_sync_service.dart';
+import '../utils/roster_codes.dart';
 
 /// Szybka, tabelkowa edycja obiegu i pociągu całej płachty naraz — zamiast
 /// osobnego okienka na każdą drużynę (patrz [DutyRosterScreen._editObiegAndTrain]).
@@ -15,6 +19,12 @@ class DutyRosterTableScreen extends StatefulWidget {
   final String line;
   final String date;
   final List<CrewTeam> initialTeams;
+
+  /// Aktualna (żywa) płachta, z której pochodzi [initialTeams] — potrzebna
+  /// do sprawdzenia zatwierdzenia i historii zmian numerów pociągów przy
+  /// zapisie (patrz [_saveAll]). Może być null tylko defensywnie (płachta
+  /// jeszcze się nie wczytała) — wtedy zapis po prostu tworzy nową.
+  final CrewRoster? roster;
   final RosterAutomationSettings? automation;
 
   const DutyRosterTableScreen({
@@ -22,6 +32,7 @@ class DutyRosterTableScreen extends StatefulWidget {
     required this.line,
     required this.date,
     required this.initialTeams,
+    this.roster,
     this.automation,
   });
 
@@ -41,7 +52,8 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
   @override
   void initState() {
     super.initState();
-    _teams = List<CrewTeam>.from(widget.initialTeams)..sort((a, b) => compareTeamIds(a.id, b.id));
+    _teams = List<CrewTeam>.from(widget.initialTeams)
+      ..sort((a, b) => compareTeamIds(a.id, b.id));
     for (final t in _teams) {
       final code = t.obiegAndTrain;
       final obieg = code.length >= 2 ? code.substring(0, 2) : code;
@@ -97,7 +109,10 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
     return '$obieg$train';
   }
 
-  void _confirmRow(int index) => setState(() => _teams[index] = _teams[index].copyWith(obiegAndTrain: _combine(index)));
+  void _confirmRow(int index) => setState(
+    () =>
+        _teams[index] = _teams[index].copyWith(obiegAndTrain: _combine(index)),
+  );
 
   /// Wypełnia obieg tym drużynom, które jeszcze nie mają nic wpisanego —
   /// wg tych samych reguł co przy generowaniu brakujących drużyn (patrz
@@ -111,9 +126,14 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
     if (date == null) return;
     var previousObiegByTeam = <String, int>{};
     if (automation.wakacyjny) {
-      final prevDateKey = DateFormat('yyyy-MM-dd').format(date.subtract(const Duration(days: 1)));
+      final prevDateKey = DateFormat(
+        'yyyy-MM-dd',
+      ).format(date.subtract(const Duration(days: 1)));
       try {
-        final prevRoster = await _sync.get(line: widget.line, date: prevDateKey);
+        final prevRoster = await _sync.get(
+          line: widget.line,
+          date: prevDateKey,
+        );
         if (prevRoster != null) {
           previousObiegByTeam = {
             for (final t in prevRoster.teams)
@@ -155,9 +175,14 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
           'Dopóki nie klikniesz "Zapisz", nic nie zostanie zmienione na serwerze.',
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Anuluj'),
+          ),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.error),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+            ),
             onPressed: () => Navigator.pop(context, true),
             child: const Text('Wyczyść'),
           ),
@@ -173,6 +198,86 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
     });
   }
 
+  /// Jedno okno z osobnym, wymaganym polem powodu dla każdej zmienionej
+  /// drużyny naraz — zamiast serii kolejnych modali. Zwraca null, gdy
+  /// anulowano (wtedy zapis w ogóle nie następuje).
+  Future<Map<String, String>?> _promptBulkTrainChangeReasons(
+    List<({String teamId, String oldTrain, String newTrain})> changes,
+  ) async {
+    final controllers = {
+      for (final c in changes) c.teamId: TextEditingController(),
+    };
+    var showErrors = false;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Powody zmian numerów pociągów'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Płachta jest zatwierdzona — każda zmiana numeru pociągu wymaga powodu.',
+                  ),
+                  const SizedBox(height: 12),
+                  for (final c in changes) ...[
+                    Text(
+                      'Drużyna ${c.teamId}: ${c.oldTrain} → ${c.newTrain}',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    TextField(
+                      controller: controllers[c.teamId],
+                      maxLength: 300,
+                      decoration: InputDecoration(
+                        labelText: 'Powód',
+                        counterText: '',
+                        errorText:
+                            showErrors &&
+                                controllers[c.teamId]!.text.trim().isEmpty
+                            ? 'Wymagane'
+                            : null,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Anuluj'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final allFilled = controllers.values.every(
+                  (c) => c.text.trim().isNotEmpty,
+                );
+                if (!allFilled) {
+                  setDialogState(() => showErrors = true);
+                  return;
+                }
+                Navigator.pop(context, true);
+              },
+              child: const Text('Zapisz z powodami'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true) return null;
+    return {
+      for (final entry in controllers.entries)
+        entry.key: entry.value.text.trim(),
+    };
+  }
+
   Future<void> _saveAll() async {
     setState(() => _saving = true);
     for (var i = 0; i < _teams.length; i++) {
@@ -180,13 +285,70 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
       _trainControllers[i].text = _padTrain(_trainControllers[i].text.trim());
       _teams[i] = _teams[i].copyWith(obiegAndTrain: _combine(i));
     }
+
+    final roster = widget.roster;
+    var newLogEntries = const <TrainNumberChangeLogEntry>[];
+    if (roster != null && roster.approved) {
+      final changes = <({String teamId, String oldTrain, String newTrain})>[];
+      for (final team in _teams) {
+        final original = roster.teams.firstWhere(
+          (t) => t.id == team.id,
+          orElse: () => CrewTeam(id: team.id),
+        );
+        final oldTrain = trainPart(original.obiegAndTrain);
+        final newTrain = trainPart(team.obiegAndTrain);
+        if (oldTrain.isNotEmpty && oldTrain != newTrain) {
+          changes.add((
+            teamId: team.id,
+            oldTrain: oldTrain,
+            newTrain: newTrain,
+          ));
+        }
+      }
+      if (changes.isNotEmpty) {
+        final reasons = await _promptBulkTrainChangeReasons(changes);
+        if (reasons == null) {
+          if (mounted) setState(() => _saving = false);
+          return;
+        }
+        if (!mounted) return;
+        final appUser = context.read<AuthProvider>().appUser;
+        newLogEntries = [
+          for (final c in changes)
+            TrainNumberChangeLogEntry(
+              teamId: c.teamId,
+              oldTrain: c.oldTrain,
+              newTrain: c.newTrain,
+              reason: reasons[c.teamId] ?? '',
+              changedByUid: appUser?.uid ?? '',
+              changedByName: appUser?.displayName ?? '',
+              changedAt: DateTime.now(),
+            ),
+        ];
+      }
+    }
+
     try {
-      await _sync.save(CrewRoster(line: widget.line, date: widget.date, teams: _teams));
+      final base =
+          roster ??
+          CrewRoster(line: widget.line, date: widget.date, teams: _teams);
+      await _sync.save(
+        base.copyWith(
+          teams: _teams,
+          trainNumberChanges: newLogEntries.isEmpty
+              ? null
+              : [...base.trainNumberChanges, ...newLogEntries],
+        ),
+      );
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Zapisano płachtę')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Zapisano płachtę')));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Błąd zapisu: $e')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Błąd zapisu: $e')));
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -214,7 +376,10 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
                 ? const SizedBox(
                     width: 20,
                     height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
                   )
                 : const Icon(Icons.save),
             tooltip: 'Zapisz',
@@ -255,7 +420,13 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       child: Row(
         children: [
-          SizedBox(width: 90, child: Text(team.id, style: const TextStyle(fontWeight: FontWeight.bold))),
+          SizedBox(
+            width: 90,
+            child: Text(
+              team.id,
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
           const SizedBox(width: 12),
           SizedBox(
             width: 70,
@@ -266,9 +437,15 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
               inputFormatters: [FilteringTextInputFormatter.digitsOnly],
               textInputAction: TextInputAction.next,
               maxLength: 2,
-              decoration: const InputDecoration(labelText: 'Obieg', counterText: '', isDense: true),
+              decoration: const InputDecoration(
+                labelText: 'Obieg',
+                counterText: '',
+                isDense: true,
+              ),
               onSubmitted: (_) {
-                _obiegControllers[index].text = _padObieg(_obiegControllers[index].text.trim());
+                _obiegControllers[index].text = _padObieg(
+                  _obiegControllers[index].text.trim(),
+                );
                 _focusTrain(index);
               },
             ),
@@ -283,9 +460,15 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
               inputFormatters: [FilteringTextInputFormatter.digitsOnly],
               textInputAction: TextInputAction.done,
               maxLength: 3,
-              decoration: const InputDecoration(labelText: 'Pociąg', counterText: '', isDense: true),
+              decoration: const InputDecoration(
+                labelText: 'Pociąg',
+                counterText: '',
+                isDense: true,
+              ),
               onSubmitted: (_) {
-                _trainControllers[index].text = _padTrain(_trainControllers[index].text.trim());
+                _trainControllers[index].text = _padTrain(
+                  _trainControllers[index].text.trim(),
+                );
                 _confirmRow(index);
                 _focusObieg(index + 1);
               },

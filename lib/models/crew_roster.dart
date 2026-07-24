@@ -1,3 +1,7 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+import 'train_number_change.dart';
+
 /// Przydział jednej zmiany w drużynie — maszynista (obowiązkowy, gdy zmiana
 /// jest obsadzona) i opcjonalnie kursant (nie zawsze jest).
 class ShiftAssignment {
@@ -28,22 +32,22 @@ class ShiftAssignment {
       traineeEvidenceNumber.isEmpty;
 
   Map<String, dynamic> toMap() => {
-        'machinistName': machinistName,
-        'machinistEvidenceNumber': machinistEvidenceNumber,
-        'machinistDriverNumber': machinistDriverNumber,
-        'traineeName': traineeName,
-        'traineeEvidenceNumber': traineeEvidenceNumber,
-        'traineeDriverNumber': traineeDriverNumber,
-      };
+    'machinistName': machinistName,
+    'machinistEvidenceNumber': machinistEvidenceNumber,
+    'machinistDriverNumber': machinistDriverNumber,
+    'traineeName': traineeName,
+    'traineeEvidenceNumber': traineeEvidenceNumber,
+    'traineeDriverNumber': traineeDriverNumber,
+  };
 
   factory ShiftAssignment.fromMap(Map<String, dynamic>? map) => ShiftAssignment(
-        machinistName: map?['machinistName'] as String? ?? '',
-        machinistEvidenceNumber: map?['machinistEvidenceNumber'] as String? ?? '',
-        machinistDriverNumber: map?['machinistDriverNumber'] as String? ?? '',
-        traineeName: map?['traineeName'] as String? ?? '',
-        traineeEvidenceNumber: map?['traineeEvidenceNumber'] as String? ?? '',
-        traineeDriverNumber: map?['traineeDriverNumber'] as String? ?? '',
-      );
+    machinistName: map?['machinistName'] as String? ?? '',
+    machinistEvidenceNumber: map?['machinistEvidenceNumber'] as String? ?? '',
+    machinistDriverNumber: map?['machinistDriverNumber'] as String? ?? '',
+    traineeName: map?['traineeName'] as String? ?? '',
+    traineeEvidenceNumber: map?['traineeEvidenceNumber'] as String? ?? '',
+    traineeDriverNumber: map?['traineeDriverNumber'] as String? ?? '',
+  );
 }
 
 /// Jedna drużyna na "płachcie" — obsługuje jeden obieg/skład w ciągu dnia,
@@ -73,30 +77,29 @@ class CrewTeam {
     ShiftAssignment? shift1,
     ShiftAssignment? shift2,
     ShiftAssignment? shift3,
-  }) =>
-      CrewTeam(
-        id: id,
-        obiegAndTrain: obiegAndTrain ?? this.obiegAndTrain,
-        shift1: shift1 ?? this.shift1,
-        shift2: shift2 ?? this.shift2,
-        shift3: shift3 ?? this.shift3,
-      );
+  }) => CrewTeam(
+    id: id,
+    obiegAndTrain: obiegAndTrain ?? this.obiegAndTrain,
+    shift1: shift1 ?? this.shift1,
+    shift2: shift2 ?? this.shift2,
+    shift3: shift3 ?? this.shift3,
+  );
 
   Map<String, dynamic> toMap() => {
-        'id': id,
-        'obiegAndTrain': obiegAndTrain,
-        'shift1': shift1.toMap(),
-        'shift2': shift2.toMap(),
-        'shift3': shift3.toMap(),
-      };
+    'id': id,
+    'obiegAndTrain': obiegAndTrain,
+    'shift1': shift1.toMap(),
+    'shift2': shift2.toMap(),
+    'shift3': shift3.toMap(),
+  };
 
   factory CrewTeam.fromMap(Map<String, dynamic> map) => CrewTeam(
-        id: map['id'] as String? ?? '',
-        obiegAndTrain: map['obiegAndTrain'] as String? ?? '',
-        shift1: ShiftAssignment.fromMap(map['shift1'] as Map<String, dynamic>?),
-        shift2: ShiftAssignment.fromMap(map['shift2'] as Map<String, dynamic>?),
-        shift3: ShiftAssignment.fromMap(map['shift3'] as Map<String, dynamic>?),
-      );
+    id: map['id'] as String? ?? '',
+    obiegAndTrain: map['obiegAndTrain'] as String? ?? '',
+    shift1: ShiftAssignment.fromMap(map['shift1'] as Map<String, dynamic>?),
+    shift2: ShiftAssignment.fromMap(map['shift2'] as Map<String, dynamic>?),
+    shift3: ShiftAssignment.fromMap(map['shift3'] as Map<String, dynamic>?),
+  );
 }
 
 /// Standardowa numeracja drużyn, zgodna z papierową płachtą: najpierw
@@ -182,7 +185,8 @@ int _teamSortRank(String id) {
 
 /// Sortuje numery drużyn w przyjętej kolejności (I..XIII, D14..D25, S26..),
 /// z nietypowymi/dodatkowymi numerami na końcu.
-int compareTeamIds(String a, String b) => _teamSortRank(a).compareTo(_teamSortRank(b));
+int compareTeamIds(String a, String b) =>
+    _teamSortRank(a).compareTo(_teamSortRank(b));
 
 /// Odwrotność [teamIdForArabicNumber] — numer drużyny cyfrą arabską (np.
 /// "IV" -> 4, "XXV D25" -> 25, "S-26" -> 26). Używane przez reguły
@@ -202,21 +206,78 @@ class CrewRoster {
   final String date; // yyyy-MM-dd
   final List<CrewTeam> teams;
 
-  CrewRoster({required this.line, required this.date, required this.teams});
+  /// Zatwierdzenie płachty przez instruktora — po zatwierdzeniu zmiana
+  /// numeru pociągu w którejkolwiek drużynie wymaga podania powodu (patrz
+  /// DutyRosterScreen._updateTeam / DutyRosterTableScreen._saveAll) i trafia
+  /// do [trainNumberChanges].
+  final bool approved;
+  final String? approvedByUid;
+  final String? approvedByName;
+  final DateTime? approvedAt;
+  final List<TrainNumberChangeLogEntry> trainNumberChanges;
+
+  CrewRoster({
+    required this.line,
+    required this.date,
+    required this.teams,
+    this.approved = false,
+    this.approvedByUid,
+    this.approvedByName,
+    this.approvedAt,
+    this.trainNumberChanges = const [],
+  });
+
+  /// Zachowuje zatwierdzenie/historię zmian przy każdym zapisie płachty —
+  /// wszystkie miejsca edycji MUSZĄ przechodzić przez to (a nie budować
+  /// CrewRoster(...) od zera), inaczej zwykła edycja drużyny cicho
+  /// zdejmowałaby zatwierdzenie i kasowała historię zmian.
+  CrewRoster copyWith({
+    List<CrewTeam>? teams,
+    bool? approved,
+    String? approvedByUid,
+    String? approvedByName,
+    DateTime? approvedAt,
+    List<TrainNumberChangeLogEntry>? trainNumberChanges,
+  }) => CrewRoster(
+    line: line,
+    date: date,
+    teams: teams ?? this.teams,
+    approved: approved ?? this.approved,
+    approvedByUid: approvedByUid ?? this.approvedByUid,
+    approvedByName: approvedByName ?? this.approvedByName,
+    approvedAt: approvedAt ?? this.approvedAt,
+    trainNumberChanges: trainNumberChanges ?? this.trainNumberChanges,
+  );
 
   Map<String, dynamic> toFirestore() => {
-        'line': line,
-        'date': date,
-        'teams': teams.map((t) => t.toMap()).toList(),
-      };
+    'line': line,
+    'date': date,
+    'teams': teams.map((t) => t.toMap()).toList(),
+    'approved': approved,
+    if (approvedByUid != null) 'approvedByUid': approvedByUid,
+    if (approvedByName != null) 'approvedByName': approvedByName,
+    if (approvedAt != null) 'approvedAt': Timestamp.fromDate(approvedAt!),
+    'trainNumberChanges': trainNumberChanges.map((c) => c.toMap()).toList(),
+  };
 
   factory CrewRoster.fromFirestore(Map<String, dynamic> data) => CrewRoster(
-        line: data['line'] as String,
-        date: data['date'] as String,
-        teams: ((data['teams'] as List?) ?? [])
-            .map((t) => CrewTeam.fromMap(Map<String, dynamic>.from(t as Map)))
-            .toList(),
-      );
+    line: data['line'] as String,
+    date: data['date'] as String,
+    teams: ((data['teams'] as List?) ?? [])
+        .map((t) => CrewTeam.fromMap(Map<String, dynamic>.from(t as Map)))
+        .toList(),
+    approved: data['approved'] as bool? ?? false,
+    approvedByUid: data['approvedByUid'] as String?,
+    approvedByName: data['approvedByName'] as String?,
+    approvedAt: (data['approvedAt'] as Timestamp?)?.toDate(),
+    trainNumberChanges: ((data['trainNumberChanges'] as List?) ?? [])
+        .map(
+          (c) => TrainNumberChangeLogEntry.fromMap(
+            Map<String, dynamic>.from(c as Map),
+          ),
+        )
+        .toList(),
+  );
 
   static String docIdFor(String line, String date) => '${line}_$date';
 }

@@ -12,6 +12,7 @@ import '../models/machinist_authorization.dart';
 import '../models/metro_line.dart';
 import '../models/relief_roster.dart';
 import '../models/roster_automation_settings.dart';
+import '../models/train_number_change.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/directory_provider.dart';
@@ -20,6 +21,7 @@ import '../services/auth_service.dart';
 import '../services/crew_roster_sync_service.dart';
 import '../services/relief_roster_sync_service.dart';
 import '../services/roster_automation_settings_service.dart';
+import '../utils/roster_codes.dart';
 import 'duty_roster_table_screen.dart';
 import 'roster_photo_import_screen.dart';
 
@@ -59,13 +61,15 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   /// [RosterAutomationSettings]) — wczytane raz przy starcie ekranu;
   /// [_wakacyjny] startuje z wartości stąd, ale instruktor może ją dla tej
   /// sesji nadpisać przełącznikiem "Okres wakacyjny".
-  RosterAutomationSettings _rosterAutomation = RosterAutomationSettings.defaults;
+  RosterAutomationSettings _rosterAutomation =
+      RosterAutomationSettings.defaults;
 
   /// [_rosterAutomation] z podmienioną flagą [wakacyjny] na aktualny stan
   /// przełącznika na tym ekranie — instruktor przełącza go tu na bieżąco (a
   /// nie w panelu administratora), więc to ON JEST rozstrzygający dla
   /// automatyzacji, nie wartość wczytana raz przy starcie ekranu.
-  RosterAutomationSettings get _effectiveAutomation => _rosterAutomation.copyWith(wakacyjny: _wakacyjny);
+  RosterAutomationSettings get _effectiveAutomation =>
+      _rosterAutomation.copyWith(wakacyjny: _wakacyjny);
 
   StreamSubscription<CrewRoster?>? _crewSub;
   StreamSubscription<ReliefRoster?>? _reliefSub;
@@ -183,7 +187,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
           .toList();
       if (!mounted || _lineName != line) return;
       setState(() {
-        _maxDate = parsed.isEmpty ? _today : parsed.reduce((a, b) => a.isAfter(b) ? a : b);
+        _maxDate = parsed.isEmpty
+            ? _today
+            : parsed.reduce((a, b) => a.isAfter(b) ? a : b);
       });
     } catch (_) {
       if (mounted && _lineName == line) setState(() => _maxDate = _today);
@@ -269,16 +275,109 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     _resubscribe();
   }
 
+  /// Zawsze buduje zapis na bazie aktualnie wczytanej płachty (przez
+  /// [CrewRoster.copyWith]), a nie od zera — inaczej każdy zapis cicho
+  /// zdejmowałby zatwierdzenie i kasował historię zmian numerów pociągów.
   Future<void> _saveCrew(List<CrewTeam> teams) async {
     final lineName = _lineName;
     if (lineName == null) return;
-    await _crewSync.save(CrewRoster(line: lineName, date: _dateKey, teams: teams));
+    final base =
+        _crewRoster ?? CrewRoster(line: lineName, date: _dateKey, teams: teams);
+    await _crewSync.save(base.copyWith(teams: teams));
+  }
+
+  Future<void> _approveCrewRoster(BuildContext context) async {
+    final roster = _crewRoster;
+    if (roster == null || roster.approved) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Zatwierdzić płachtę?'),
+        content: Text(
+          '${roster.line}, $_dateKey — po zatwierdzeniu każda zmiana numeru pociągu w drużynie '
+          'będzie wymagała podania powodu.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Anuluj'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Zatwierdź'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    if (!context.mounted) return;
+    final appUser = context.read<AuthProvider>().appUser;
+    await _crewSync.save(
+      roster.copyWith(
+        approved: true,
+        approvedByUid: appUser?.uid ?? '',
+        approvedByName: appUser?.displayName ?? '',
+        approvedAt: DateTime.now(),
+      ),
+    );
+  }
+
+  /// Prosi o powód zmiany numeru pociągu na zatwierdzonej płachcie — null,
+  /// gdy anulowano (zapis wtedy w ogóle nie następuje).
+  Future<String?> _promptTrainChangeReason({
+    required String teamId,
+    required String oldTrain,
+    required String newTrain,
+  }) async {
+    final controller = TextEditingController();
+    return showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: Text('Powód zmiany pociągu — drużyna $teamId'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Płachta jest zatwierdzona — zmiana pociągu $oldTrain → $newTrain wymaga podania powodu.',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              maxLength: 300,
+              decoration: const InputDecoration(
+                labelText: 'Powód zmiany',
+                counterText: '',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Anuluj'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final reason = controller.text.trim();
+              if (reason.isEmpty) return;
+              Navigator.pop(context, reason);
+            },
+            child: const Text('Zapisz z powodem'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _saveRelief(List<ReliefStation> stations) async {
     final lineName = _lineName;
     if (lineName == null) return;
-    await _reliefSync.save(ReliefRoster(line: lineName, date: _dateKey, stations: stations));
+    await _reliefSync.save(
+      ReliefRoster(line: lineName, date: _dateKey, stations: stations),
+    );
   }
 
   /// Wczorajszy obieg każdej drużyny na tej linii (pierwsze 2 cyfry
@@ -287,7 +386,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   /// wcześniej, a nie od jej stałego numeru (patrz [resolveObiegForTeam]).
   Future<Map<String, int>> _previousObiegByTeam(String lineName) async {
     if (!_wakacyjny) return {};
-    final prevDateKey = DateFormat('yyyy-MM-dd').format(_date.subtract(const Duration(days: 1)));
+    final prevDateKey = DateFormat(
+      'yyyy-MM-dd',
+    ).format(_date.subtract(const Duration(days: 1)));
     try {
       final prevRoster = await _crewSync.get(line: lineName, date: prevDateKey);
       if (prevRoster == null) return {};
@@ -314,20 +415,24 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     final lineName = _lineName;
     if (lineName == null) return;
     final existingIds = (_crewRoster?.teams ?? []).map((t) => t.id).toSet();
-    final missing =
-        defaultTeamIds(line: lineName, wakacyjny: _wakacyjny).where((id) => !existingIds.contains(id));
+    final missing = defaultTeamIds(
+      line: lineName,
+      wakacyjny: _wakacyjny,
+    ).where((id) => !existingIds.contains(id));
     final previousObieg = await _previousObiegByTeam(lineName);
     final teams = List<CrewTeam>.from(_crewRoster?.teams ?? [])
-      ..addAll(missing.map((id) {
-        final obieg = resolveObiegForTeam(
-          settings: _effectiveAutomation,
-          line: lineName,
-          teamId: id,
-          date: _date,
-          previousObieg: previousObieg[id],
-        );
-        return CrewTeam(id: id, obiegAndTrain: obieg ?? '');
-      }));
+      ..addAll(
+        missing.map((id) {
+          final obieg = resolveObiegForTeam(
+            settings: _effectiveAutomation,
+            line: lineName,
+            teamId: id,
+            date: _date,
+            previousObieg: previousObieg[id],
+          );
+          return CrewTeam(id: id, obiegAndTrain: obieg ?? '');
+        }),
+      );
     await _saveCrew(teams);
   }
 
@@ -336,26 +441,70 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   Future<void> _generateMissingStations() async {
     final lineName = _lineName;
     if (lineName == null) return;
-    final existingNames = (_reliefRoster?.stations ?? []).map((s) => s.name).toSet();
-    final missing = defaultStationNames(line: lineName).where((name) => !existingNames.contains(name));
+    final existingNames = (_reliefRoster?.stations ?? [])
+        .map((s) => s.name)
+        .toSet();
+    final missing = defaultStationNames(
+      line: lineName,
+    ).where((name) => !existingNames.contains(name));
     final stations = List<ReliefStation>.from(_reliefRoster?.stations ?? [])
       ..addAll(missing.map((name) => ReliefStation(name: name, entries: [])));
     await _saveRelief(stations);
   }
 
   Future<void> _updateTeam(CrewTeam updated) async {
-    final teams = List<CrewTeam>.from(_crewRoster?.teams ?? []);
+    final roster = _crewRoster;
+    final teams = List<CrewTeam>.from(roster?.teams ?? []);
     final index = teams.indexWhere((t) => t.id == updated.id);
+    final previous = index != -1 ? teams[index] : null;
+
+    TrainNumberChangeLogEntry? logEntry;
+    if (roster != null && roster.approved && previous != null) {
+      final oldTrain = trainPart(previous.obiegAndTrain);
+      final newTrain = trainPart(updated.obiegAndTrain);
+      if (oldTrain.isNotEmpty && oldTrain != newTrain) {
+        final reason = await _promptTrainChangeReason(
+          teamId: updated.id,
+          oldTrain: oldTrain,
+          newTrain: newTrain,
+        );
+        if (reason == null || !mounted) return;
+        final appUser = context.read<AuthProvider>().appUser;
+        logEntry = TrainNumberChangeLogEntry(
+          teamId: updated.id,
+          oldTrain: oldTrain,
+          newTrain: newTrain,
+          reason: reason,
+          changedByUid: appUser?.uid ?? '',
+          changedByName: appUser?.displayName ?? '',
+          changedAt: DateTime.now(),
+        );
+      }
+    }
+
     if (index != -1) {
       teams[index] = updated;
     } else {
       teams.add(updated);
     }
-    await _saveCrew(teams);
+
+    final lineName = _lineName;
+    if (lineName == null) return;
+    final base =
+        roster ?? CrewRoster(line: lineName, date: _dateKey, teams: teams);
+    await _crewSync.save(
+      base.copyWith(
+        teams: teams,
+        trainNumberChanges: logEntry == null
+            ? null
+            : [...base.trainNumberChanges, logEntry],
+      ),
+    );
   }
 
   Future<void> _deleteTeam(CrewTeam team) async {
-    final teams = List<CrewTeam>.from(_crewRoster?.teams ?? [])..removeWhere((t) => t.id == team.id);
+    final teams = List<CrewTeam>.from(_crewRoster?.teams ?? [])
+      ..removeWhere((t) => t.id == team.id);
     await _saveCrew(teams);
   }
 
@@ -375,14 +524,19 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
         ),
         actions: [
           TextButton(
-            style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(context).colorScheme.error,
+            ),
             onPressed: () async {
               Navigator.pop(context);
               await _confirmDeleteTeam(team);
             },
             child: const Text('Usuń drużynę'),
           ),
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Anuluj')),
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Anuluj'),
+          ),
           FilledButton(
             onPressed: () => Navigator.pop(context, controller.text.trim()),
             child: const Text('Zapisz'),
@@ -402,7 +556,8 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     };
     final result = await showDialog<ShiftAssignment>(
       context: context,
-      builder: (context) => _ShiftDialog(shiftNumber: shiftNumber, existing: current),
+      builder: (context) =>
+          _ShiftDialog(shiftNumber: shiftNumber, existing: current),
     );
     if (result == null) return;
     final updated = switch (shiftNumber) {
@@ -427,14 +582,19 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
         actions: [
           if (existing != null)
             TextButton(
-              style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.error,
+              ),
               onPressed: () async {
                 Navigator.pop(context);
                 await _confirmDeleteStation(existing);
               },
               child: const Text('Usuń stację'),
             ),
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Anuluj')),
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Anuluj'),
+          ),
           FilledButton(
             onPressed: () => Navigator.pop(context, controller.text.trim()),
             child: const Text('Zapisz'),
@@ -446,7 +606,8 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     final stations = List<ReliefStation>.from(_reliefRoster?.stations ?? []);
     if (existing != null) {
       final index = stations.indexWhere((s) => s.name == existing.name);
-      if (index != -1) stations[index] = ReliefStation(name: name, entries: existing.entries);
+      if (index != -1)
+        stations[index] = ReliefStation(name: name, entries: existing.entries);
     } else {
       stations.add(ReliefStation(name: name, entries: []));
     }
@@ -465,21 +626,33 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
       builder: (context) => AlertDialog(
         title: Text('Usunąć stację ${station.name}?'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Usuń')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Anuluj'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Usuń'),
+          ),
         ],
       ),
     );
     if (confirmed == true) await _deleteStation(station);
   }
 
-  Future<void> _editReliefEntry(ReliefStation station, {ReliefEntry? existing, int shift = 1}) async {
+  Future<void> _editReliefEntry(
+    ReliefStation station, {
+    ReliefEntry? existing,
+    int shift = 1,
+  }) async {
     final result = await showDialog<ReliefEntry>(
       context: context,
       builder: (context) => _ReliefEntryDialog(
         existing: existing,
         defaultShift: shift,
-        onDelete: existing == null ? null : () => _deleteReliefEntry(station, existing),
+        onDelete: existing == null
+            ? null
+            : () => _deleteReliefEntry(station, existing),
       ),
     );
     if (result == null) return;
@@ -493,16 +666,26 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     } else {
       entries.add(result);
     }
-    stations[stationIndex] = ReliefStation(name: station.name, entries: entries);
+    stations[stationIndex] = ReliefStation(
+      name: station.name,
+      entries: entries,
+    );
     await _saveRelief(stations);
   }
 
-  Future<void> _deleteReliefEntry(ReliefStation station, ReliefEntry entry) async {
+  Future<void> _deleteReliefEntry(
+    ReliefStation station,
+    ReliefEntry entry,
+  ) async {
     final stations = List<ReliefStation>.from(_reliefRoster?.stations ?? []);
     final stationIndex = stations.indexWhere((s) => s.name == station.name);
     if (stationIndex == -1) return;
-    final entries = List<ReliefEntry>.from(stations[stationIndex].entries)..remove(entry);
-    stations[stationIndex] = ReliefStation(name: station.name, entries: entries);
+    final entries = List<ReliefEntry>.from(stations[stationIndex].entries)
+      ..remove(entry);
+    stations[stationIndex] = ReliefStation(
+      name: station.name,
+      entries: entries,
+    );
     await _saveRelief(stations);
   }
 
@@ -524,7 +707,10 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
           'zmienią się.',
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Anuluj'),
+          ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
             child: const Text('Przelicz'),
@@ -563,6 +749,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
           line: lineName,
           date: _dateKey,
           initialTeams: _crewRoster?.teams ?? [],
+          roster: _crewRoster,
           automation: _effectiveAutomation,
         ),
       ),
@@ -572,11 +759,17 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   Future<void> _openPhotoImport(BuildContext context) async {
     final lineName = _lineName;
     if (lineName == null) return;
-    final docType = DefaultTabController.of(context).index == 0 ? 'crew' : 'relief';
+    final docType = DefaultTabController.of(context).index == 0
+        ? 'crew'
+        : 'relief';
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => RosterPhotoImportScreen(line: lineName, date: _dateKey, docType: docType),
+        builder: (_) => RosterPhotoImportScreen(
+          line: lineName,
+          date: _dateKey,
+          docType: docType,
+        ),
       ),
     );
   }
@@ -595,9 +788,14 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
           'Tej operacji nie da się cofnąć.',
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Anuluj'),
+          ),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.error),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+            ),
             onPressed: () => Navigator.pop(context, true),
             child: const Text('Usuń wszystko'),
           ),
@@ -630,9 +828,31 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
             if (_canEdit)
               Builder(
                 builder: (context) => IconButton(
+                  icon: Icon(
+                    _crewRoster?.approved == true
+                        ? Icons.verified
+                        : Icons.verified_outlined,
+                    color: _crewRoster?.approved == true ? Colors.green : null,
+                  ),
+                  tooltip: _crewRoster?.approved == true
+                      ? 'Płachta zatwierdzona przez ${_crewRoster?.approvedByName ?? '?'}'
+                      : 'Zatwierdź płachtę',
+                  onPressed:
+                      _lineName == null ||
+                          _crewRoster == null ||
+                          _crewRoster!.approved
+                      ? null
+                      : () => _approveCrewRoster(context),
+                ),
+              ),
+            if (_canEdit)
+              Builder(
+                builder: (context) => IconButton(
                   icon: const Icon(Icons.table_rows_outlined),
                   tooltip: 'Szybka edycja obiegów (tabelka)',
-                  onPressed: _lineName == null ? null : () => _openTableEdit(context),
+                  onPressed: _lineName == null
+                      ? null
+                      : () => _openTableEdit(context),
                 ),
               ),
             if (_canEdit)
@@ -640,7 +860,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
                 builder: (context) => IconButton(
                   icon: const Icon(Icons.sync),
                   tooltip: 'Przelicz obiegi 1-13 wg reguł',
-                  onPressed: _lineName == null ? null : () => _confirmRecomputeRotatingObiegs(context),
+                  onPressed: _lineName == null
+                      ? null
+                      : () => _confirmRecomputeRotatingObiegs(context),
                 ),
               ),
             if (_canEdit)
@@ -648,7 +870,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
                 builder: (context) => IconButton(
                   icon: const Icon(Icons.document_scanner),
                   tooltip: 'Importuj ze zdjęcia',
-                  onPressed: _lineName == null ? null : () => _openPhotoImport(context),
+                  onPressed: _lineName == null
+                      ? null
+                      : () => _openPhotoImport(context),
                 ),
               ),
             if (_canEdit)
@@ -656,7 +880,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
                 builder: (context) => IconButton(
                   icon: const Icon(Icons.delete_sweep_outlined),
                   tooltip: 'Usuń całą płachtę',
-                  onPressed: _lineName == null ? null : () => _confirmClearRoster(context),
+                  onPressed: _lineName == null
+                      ? null
+                      : () => _confirmClearRoster(context),
                 ),
               ),
           ],
@@ -672,12 +898,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
             _buildLineAndDatePicker(),
             const Divider(height: 1),
             Expanded(
-              child: TabBarView(
-                children: [
-                  _buildCrewTab(),
-                  _buildReliefTab(),
-                ],
-              ),
+              child: TabBarView(children: [_buildCrewTab(), _buildReliefTab()]),
             ),
           ],
         ),
@@ -744,7 +965,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
             SwitchListTile(
               dense: true,
               title: const Text('Okres wakacyjny'),
-              subtitle: const Text('Mniej składów szczytowych — numeracja S kończy się na S31 zamiast S36'),
+              subtitle: const Text(
+                'Mniej składów szczytowych — numeracja S kończy się na S31 zamiast S36',
+              ),
               value: _wakacyjny,
               onChanged: (v) => setState(() => _wakacyjny = v),
             ),
@@ -769,38 +992,41 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
                 // kolumnę w naturalnym rozmiarze (bez FittedBox) — czytelniej
                 // przy dużej liczbie drużyn, kosztem przewijania.
                 : _splitColumns
-                    ? Padding(
-                        padding: const EdgeInsets.all(8),
-                        child: LayoutBuilder(
-                          builder: (context, constraints) {
-                            final columns = _bestColumnCount(
-                              teams.length,
-                              constraints.maxWidth,
-                              constraints.maxHeight,
-                            );
-                            return FittedBox(
-                              fit: BoxFit.contain,
-                              alignment: Alignment.topCenter,
-                              child: _buildCrewSheet(teams, columns),
-                            );
-                          },
+                ? Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final columns = _bestColumnCount(
+                          teams.length,
+                          constraints.maxWidth,
+                          constraints.maxHeight,
+                        );
+                        return FittedBox(
+                          fit: BoxFit.contain,
+                          alignment: Alignment.topCenter,
+                          child: _buildCrewSheet(teams, columns),
+                        );
+                      },
+                    ),
+                  )
+                : LayoutBuilder(
+                    builder: (context, constraints) {
+                      final shiftColWidth = math.max(
+                        _shiftColWidth,
+                        (constraints.maxWidth - 16 - _teamColWidth) / 3,
+                      );
+                      return SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(8),
+                          child: _buildCrewColumn(
+                            teams,
+                            shiftColWidth: shiftColWidth,
+                          ),
                         ),
-                      )
-                    : LayoutBuilder(
-                        builder: (context, constraints) {
-                          final shiftColWidth = math.max(
-                            _shiftColWidth,
-                            (constraints.maxWidth - 16 - _teamColWidth) / 3,
-                          );
-                          return SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: SingleChildScrollView(
-                              padding: const EdgeInsets.all(8),
-                              child: _buildCrewColumn(teams, shiftColWidth: shiftColWidth),
-                            ),
-                          );
-                        },
-                      ),
+                      );
+                    },
+                  ),
           ),
         ],
       ),
@@ -840,7 +1066,10 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
       final rows = (rowCount / n).ceil();
       final totalWidth = n * columnWidth + (n - 1) * _crewColumnGap;
       final totalHeight = headerRowHeight + rows * rowHeight;
-      final scale = math.min(availableWidth / totalWidth, availableHeight / totalHeight);
+      final scale = math.min(
+        availableWidth / totalWidth,
+        availableHeight / totalHeight,
+      );
       if (scale > bestScale) {
         bestScale = scale;
         bestColumns = n;
@@ -874,7 +1103,10 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   // widoku ([_splitColumns]); w widoku jednokolumnowym wywołujący przekazuje
   // szerokość wyliczoną z dostępnego miejsca, żeby płachta wypełniała cały
   // ekran zamiast zostawiać puste marginesy po bokach.
-  Widget _buildCrewColumn(List<CrewTeam> teams, {double shiftColWidth = _shiftColWidth}) {
+  Widget _buildCrewColumn(
+    List<CrewTeam> teams, {
+    double shiftColWidth = _shiftColWidth,
+  }) {
     final totalWidth = _teamColWidth + shiftColWidth * 3;
     return SizedBox(
       width: totalWidth,
@@ -882,24 +1114,43 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
         mainAxisSize: MainAxisSize.min,
         children: [
           _crewSheetHeaderRow(shiftColWidth: shiftColWidth),
-          for (final team in teams) _crewSheetTeamRow(team, shiftColWidth: shiftColWidth),
+          for (final team in teams)
+            _crewSheetTeamRow(team, shiftColWidth: shiftColWidth),
         ],
       ),
     );
   }
 
-  static const _headerStyle = TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey);
+  static const _headerStyle = TextStyle(
+    fontSize: 11,
+    fontWeight: FontWeight.bold,
+    color: Colors.grey,
+  );
 
   Widget _crewSheetHeaderRow({double shiftColWidth = _shiftColWidth}) {
     return Container(
       height: _headerRowHeight,
-      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: Colors.grey.shade600))),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: Colors.grey.shade600)),
+      ),
       child: Row(
         children: [
-          const SizedBox(width: _teamColWidth, child: Center(child: Text('Drużyna', style: _headerStyle))),
-          SizedBox(width: shiftColWidth, child: const Center(child: Text('Zmiana I', style: _headerStyle))),
-          SizedBox(width: shiftColWidth, child: const Center(child: Text('Zmiana II', style: _headerStyle))),
-          SizedBox(width: shiftColWidth, child: const Center(child: Text('Zmiana III', style: _headerStyle))),
+          const SizedBox(
+            width: _teamColWidth,
+            child: Center(child: Text('Drużyna', style: _headerStyle)),
+          ),
+          SizedBox(
+            width: shiftColWidth,
+            child: const Center(child: Text('Zmiana I', style: _headerStyle)),
+          ),
+          SizedBox(
+            width: shiftColWidth,
+            child: const Center(child: Text('Zmiana II', style: _headerStyle)),
+          ),
+          SizedBox(
+            width: shiftColWidth,
+            child: const Center(child: Text('Zmiana III', style: _headerStyle)),
+          ),
         ],
       ),
     );
@@ -911,18 +1162,29 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
       builder: (context) => AlertDialog(
         title: Text('Usunąć drużynę ${team.id}?'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Usuń')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Anuluj'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Usuń'),
+          ),
         ],
       ),
     );
     if (confirmed == true) await _deleteTeam(team);
   }
 
-  Widget _crewSheetTeamRow(CrewTeam team, {double shiftColWidth = _shiftColWidth}) {
+  Widget _crewSheetTeamRow(
+    CrewTeam team, {
+    double shiftColWidth = _shiftColWidth,
+  }) {
     return Container(
       height: _teamRowHeight,
-      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: Colors.grey.shade800))),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: Colors.grey.shade800)),
+      ),
       child: Row(
         children: [
           SizedBox(
@@ -935,9 +1197,14 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Text(
-                      isInstructorTeamId(team.id) ? 'Drużyna ${team.id}' : team.id,
+                      isInstructorTeamId(team.id)
+                          ? 'Drużyna ${team.id}'
+                          : team.id,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                      ),
                     ),
                     if (team.obiegAndTrain.isNotEmpty)
                       Text(
@@ -961,32 +1228,54 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   // "000" oznacza kursanta bez jeszcze nadanego numeru maszynisty — to
   // sygnał sam w sobie (patrz Contact.isTrainee), więc pokazujemy go wprost.
   static String _numberLabel(String evidenceNumber, String driverNumber) =>
-      driverNumber.isNotEmpty ? '$evidenceNumber ($driverNumber)' : evidenceNumber;
+      driverNumber.isNotEmpty
+      ? '$evidenceNumber ($driverNumber)'
+      : evidenceNumber;
 
   bool _hasValidAuthorization(String evidenceNumber, AuthorizationType type) {
     if (evidenceNumber.isEmpty) return false;
-    final authorizations = _usersByServiceNumber[evidenceNumber]?.authorizations ?? const [];
+    final authorizations =
+        _usersByServiceNumber[evidenceNumber]?.authorizations ?? const [];
     return authorizations.any((a) => a.type == type && !a.isExpired);
   }
 
   bool _isTraineeByEvidence(String evidenceNumber) {
     if (evidenceNumber.isEmpty) return false;
-    return context.read<DirectoryProvider>().findByEvidenceNumber(evidenceNumber)?.isTrainee ?? false;
+    return context
+            .read<DirectoryProvider>()
+            .findByEvidenceNumber(evidenceNumber)
+            ?.isTrainee ??
+        false;
   }
 
-  Widget _crewSheetShiftCell(CrewTeam team, int shiftNumber, {double shiftColWidth = _shiftColWidth}) {
+  Widget _crewSheetShiftCell(
+    CrewTeam team,
+    int shiftNumber, {
+    double shiftColWidth = _shiftColWidth,
+  }) {
     final shift = switch (shiftNumber) {
       1 => team.shift1,
       2 => team.shift2,
       _ => team.shift3,
     };
-    final machinistNumber = _numberLabel(shift.machinistEvidenceNumber, shift.machinistDriverNumber);
-    final traineeNumber = _numberLabel(shift.traineeEvidenceNumber, shift.traineeDriverNumber);
+    final machinistNumber = _numberLabel(
+      shift.machinistEvidenceNumber,
+      shift.machinistDriverNumber,
+    );
+    final traineeNumber = _numberLabel(
+      shift.traineeEvidenceNumber,
+      shift.traineeDriverNumber,
+    );
     // Pomarańczowe tło nazwiska: ważna autoryzacja na serię 81. Kursanci
     // (słot kursanta z definicji, albo maszynista bez jeszcze nadanego
     // numeru — patrz Contact.isTrainee) mają nazwisko jasnoniebieskie.
-    final machinistHasSeria81 = _hasValidAuthorization(shift.machinistEvidenceNumber, AuthorizationType.seria81);
-    final machinistIsTrainee = _isTraineeByEvidence(shift.machinistEvidenceNumber);
+    final machinistHasSeria81 = _hasValidAuthorization(
+      shift.machinistEvidenceNumber,
+      AuthorizationType.seria81,
+    );
+    final machinistIsTrainee = _isTraineeByEvidence(
+      shift.machinistEvidenceNumber,
+    );
 
     final content = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -1013,8 +1302,8 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
                 color: shift.machinistName.isEmpty
                     ? Colors.grey
                     : machinistIsTrainee
-                        ? Colors.lightBlueAccent
-                        : null,
+                    ? Colors.lightBlueAccent
+                    : null,
               ),
             ),
           ),
@@ -1028,11 +1317,16 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
             ),
           if (shift.traineeName.isNotEmpty)
             Text(
-              traineeNumber.isNotEmpty ? '+ ${shift.traineeName} ($traineeNumber)' : '+ ${shift.traineeName}',
+              traineeNumber.isNotEmpty
+                  ? '+ ${shift.traineeName} ($traineeNumber)'
+                  : '+ ${shift.traineeName}',
               textAlign: TextAlign.center,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 9, color: Colors.lightBlueAccent),
+              style: const TextStyle(
+                fontSize: 9,
+                color: Colors.lightBlueAccent,
+              ),
             ),
         ],
       ),
@@ -1042,9 +1336,14 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
       width: shiftColWidth,
       child: DragTarget<_CrewDragPayload>(
         onWillAcceptWithDetails: (details) =>
-            _canEdit && (details.data.teamId != team.id || details.data.shift != shiftNumber),
-        onAcceptWithDetails: (details) =>
-            _moveCrewAssignment(details.data, toTeamId: team.id, toShift: shiftNumber),
+            _canEdit &&
+            (details.data.teamId != team.id ||
+                details.data.shift != shiftNumber),
+        onAcceptWithDetails: (details) => _moveCrewAssignment(
+          details.data,
+          toTeamId: team.id,
+          toShift: shiftNumber,
+        ),
         builder: (context, candidateData, rejectedData) {
           final highlighted = candidateData.isNotEmpty;
           return InkWell(
@@ -1058,17 +1357,29 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
                   : null,
               child: (_canEdit && !shift.isEmpty)
                   ? Draggable<_CrewDragPayload>(
-                      data: _CrewDragPayload(teamId: team.id, shift: shiftNumber, assignment: shift),
+                      data: _CrewDragPayload(
+                        teamId: team.id,
+                        shift: shiftNumber,
+                        assignment: shift,
+                      ),
                       feedback: Material(
                         color: Colors.transparent,
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
                           decoration: BoxDecoration(
-                            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.surfaceContainerHighest,
                             borderRadius: BorderRadius.circular(6),
                             border: Border.all(color: Colors.blueAccent),
                           ),
-                          child: Text(shift.machinistName, style: const TextStyle(fontSize: 12)),
+                          child: Text(
+                            shift.machinistName,
+                            style: const TextStyle(fontSize: 12),
+                          ),
                         ),
                       ),
                       childWhenDragging: Opacity(opacity: 0.3, child: content),
@@ -1097,12 +1408,14 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     final toIndex = teams.indexWhere((t) => t.id == toTeamId);
     if (fromIndex == -1 || toIndex == -1) return;
 
-    ShiftAssignment shiftOf(CrewTeam team, int shiftNumber) => switch (shiftNumber) {
+    ShiftAssignment shiftOf(CrewTeam team, int shiftNumber) =>
+        switch (shiftNumber) {
           1 => team.shift1,
           2 => team.shift2,
           _ => team.shift3,
         };
-    CrewTeam withShift(CrewTeam team, int shiftNumber, ShiftAssignment value) => switch (shiftNumber) {
+    CrewTeam withShift(CrewTeam team, int shiftNumber, ShiftAssignment value) =>
+        switch (shiftNumber) {
           1 => team.copyWith(shift1: value),
           2 => team.copyWith(shift2: value),
           _ => team.copyWith(shift3: value),
@@ -1134,39 +1447,42 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
           // miejsca naraz, bez przewijania. Jedyna różnica — w komórce zmiany
           // może być kilku maszynistów naraz, nie tylko jeden + kursant.
           : _splitColumns
-              ? Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final columns = _bestColumnCount(
-                        stations.length,
-                        constraints.maxWidth,
-                        constraints.maxHeight,
-                        rowHeight: _stationRowHeight,
-                      );
-                      return FittedBox(
-                        fit: BoxFit.contain,
-                        alignment: Alignment.topCenter,
-                        child: _buildStationSheet(stations, columns),
-                      );
-                    },
+          ? Padding(
+              padding: const EdgeInsets.all(8),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final columns = _bestColumnCount(
+                    stations.length,
+                    constraints.maxWidth,
+                    constraints.maxHeight,
+                    rowHeight: _stationRowHeight,
+                  );
+                  return FittedBox(
+                    fit: BoxFit.contain,
+                    alignment: Alignment.topCenter,
+                    child: _buildStationSheet(stations, columns),
+                  );
+                },
+              ),
+            )
+          : LayoutBuilder(
+              builder: (context, constraints) {
+                final shiftColWidth = math.max(
+                  _shiftColWidth,
+                  (constraints.maxWidth - 16 - _teamColWidth) / 3,
+                );
+                return SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(8),
+                    child: _buildStationColumn(
+                      stations,
+                      shiftColWidth: shiftColWidth,
+                    ),
                   ),
-                )
-              : LayoutBuilder(
-                  builder: (context, constraints) {
-                    final shiftColWidth = math.max(
-                      _shiftColWidth,
-                      (constraints.maxWidth - 16 - _teamColWidth) / 3,
-                    );
-                    return SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.all(8),
-                        child: _buildStationColumn(stations, shiftColWidth: shiftColWidth),
-                      ),
-                    );
-                  },
-                ),
+                );
+              },
+            ),
       floatingActionButton: _canEdit
           ? Row(
               mainAxisSize: MainAxisSize.min,
@@ -1212,7 +1528,10 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     );
   }
 
-  Widget _buildStationColumn(List<ReliefStation> stations, {double shiftColWidth = _shiftColWidth}) {
+  Widget _buildStationColumn(
+    List<ReliefStation> stations, {
+    double shiftColWidth = _shiftColWidth,
+  }) {
     final totalWidth = _teamColWidth + shiftColWidth * 3;
     return SizedBox(
       width: totalWidth,
@@ -1220,7 +1539,8 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
         mainAxisSize: MainAxisSize.min,
         children: [
           _stationSheetHeaderRow(shiftColWidth: shiftColWidth),
-          for (final station in stations) _stationSheetRow(station, shiftColWidth: shiftColWidth),
+          for (final station in stations)
+            _stationSheetRow(station, shiftColWidth: shiftColWidth),
         ],
       ),
     );
@@ -1229,33 +1549,57 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   Widget _stationSheetHeaderRow({double shiftColWidth = _shiftColWidth}) {
     return Container(
       height: _headerRowHeight,
-      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: Colors.grey.shade600))),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: Colors.grey.shade600)),
+      ),
       child: Row(
         children: [
-          const SizedBox(width: _teamColWidth, child: Center(child: Text('Stacja', style: _headerStyle))),
-          SizedBox(width: shiftColWidth, child: const Center(child: Text('Zmiana I', style: _headerStyle))),
-          SizedBox(width: shiftColWidth, child: const Center(child: Text('Zmiana II', style: _headerStyle))),
-          SizedBox(width: shiftColWidth, child: const Center(child: Text('Zmiana III', style: _headerStyle))),
+          const SizedBox(
+            width: _teamColWidth,
+            child: Center(child: Text('Stacja', style: _headerStyle)),
+          ),
+          SizedBox(
+            width: shiftColWidth,
+            child: const Center(child: Text('Zmiana I', style: _headerStyle)),
+          ),
+          SizedBox(
+            width: shiftColWidth,
+            child: const Center(child: Text('Zmiana II', style: _headerStyle)),
+          ),
+          SizedBox(
+            width: shiftColWidth,
+            child: const Center(child: Text('Zmiana III', style: _headerStyle)),
+          ),
         ],
       ),
     );
   }
 
-  Widget _stationSheetRow(ReliefStation station, {double shiftColWidth = _shiftColWidth}) {
+  Widget _stationSheetRow(
+    ReliefStation station, {
+    double shiftColWidth = _shiftColWidth,
+  }) {
     return Container(
       height: _stationRowHeight,
-      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: Colors.grey.shade800))),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: Colors.grey.shade800)),
+      ),
       child: Row(
         children: [
           SizedBox(
             width: _teamColWidth,
             child: InkWell(
-              onTap: _canEdit ? () => _editStationName(existing: station) : null,
+              onTap: _canEdit
+                  ? () => _editStationName(existing: station)
+                  : null,
               child: Center(
                 child: Text(
                   station.name,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                  ),
                 ),
               ),
             ),
@@ -1268,19 +1612,32 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     );
   }
 
-  Widget _stationSheetShiftCell(ReliefStation station, int shiftNumber, {double shiftColWidth = _shiftColWidth}) {
-    final entries = station.entries.where((e) => e.shift == shiftNumber).toList();
+  Widget _stationSheetShiftCell(
+    ReliefStation station,
+    int shiftNumber, {
+    double shiftColWidth = _shiftColWidth,
+  }) {
+    final entries = station.entries
+        .where((e) => e.shift == shiftNumber)
+        .toList();
     return SizedBox(
       width: shiftColWidth,
       child: DragTarget<_StationDragPayload>(
         onWillAcceptWithDetails: (details) =>
-            _canEdit && (details.data.stationName != station.name || details.data.shift != shiftNumber),
-        onAcceptWithDetails: (details) =>
-            _moveStationEntry(details.data, toStation: station.name, toShift: shiftNumber),
+            _canEdit &&
+            (details.data.stationName != station.name ||
+                details.data.shift != shiftNumber),
+        onAcceptWithDetails: (details) => _moveStationEntry(
+          details.data,
+          toStation: station.name,
+          toShift: shiftNumber,
+        ),
         builder: (context, candidateData, rejectedData) {
           final highlighted = candidateData.isNotEmpty;
           return InkWell(
-            onTap: _canEdit ? () => _onTapStationShift(station, shiftNumber) : null,
+            onTap: _canEdit
+                ? () => _onTapStationShift(station, shiftNumber)
+                : null,
             child: Container(
               decoration: highlighted
                   ? BoxDecoration(
@@ -1290,7 +1647,12 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
                   : null,
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
               child: entries.isEmpty
-                  ? const Center(child: Text('—', style: TextStyle(fontSize: 12, color: Colors.grey)))
+                  ? const Center(
+                      child: Text(
+                        '—',
+                        style: TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
+                    )
                   : Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
@@ -1299,7 +1661,10 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
                         if (entries.length > 3)
                           Text(
                             '+${entries.length - 3} więcej',
-                            style: const TextStyle(fontSize: 9, color: Colors.grey),
+                            style: const TextStyle(
+                              fontSize: 9,
+                              color: Colors.grey,
+                            ),
                           ),
                       ],
                     ),
@@ -1315,8 +1680,14 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   // (Draggable rozróżnia to samo, bez potrzeby przytrzymania: LongPress
   // wymagał odczekania w miejscu, co przy szybkim przeciągnięciu myszą albo
   // palcem w ogóle się nie uruchamiało).
-  Widget _stationEntryLabel(ReliefStation station, int shiftNumber, ReliefEntry entry) {
-    final label = entry.evidenceNumber.isNotEmpty ? '${entry.name} (${entry.evidenceNumber})' : entry.name;
+  Widget _stationEntryLabel(
+    ReliefStation station,
+    int shiftNumber,
+    ReliefEntry entry,
+  ) {
+    final label = entry.evidenceNumber.isNotEmpty
+        ? '${entry.name} (${entry.evidenceNumber})'
+        : entry.name;
     final text = Text(
       label,
       textAlign: TextAlign.center,
@@ -1326,7 +1697,11 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     );
     if (!_canEdit) return text;
     return Draggable<_StationDragPayload>(
-      data: _StationDragPayload(stationName: station.name, shift: shiftNumber, entry: entry),
+      data: _StationDragPayload(
+        stationName: station.name,
+        shift: shiftNumber,
+        entry: entry,
+      ),
       feedback: Material(
         color: Colors.transparent,
         child: Container(
@@ -1357,8 +1732,12 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
 
     final fromIndex = stations.indexWhere((s) => s.name == payload.stationName);
     if (fromIndex == -1) return;
-    final fromEntries = List<ReliefEntry>.from(stations[fromIndex].entries)..remove(payload.entry);
-    stations[fromIndex] = ReliefStation(name: stations[fromIndex].name, entries: fromEntries);
+    final fromEntries = List<ReliefEntry>.from(stations[fromIndex].entries)
+      ..remove(payload.entry);
+    stations[fromIndex] = ReliefStation(
+      name: stations[fromIndex].name,
+      entries: fromEntries,
+    );
 
     final toIndex = stations.indexWhere((s) => s.name == toStation);
     if (toIndex == -1) return;
@@ -1368,8 +1747,12 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
       note: payload.entry.note,
       shift: toShift,
     );
-    final toEntries = List<ReliefEntry>.from(stations[toIndex].entries)..add(moved);
-    stations[toIndex] = ReliefStation(name: stations[toIndex].name, entries: toEntries);
+    final toEntries = List<ReliefEntry>.from(stations[toIndex].entries)
+      ..add(moved);
+    stations[toIndex] = ReliefStation(
+      name: stations[toIndex].name,
+      entries: toEntries,
+    );
 
     await _saveRelief(stations);
   }
@@ -1378,28 +1761,44 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   /// osoba → od razu edytuj; kilka osób → najpierw wybierz kogo (albo dodaj
   /// kolejną) — tak samo mało kliknięć jak przy płachcie drużyn dla
   /// najczęstszego przypadku, bez gubienia się przy kilku osobach naraz.
-  Future<void> _onTapStationShift(ReliefStation station, int shiftNumber) async {
-    final entries = station.entries.where((e) => e.shift == shiftNumber).toList();
+  Future<void> _onTapStationShift(
+    ReliefStation station,
+    int shiftNumber,
+  ) async {
+    final entries = station.entries
+        .where((e) => e.shift == shiftNumber)
+        .toList();
     if (entries.isEmpty) {
       await _editReliefEntry(station, shift: shiftNumber);
       return;
     }
     if (entries.length == 1) {
-      await _editReliefEntry(station, existing: entries.first, shift: shiftNumber);
+      await _editReliefEntry(
+        station,
+        existing: entries.first,
+        shift: shiftNumber,
+      );
       return;
     }
     final chosen = await showDialog<Object>(
       context: context,
       builder: (context) => SimpleDialog(
-        title: Text('${station.name} — Zmiana ${_romanShiftLabel(shiftNumber)}'),
+        title: Text(
+          '${station.name} — Zmiana ${_romanShiftLabel(shiftNumber)}',
+        ),
         children: [
           for (final e in entries)
             SimpleDialogOption(
               onPressed: () => Navigator.pop(context, e),
-              child: Text(e.evidenceNumber.isNotEmpty ? '${e.name} (${e.evidenceNumber})' : e.name),
+              child: Text(
+                e.evidenceNumber.isNotEmpty
+                    ? '${e.name} (${e.evidenceNumber})'
+                    : e.name,
+              ),
             ),
           SimpleDialogOption(
-            onPressed: () => Navigator.pop(context, _addNewStationEntrySentinel),
+            onPressed: () =>
+                Navigator.pop(context, _addNewStationEntrySentinel),
             child: const Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -1416,7 +1815,11 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     if (identical(chosen, _addNewStationEntrySentinel)) {
       await _editReliefEntry(station, shift: shiftNumber);
     } else {
-      await _editReliefEntry(station, existing: chosen as ReliefEntry, shift: shiftNumber);
+      await _editReliefEntry(
+        station,
+        existing: chosen as ReliefEntry,
+        shift: shiftNumber,
+      );
     }
   }
 }
@@ -1425,14 +1828,22 @@ class _CrewDragPayload {
   final String teamId;
   final int shift;
   final ShiftAssignment assignment;
-  _CrewDragPayload({required this.teamId, required this.shift, required this.assignment});
+  _CrewDragPayload({
+    required this.teamId,
+    required this.shift,
+    required this.assignment,
+  });
 }
 
 class _StationDragPayload {
   final String stationName;
   final int shift;
   final ReliefEntry entry;
-  _StationDragPayload({required this.stationName, required this.shift, required this.entry});
+  _StationDragPayload({
+    required this.stationName,
+    required this.shift,
+    required this.entry,
+  });
 }
 
 const _addNewStationEntrySentinel = Object();
@@ -1463,16 +1874,28 @@ class _ShiftDialogState extends State<_ShiftDialog> {
   void initState() {
     super.initState();
     _machinistName = TextEditingController(text: widget.existing.machinistName);
-    _machinistEvidence = TextEditingController(text: widget.existing.machinistEvidenceNumber);
+    _machinistEvidence = TextEditingController(
+      text: widget.existing.machinistEvidenceNumber,
+    );
     _traineeName = TextEditingController(text: widget.existing.traineeName);
-    _traineeEvidence = TextEditingController(text: widget.existing.traineeEvidenceNumber);
+    _traineeEvidence = TextEditingController(
+      text: widget.existing.traineeEvidenceNumber,
+    );
     _machinistDriverNumber = widget.existing.machinistDriverNumber;
     _traineeDriverNumber = widget.existing.traineeDriverNumber;
     _machinistEvidence.addListener(
-      () => _autofill(_machinistEvidence, _machinistName, (n) => _machinistDriverNumber = n),
+      () => _autofill(
+        _machinistEvidence,
+        _machinistName,
+        (n) => _machinistDriverNumber = n,
+      ),
     );
     _traineeEvidence.addListener(
-      () => _autofill(_traineeEvidence, _traineeName, (n) => _traineeDriverNumber = n),
+      () => _autofill(
+        _traineeEvidence,
+        _traineeName,
+        (n) => _traineeDriverNumber = n,
+      ),
     );
     _ensureDirectoryLoaded();
   }
@@ -1490,7 +1913,9 @@ class _ShiftDialogState extends State<_ShiftDialog> {
     TextEditingController nameController,
     void Function(String driverNumber) setDriverNumber,
   ) {
-    final contact = context.read<DirectoryProvider>().findByEvidenceNumber(evidenceController.text);
+    final contact = context.read<DirectoryProvider>().findByEvidenceNumber(
+      evidenceController.text,
+    );
     if (contact != null) {
       nameController.text = contact.fullName;
       setDriverNumber(contact.driverNumber ?? '');
@@ -1521,10 +1946,10 @@ class _ShiftDialogState extends State<_ShiftDialog> {
   }
 
   String get _romanShift => switch (widget.shiftNumber) {
-        1 => 'I',
-        2 => 'II',
-        _ => 'III',
-      };
+    1 => 'I',
+    2 => 'II',
+    _ => 'III',
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -1535,14 +1960,19 @@ class _ShiftDialogState extends State<_ShiftDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Maszynista', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+            const Text(
+              'Maszynista',
+              style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+            ),
             Row(
               children: [
                 Expanded(
                   flex: 2,
                   child: TextField(
                     controller: _machinistName,
-                    decoration: const InputDecoration(labelText: 'Imię i nazwisko'),
+                    decoration: const InputDecoration(
+                      labelText: 'Imię i nazwisko',
+                    ),
                     autofocus: true,
                   ),
                 ),
@@ -1556,14 +1986,19 @@ class _ShiftDialogState extends State<_ShiftDialog> {
               ],
             ),
             const SizedBox(height: 16),
-            const Text('Kursant (opcjonalnie)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+            const Text(
+              'Kursant (opcjonalnie)',
+              style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+            ),
             Row(
               children: [
                 Expanded(
                   flex: 2,
                   child: TextField(
                     controller: _traineeName,
-                    decoration: const InputDecoration(labelText: 'Imię i nazwisko'),
+                    decoration: const InputDecoration(
+                      labelText: 'Imię i nazwisko',
+                    ),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -1579,7 +2014,10 @@ class _ShiftDialogState extends State<_ShiftDialog> {
         ),
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Anuluj')),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Anuluj'),
+        ),
         FilledButton(onPressed: _save, child: const Text('Zapisz')),
       ],
     );
@@ -1589,17 +2027,21 @@ class _ShiftDialogState extends State<_ShiftDialog> {
 /// Rzymska etykieta zmiany (1→I, 2→II, 3→III) — te same nazwy co na
 /// płachcie drużyn, dla spójności między dwiema zakładkami.
 String _romanShiftLabel(int shift) => switch (shift) {
-      1 => 'I',
-      2 => 'II',
-      _ => 'III',
-    };
+  1 => 'I',
+  2 => 'II',
+  _ => 'III',
+};
 
 class _ReliefEntryDialog extends StatefulWidget {
   final ReliefEntry? existing;
   final int defaultShift;
   final VoidCallback? onDelete;
 
-  const _ReliefEntryDialog({this.existing, this.defaultShift = 1, this.onDelete});
+  const _ReliefEntryDialog({
+    this.existing,
+    this.defaultShift = 1,
+    this.onDelete,
+  });
 
   @override
   State<_ReliefEntryDialog> createState() => _ReliefEntryDialogState();
@@ -1651,10 +2093,16 @@ class _ReliefEntryDialogState extends State<_ReliefEntryDialog> {
         children: [
           SegmentedButton<int>(
             segments: [1, 2, 3]
-                .map((s) => ButtonSegment(value: s, label: Text('Zmiana ${_romanShiftLabel(s)}')))
+                .map(
+                  (s) => ButtonSegment(
+                    value: s,
+                    label: Text('Zmiana ${_romanShiftLabel(s)}'),
+                  ),
+                )
                 .toList(),
             selected: {_shift},
-            onSelectionChanged: (selection) => setState(() => _shift = selection.first),
+            onSelectionChanged: (selection) =>
+                setState(() => _shift = selection.first),
           ),
           const SizedBox(height: 12),
           TextField(
@@ -1675,14 +2123,19 @@ class _ReliefEntryDialogState extends State<_ReliefEntryDialog> {
       actions: [
         if (widget.onDelete != null)
           TextButton(
-            style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(context).colorScheme.error,
+            ),
             onPressed: () {
               Navigator.pop(context);
               widget.onDelete!();
             },
             child: const Text('Usuń'),
           ),
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Anuluj')),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Anuluj'),
+        ),
         FilledButton(onPressed: _save, child: const Text('Zapisz')),
       ],
     );
