@@ -1,4 +1,5 @@
 const {onCall, HttpsError} = require("firebase-functions/v2/https");
+const {onDocumentCreated} = require("firebase-functions/v2/firestore");
 const {defineSecret} = require("firebase-functions/params");
 const {initializeApp} = require("firebase-admin/app");
 const {getFirestore} = require("firebase-admin/firestore");
@@ -351,5 +352,182 @@ exports.parseRosterPhoto = onCall(
       });
 
       return result;
+    },
+);
+
+// ---------------------------------------------------------------------
+// Autoryzacje: migracja jednorazowa + automatyczne przedłużanie
+// ---------------------------------------------------------------------
+
+// Jednorazowe przemapowanie starych kodów autoryzacji (M1/M2/METROPOLIS/
+// INSPIRO/SKODA) na nowy schemat tabor+linia (patrz
+// lib/models/machinist_authorization.dart) — wywoływane ręcznie przez
+// administratora (patrz AdminService.migrateLegacyAuthorizations), nigdy
+// automatycznie. Idempotentne: po jednym udanym przebiegu każdy kod trafia
+// w gałąź "bez zmian", więc powtórne uruchomienie zgłasza usersChanged: 0.
+const LEGACY_AUTHORIZATION_REMAP = {
+  // Czysta autoryzacja liniowa, zastąpiona nowymi kategoriami tabor+linia —
+  // porzucona, nie ma na co ją przepisać.
+  M1: null,
+  M2: null,
+  METROPOLIS: ["ALSTOM"],
+  // Brak informacji o linii w starych danych — nadajemy OBIE nowe kategorie
+  // zamiast zgadywać, żeby nikomu nie zawęzić już posiadanych uprawnień.
+  INSPIRO: ["SIEMENS_M1", "SIEMENS_M2"],
+  SKODA: ["SKODA_M1", "SKODA_M2"],
+};
+
+function migrateAuthorizationsArray(authorizations) {
+  if (!Array.isArray(authorizations)) return {next: authorizations, changed: false};
+  let changed = false;
+  const next = [];
+  for (const entry of authorizations) {
+    const code = entry && entry.type;
+    if (Object.prototype.hasOwnProperty.call(LEGACY_AUTHORIZATION_REMAP, code)) {
+      changed = true;
+      const newCodes = LEGACY_AUTHORIZATION_REMAP[code];
+      if (newCodes) {
+        for (const newCode of newCodes) {
+          next.push({...entry, type: newCode});
+        }
+      }
+      // newCodes === null => porzucone, świadomie nic nie dodajemy
+    } else {
+      next.push(entry);
+    }
+  }
+  return {next, changed};
+}
+
+exports.migrateLegacyAuthorizations = onCall(
+    {region: "europe-west1"},
+    async (request) => {
+      const uid = request.auth && request.auth.uid;
+      if (!uid) {
+        throw new HttpsError("unauthenticated", "Wymagane logowanie");
+      }
+      const db = getFirestore();
+      const callerDoc = await db.collection("users").doc(uid).get();
+      const callerRole = callerDoc.exists ? callerDoc.data().role : null;
+      if (callerRole !== "administrator") {
+        throw new HttpsError("permission-denied", "Tylko administrator");
+      }
+
+      const usersSnap = await db.collection("users").get();
+      let usersChanged = 0;
+      let batch = db.batch();
+      let opsInBatch = 0;
+
+      for (const doc of usersSnap.docs) {
+        const {next, changed} = migrateAuthorizationsArray(doc.data().authorizations);
+        if (!changed) continue;
+        batch.update(doc.ref, {authorizations: next});
+        usersChanged += 1;
+        opsInBatch += 1;
+        if (opsInBatch >= 400) {
+          await batch.commit();
+          batch = db.batch();
+          opsInBatch = 0;
+        }
+      }
+      if (opsInBatch > 0) {
+        await batch.commit();
+      }
+
+      logger.info("migrateLegacyAuthorizations ok", {uid, usersChanged});
+      return {usersChanged};
+    },
+);
+
+// Zakresy numerów pociągów wg serii — zsynchronizowane RĘCZNIE z
+// assets/fleet.json (modelGroups); Cloud Functions nie mają dostępu do
+// assets Fluttera w runtime, więc trzeba to trzymać zgodne w obu miejscach.
+const FLEET_TRAIN_NUMBER_RANGES = [
+  {min: 1, max: 15, splitByLine: false, code: "SERIA_81"},
+  {min: 16, max: 33, splitByLine: false, code: "ALSTOM"},
+  {min: 34, max: 40, splitByLine: false, code: "TOJKA"},
+  {min: 41, max: 75, splitByLine: true, m1Code: "SIEMENS_M1", m2Code: "SIEMENS_M2"},
+  {min: 76, max: 112, splitByLine: true, m1Code: "SKODA_M1", m2Code: "SKODA_M2"},
+];
+
+function resolveAuthorizationCode(trainNumberRaw, lineName) {
+  const digits = String(trainNumberRaw || "").replace(/\D/g, "");
+  if (!digits) return null;
+  const number = parseInt(digits, 10);
+  if (!Number.isFinite(number)) return null;
+
+  for (const range of FLEET_TRAIN_NUMBER_RANGES) {
+    if (number < range.min || number > range.max) continue;
+    if (!range.splitByLine) return range.code;
+    if (lineName === "M1") return range.m1Code;
+    if (lineName === "M2") return range.m2Code;
+    return null;
+  }
+  return null;
+}
+
+// Automatyczne przedłużenie autoryzacji przy rozpoczęciu służby danym
+// taborem (patrz lib/models/machinist_authorization.dart, updatedBy:
+// "system"). Wyzwalane na START służby, nie na koniec — zawieszona/
+// zapomniana służba nigdy się sama nie kończy w tej aplikacji, więc koniec
+// byłby zawodnym sygnałem — i tylko dla realnie prowadzących służbę
+// (maszynista/starszy maszynista). Shift.role to już EFEKTYWNA rola danego
+// dnia (patrz start_shift_screen.dart), więc instruktor/administrator
+// świadomie testujący "jako maszynista" poprawnie się liczy, a ich zwykłe
+// dni jako instruktor/administrator — nie.
+exports.extendAuthorizationOnShiftStart = onDocumentCreated(
+    {document: "shifts/{shiftId}", region: "europe-west1"},
+    async (event) => {
+      const shift = event.data && event.data.data();
+      if (!shift) return;
+
+      if (shift.role !== "maszynista" && shift.role !== "starszy_maszynista") return;
+      if (shift.lineName !== "M1" && shift.lineName !== "M2") return;
+      if (!shift.uid || !shift.trainNumber) return;
+
+      const authCode = resolveAuthorizationCode(shift.trainNumber, shift.lineName);
+      if (!authCode) return;
+
+      const startedAt = shift.startedAt;
+      if (!startedAt || typeof startedAt.toDate !== "function") return;
+      // Data samej służby (nie "teraz" w chwili wykonania) — deterministyczne,
+      // więc powtórne dostarczenie tego samego zdarzenia (Firestore triggers
+      // v2 gwarantują co-najmniej-raz, nie dokładnie-raz) liczy dokładnie tę
+      // samą datę i poniższe "nigdy nie cofaj" robi z tego bezpieczny no-op.
+      const lastRideAtIso = startedAt.toDate().toISOString();
+
+      const db = getFirestore();
+      const userRef = db.collection("users").doc(shift.uid);
+
+      await db.runTransaction(async (tx) => {
+        const userSnap = await tx.get(userRef);
+        if (!userSnap.exists) return;
+        const authorizations = Array.isArray(userSnap.data().authorizations) ?
+          userSnap.data().authorizations : [];
+        const index = authorizations.findIndex((a) => a && a.type === authCode);
+
+        if (index === -1) {
+          const next = [...authorizations, {
+            type: authCode,
+            lastRideAt: lastRideAtIso,
+            updatedBy: "system",
+          }];
+          tx.update(userRef, {authorizations: next});
+          return;
+        }
+
+        const existing = authorizations[index];
+        const existingDate = existing && existing.lastRideAt ? new Date(existing.lastRideAt) : null;
+        const newDate = new Date(lastRideAtIso);
+        // Nigdy nie cofamy — chroni ręczną korektę instruktora i (razem z
+        // deterministyczną datą wyżej) sprawia, że redelivery jest no-opem.
+        if (existingDate && existingDate >= newDate) return;
+
+        const next = [...authorizations];
+        next[index] = {...existing, lastRideAt: lastRideAtIso, updatedBy: "system"};
+        tx.update(userRef, {authorizations: next});
+      });
+
+      logger.info("extendAuthorizationOnShiftStart ok", {uid: shift.uid, authCode});
     },
 );

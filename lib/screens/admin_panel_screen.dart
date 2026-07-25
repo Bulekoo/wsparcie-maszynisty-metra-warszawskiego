@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../services/admin_service.dart';
 import '../services/app_settings_service.dart';
 import 'admin_beacon_registration_screen.dart';
 import 'admin_motion_monitoring_screen.dart';
@@ -26,8 +27,76 @@ class AdminPanelScreen extends StatelessWidget {
     await service.setAuthorizationWarningDays(selected);
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Ostrzeżenie: $selected dni przed wygaśnięciem autoryzacji')),
+        SnackBar(
+          content: Text(
+            'Ostrzeżenie: $selected dni przed wygaśnięciem autoryzacji',
+          ),
+        ),
       );
+    }
+  }
+
+  /// Jednorazowe przemapowanie autoryzacji wszystkich kont ze starego
+  /// schematu na nowy (patrz AdminService.migrateLegacyAuthorizations) —
+  /// bezpieczne do ponownego uruchomienia, ale dotyczy KAŻDEGO konta naraz,
+  /// więc wymaga jawnego, itemizowanego potwierdzenia zamiast zwykłego
+  /// "czy na pewno".
+  Future<void> _migrateAuthorizations(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Migracja autoryzacji do nowego schematu'),
+        content: const Text(
+          'Jednorazowo przemapuje autoryzacje WSZYSTKICH kont:\n\n'
+          '• STP, Seria81 — bez zmian\n'
+          '• Metropolis → Alstom\n'
+          '• Inspiro → Siemens M1 i Siemens M2 (obie)\n'
+          '• Skoda → Skoda M1 i Skoda M2 (obie)\n'
+          '• Linia M1 / Linia M2 (ogólne) — trwale usunięte, zastąpione nowymi kategoriami\n\n'
+          'Bezpieczne do ponownego uruchomienia — po pierwszym udanym przebiegu kolejne '
+          'przebiegi nic już nie zmienią.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Anuluj'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Uruchom'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const AlertDialog(
+        content: Row(
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(width: 16),
+            Expanded(child: Text('Migruję...')),
+          ],
+        ),
+      ),
+    );
+
+    try {
+      final count = await AdminService().migrateLegacyAuthorizations();
+      if (!context.mounted) return;
+      Navigator.pop(context);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Zaktualizowano $count kont')));
+    } catch (e) {
+      if (!context.mounted) return;
+      Navigator.pop(context);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Błąd migracji: $e')));
     }
   }
 
@@ -42,7 +111,9 @@ class AdminPanelScreen extends StatelessWidget {
             child: ListTile(
               leading: const Icon(Icons.manage_accounts),
               title: const Text('Konta użytkowników'),
-              subtitle: const Text('Przegląd i edycja roli oraz danych profilu'),
+              subtitle: const Text(
+                'Przegląd i edycja roli oraz danych profilu',
+              ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.push(
                 context,
@@ -60,7 +131,9 @@ class AdminPanelScreen extends StatelessWidget {
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const AdminProvisionAccountsScreen()),
+                MaterialPageRoute(
+                  builder: (_) => const AdminProvisionAccountsScreen(),
+                ),
               ),
             ),
           ),
@@ -68,7 +141,9 @@ class AdminPanelScreen extends StatelessWidget {
             child: ListTile(
               leading: const Icon(Icons.contact_phone),
               title: const Text('Spis telefonów'),
-              subtitle: const Text('Podgląd i wgrywanie aktualizacji listy kontaktów'),
+              subtitle: const Text(
+                'Podgląd i wgrywanie aktualizacji listy kontaktów',
+              ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.push(
                 context,
@@ -80,7 +155,9 @@ class AdminPanelScreen extends StatelessWidget {
             child: ListTile(
               leading: const Icon(Icons.event_note),
               title: const Text('Grafiki'),
-              subtitle: const Text('Dodawanie i usuwanie zdjęć/plików grafiku służb'),
+              subtitle: const Text(
+                'Dodawanie i usuwanie zdjęć/plików grafiku służb',
+              ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.push(
                 context,
@@ -92,9 +169,22 @@ class AdminPanelScreen extends StatelessWidget {
             child: ListTile(
               leading: const Icon(Icons.notifications_active),
               title: const Text('Powiadomienia o autoryzacjach'),
-              subtitle: const Text('Ile dni przed wygaśnięciem ostrzegać maszynistę'),
+              subtitle: const Text(
+                'Ile dni przed wygaśnięciem ostrzegać maszynistę',
+              ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => _openNotificationSettings(context),
+            ),
+          ),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.published_with_changes),
+              title: const Text('Migracja autoryzacji do nowego schematu'),
+              subtitle: const Text(
+                'Jednorazowe przemapowanie starych autoryzacji (M1/M2/Metropolis/Inspiro/Skoda) '
+                'na nowe kategorie tabor+linia — bezpieczne do ponownego uruchomienia',
+              ),
+              onTap: () => _migrateAuthorizations(context),
             ),
           ),
           Card(
@@ -107,7 +197,9 @@ class AdminPanelScreen extends StatelessWidget {
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const RosterAutomationSettingsScreen()),
+                MaterialPageRoute(
+                  builder: (_) => const RosterAutomationSettingsScreen(),
+                ),
               ),
             ),
           ),
@@ -115,11 +207,15 @@ class AdminPanelScreen extends StatelessWidget {
             child: ListTile(
               leading: const Icon(Icons.monitor_heart_outlined),
               title: const Text('Monitoring auto-wykrywania odjazdu'),
-              subtitle: const Text('Historia auto-wykryć i podgląd czujnika na żywo (eksperymentalne)'),
+              subtitle: const Text(
+                'Historia auto-wykryć i podgląd czujnika na żywo (eksperymentalne)',
+              ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const AdminMotionMonitoringScreen()),
+                MaterialPageRoute(
+                  builder: (_) => const AdminMotionMonitoringScreen(),
+                ),
               ),
             ),
           ),
@@ -133,7 +229,9 @@ class AdminPanelScreen extends StatelessWidget {
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const AdminSzlakTravelTimesScreen()),
+                MaterialPageRoute(
+                  builder: (_) => const AdminSzlakTravelTimesScreen(),
+                ),
               ),
             ),
           ),
@@ -142,11 +240,15 @@ class AdminPanelScreen extends StatelessWidget {
               child: ListTile(
                 leading: const Icon(Icons.bluetooth_searching),
                 title: const Text('Beacony BLE stacji'),
-                subtitle: const Text('Rejestracja nadajników po stacjach/torach (eksperymentalne, tylko natywnie)'),
+                subtitle: const Text(
+                  'Rejestracja nadajników po stacjach/torach (eksperymentalne, tylko natywnie)',
+                ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.push(
                   context,
-                  MaterialPageRoute(builder: (_) => const AdminBeaconRegistrationScreen()),
+                  MaterialPageRoute(
+                    builder: (_) => const AdminBeaconRegistrationScreen(),
+                  ),
                 ),
               ),
             ),
@@ -173,10 +275,12 @@ class _AuthorizationWarningDaysDialog extends StatefulWidget {
   const _AuthorizationWarningDaysDialog({required this.initial});
 
   @override
-  State<_AuthorizationWarningDaysDialog> createState() => _AuthorizationWarningDaysDialogState();
+  State<_AuthorizationWarningDaysDialog> createState() =>
+      _AuthorizationWarningDaysDialogState();
 }
 
-class _AuthorizationWarningDaysDialogState extends State<_AuthorizationWarningDaysDialog> {
+class _AuthorizationWarningDaysDialogState
+    extends State<_AuthorizationWarningDaysDialog> {
   late int _selected = widget.initial;
 
   @override
@@ -187,11 +291,15 @@ class _AuthorizationWarningDaysDialogState extends State<_AuthorizationWarningDa
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Ile dni przed wygaśnięciem ostrzegać maszynistę (baner na ekranie głównym i powiadomienie)?'),
+          const Text(
+            'Ile dni przed wygaśnięciem ostrzegać maszynistę (baner na ekranie głównym i powiadomienie)?',
+          ),
           const SizedBox(height: 12),
           Wrap(
             spacing: 8,
-            children: AppSettingsService.authorizationWarningDayOptions.map((d) {
+            children: AppSettingsService.authorizationWarningDayOptions.map((
+              d,
+            ) {
               return ChoiceChip(
                 label: Text('$d dni'),
                 selected: _selected == d,
@@ -202,7 +310,10 @@ class _AuthorizationWarningDaysDialogState extends State<_AuthorizationWarningDa
         ],
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Anuluj')),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Anuluj'),
+        ),
         FilledButton(
           onPressed: () => Navigator.pop(context, _selected),
           child: const Text('Zapisz'),
