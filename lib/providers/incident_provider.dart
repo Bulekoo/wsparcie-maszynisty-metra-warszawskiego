@@ -32,8 +32,9 @@ class IncidentProvider extends ChangeNotifier {
   Future<void> _pushOne(int id, Incident incident, String? reporterId, String? reporterName) async {
     if (reporterId == null || reporterName == null) return;
     try {
-      await _syncService.push(incident, reporterId: reporterId, reporterName: reporterName);
+      final firestoreId = await _syncService.push(incident, reporterId: reporterId, reporterName: reporterName);
       await _repository.markSynced(id);
+      await _repository.setFirestoreId(id, firestoreId);
       final index = incidents.indexWhere((i) => i.id == id);
       if (index != -1) {
         incidents = await _repository.getIncidents();
@@ -56,4 +57,41 @@ class IncidentProvider extends ChangeNotifier {
   /// zapisanych, zanim znaliśmy tożsamość zgłaszającego lub offline.
   Future<void> syncPendingFor(String reporterId, String reporterName) =>
       _syncPending(reporterId, reporterName);
+
+  /// Edytuje własne (lokalne) zgłoszenie — patrz [Incident.copyWithEdits].
+  /// Best-effort dogania współdzieloną kopię w Firestore, jeśli już się
+  /// zsynchronizowała (ma [Incident.firestoreId]); jeśli nie zdążyła jeszcze
+  /// wypchnąć się choć raz, edycja i tak trafi tam poprawnie przy tym
+  /// pierwszym wypchnięciu.
+  Future<void> updateIncident(Incident edited) async {
+    await _repository.updateIncident(edited);
+    incidents = await _repository.getIncidents();
+    notifyListeners();
+    final firestoreId = edited.firestoreId;
+    if (firestoreId == null) return;
+    try {
+      await _syncService.update(
+        firestoreId,
+        severity: edited.severity,
+        description: edited.description,
+      );
+    } catch (_) {
+      // Brak zasięgu — współdzielona kopia zostanie nieaktualna do następnej
+      // ręcznej edycji; nie ma tu kolejki doganiającej jak przy addIncident.
+    }
+  }
+
+  Future<void> deleteIncident(Incident incident) async {
+    if (incident.id != null) await _repository.deleteIncident(incident.id!);
+    incidents = await _repository.getIncidents();
+    notifyListeners();
+    final firestoreId = incident.firestoreId;
+    if (firestoreId == null) return;
+    try {
+      await _syncService.delete(firestoreId);
+    } catch (_) {
+      // Brak zasięgu — współdzielona kopia zostanie osierocona; instruktor
+      // może ją i tak usunąć ręcznie z panelu zgłoszeń.
+    }
+  }
 }

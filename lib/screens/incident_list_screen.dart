@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../models/fleet_train.dart';
 import '../models/incident.dart';
 import '../providers/incident_provider.dart';
+import '../widgets/incident_edit_dialog.dart';
 
 class IncidentListScreen extends StatelessWidget {
   const IncidentListScreen({super.key});
@@ -34,6 +35,34 @@ class IncidentListScreen extends StatelessWidget {
       case IncidentSeverity.high:
         return Colors.red;
     }
+  }
+
+  Future<void> _edit(BuildContext context, Incident incident) async {
+    final edited = await showIncidentEditDialog(context, incident);
+    if (edited == null) return;
+    if (!context.mounted) return;
+    await context.read<IncidentProvider>().updateIncident(edited);
+  }
+
+  Future<void> _confirmDelete(BuildContext context, Incident incident) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Usunąć zgłoszenie?'),
+        content: const Text('Tej operacji nie można cofnąć.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.error),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Usuń'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    if (!context.mounted) return;
+    await context.read<IncidentProvider>().deleteIncident(incident);
   }
 
   @override
@@ -67,7 +96,29 @@ class IncidentListScreen extends StatelessWidget {
                     '\n${incident.description}',
                   ),
                   isThreeLine: true,
-                  trailing: Text(dateFormat.format(incident.timestamp)),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(dateFormat.format(incident.timestamp)),
+                      // Wpisy "usunięcie usterki" z książki pokładowej (patrz
+                      // Incident.isResolution) to zapis zdarzenia, nie zgłoszenie
+                      // do poprawiania — bez menu edycji/usunięcia.
+                      if (!incident.isResolution)
+                        PopupMenuButton<String>(
+                          onSelected: (value) {
+                            if (value == 'edit') {
+                              _edit(context, incident);
+                            } else if (value == 'delete') {
+                              _confirmDelete(context, incident);
+                            }
+                          },
+                          itemBuilder: (context) => const [
+                            PopupMenuItem(value: 'edit', child: Text('Edytuj')),
+                            PopupMenuItem(value: 'delete', child: Text('Usuń')),
+                          ],
+                        ),
+                    ],
+                  ),
                 );
               },
             ),

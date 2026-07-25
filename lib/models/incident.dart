@@ -138,6 +138,36 @@ class Incident {
     this.firestoreId,
   });
 
+  /// Tylko pola, które faktycznie oferujemy do edycji po zapisaniu zgłoszenia
+  /// (patrz [IncidentListScreen]/[InstructorReportsScreen]) — lokalizacja,
+  /// rodzaj, skład i wagony to fakty ustalone w momencie zgłoszenia (rodzaj w
+  /// szczególności koreluje z [isRollingStockFault] i polami składu — zmiana
+  /// go osobno zostawiłaby niespójny stan), nie edytujemy ich retroaktywnie
+  /// — przy pomyłce prościej usunąć zgłoszenie i zgłosić ponownie.
+  Incident copyWithEdits({
+    IncidentSeverity? severity,
+    String? description,
+  }) => Incident(
+    id: id,
+    timestamp: timestamp,
+    category: category,
+    severity: severity ?? this.severity,
+    location: location,
+    description: description ?? this.description,
+    synced: synced,
+    shiftId: shiftId,
+    isRollingStockFault: isRollingStockFault,
+    trainModelGroup: trainModelGroup,
+    trainNumber: trainNumber,
+    affectedCars: affectedCars,
+    faultCode: faultCode,
+    reporterId: reporterId,
+    reporterName: reporterName,
+    isResolution: isResolution,
+    resolvesIncidentId: resolvesIncidentId,
+    firestoreId: firestoreId,
+  );
+
   Map<String, dynamic> toMap() => {
     'id': id,
     'timestamp': timestamp.toIso8601String(),
@@ -154,6 +184,7 @@ class Incident {
     'faultCode': faultCode,
     'isResolution': isResolution ? 1 : 0,
     'resolvesIncidentId': resolvesIncidentId,
+    'firestoreId': firestoreId,
   };
 
   factory Incident.fromMap(Map<String, dynamic> map) => Incident(
@@ -175,6 +206,7 @@ class Incident {
     faultCode: map['faultCode'] as String?,
     isResolution: (map['isResolution'] as int? ?? 0) == 1,
     resolvesIncidentId: map['resolvesIncidentId'] as String?,
+    firestoreId: map['firestoreId'] as String?,
   );
 
   Map<String, dynamic> toFirestore({

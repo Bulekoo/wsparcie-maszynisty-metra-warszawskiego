@@ -192,6 +192,8 @@ service cloud.firestore {
     match /incidents/{incidentId} {
       allow create: if isApproved() && request.resource.data.reporterId == request.auth.uid;
       allow read, list: if isApproved();
+      allow update, delete: if isInstruktorOrAdmin()
+                            || (isApproved() && resource.data.reporterId == request.auth.uid);
     }
 
     // Zgłoszenia ograniczeń prędkości na szlaku. Czyta każdy zatwierdzony

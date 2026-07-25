@@ -14,10 +14,32 @@ class IncidentSyncService {
 
   final FirebaseFirestore _firestore;
 
-  Future<void> push(Incident incident, {required String reporterId, required String reporterName}) {
-    return _firestore
+  /// Zwraca id nowo utworzonego dokumentu — wywołujący zapamiętuje je lokalnie
+  /// (patrz IncidentRepository.setFirestoreId), żeby późniejsza edycja albo
+  /// usunięcie z tego samego urządzenia mogły trafić w ten sam dokument.
+  Future<String> push(Incident incident, {required String reporterId, required String reporterName}) async {
+    final doc = await _firestore
         .collection('incidents')
         .add(incident.toFirestore(reporterId: reporterId, reporterName: reporterName));
+    return doc.id;
+  }
+
+  /// Edytuje tylko pola faktycznie oferowane do zmiany po zapisaniu
+  /// zgłoszenia (patrz [Incident.copyWithEdits]) — lokalizacja/rodzaj/skład
+  /// zostają, jak zgłoszono.
+  Future<void> update(
+    String firestoreId, {
+    required IncidentSeverity severity,
+    required String description,
+  }) {
+    return _firestore.collection('incidents').doc(firestoreId).update({
+      'severity': severity.name,
+      'description': description,
+    });
+  }
+
+  Future<void> delete(String firestoreId) {
+    return _firestore.collection('incidents').doc(firestoreId).delete();
   }
 
   /// Wszystkie zgłoszenia od wszystkich maszynistów — dla instruktora/administratora.

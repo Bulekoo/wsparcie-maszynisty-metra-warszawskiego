@@ -34,4 +34,23 @@ class IncidentRepository {
     final db = await DatabaseHelper.instance.database;
     await db.update('incidents', {'synced': 1}, where: 'id = ?', whereArgs: [id]);
   }
+
+  /// Zapamiętuje id dokumentu w Firestore po pierwszym udanym wypchnięciu —
+  /// dzięki temu późniejsza edycja/usunięcie z tego samego urządzenia wie,
+  /// który współdzielony dokument zaktualizować/skasować (patrz
+  /// IncidentProvider.updateIncident/deleteIncident).
+  Future<void> setFirestoreId(int id, String firestoreId) async {
+    final db = await DatabaseHelper.instance.database;
+    await db.update('incidents', {'firestoreId': firestoreId}, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> updateIncident(Incident incident) async {
+    final db = await DatabaseHelper.instance.database;
+    await db.update('incidents', incident.toMap(), where: 'id = ?', whereArgs: [incident.id]);
+  }
+
+  Future<void> deleteIncident(int id) async {
+    final db = await DatabaseHelper.instance.database;
+    await db.delete('incidents', where: 'id = ?', whereArgs: [id]);
+  }
 }

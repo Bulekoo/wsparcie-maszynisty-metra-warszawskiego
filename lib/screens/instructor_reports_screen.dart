@@ -8,6 +8,7 @@ import '../models/incident.dart';
 import '../models/shift.dart';
 import '../providers/shift_provider.dart';
 import '../services/incident_sync_service.dart';
+import '../widgets/incident_edit_dialog.dart';
 import 'shift_report_screen.dart';
 
 /// Panel instruktora/administratora: zakładka "Zmiany" pokazuje zmiany (i
@@ -63,6 +64,43 @@ class _InstructorReportsScreenState extends State<InstructorReportsScreen> {
   Future<void> _refreshIncidents() async {
     setState(() => _incidentsFuture = _syncService.fetchAll());
     await _incidentsFuture;
+  }
+
+  /// Instruktor/administrator może poprawić i usunąć DOWOLNE zgłoszenie
+  /// (nie tylko własne) — ten ekran jest już ograniczony do tych ról (patrz
+  /// gating kafelka w home_screen.dart), więc bez dodatkowego sprawdzania
+  /// tutaj. Działa wprost na Firestore (nie przez IncidentProvider — te
+  /// zgłoszenia nie mają lokalnego id w SQLite tego urządzenia).
+  Future<void> _edit(Incident incident) async {
+    final firestoreId = incident.firestoreId;
+    if (firestoreId == null) return;
+    final edited = await showIncidentEditDialog(context, incident);
+    if (edited == null) return;
+    await _syncService.update(firestoreId, severity: edited.severity, description: edited.description);
+    await _refreshIncidents();
+  }
+
+  Future<void> _confirmDelete(Incident incident) async {
+    final firestoreId = incident.firestoreId;
+    if (firestoreId == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Usunąć zgłoszenie?'),
+        content: const Text('Tej operacji nie można cofnąć.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.error),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Usuń'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await _syncService.delete(firestoreId);
+    await _refreshIncidents();
   }
 
   Color _colorFor(IncidentSeverity severity) {
@@ -222,7 +260,30 @@ class _InstructorReportsScreenState extends State<InstructorReportsScreen> {
                   '\n${incident.description}',
                 ),
                 isThreeLine: true,
-                trailing: Text(dateFormat.format(incident.timestamp)),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(dateFormat.format(incident.timestamp)),
+                    // Jak w IncidentListScreen: wpisy "usunięcie usterki" z
+                    // książki pokładowej to zapis zdarzenia, nie zgłoszenie do
+                    // poprawiania — bez menu. incident.firestoreId jest zawsze
+                    // ustawione tutaj (lista pochodzi z fetchAll()).
+                    if (!incident.isResolution)
+                      PopupMenuButton<String>(
+                        onSelected: (value) {
+                          if (value == 'edit') {
+                            _edit(incident);
+                          } else if (value == 'delete') {
+                            _confirmDelete(incident);
+                          }
+                        },
+                        itemBuilder: (context) => const [
+                          PopupMenuItem(value: 'edit', child: Text('Edytuj')),
+                          PopupMenuItem(value: 'delete', child: Text('Usuń')),
+                        ],
+                      ),
+                  ],
+                ),
               );
             },
           );
