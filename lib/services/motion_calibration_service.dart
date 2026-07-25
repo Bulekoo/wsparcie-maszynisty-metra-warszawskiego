@@ -57,6 +57,28 @@ class MotionCalibrationService {
     return positiveCount != 0 && positiveCount != _samples.length;
   }
 
+  /// Indeks próbki "mniejszościowej" pod względem znaku, gdy [hasInconsistentSigns]
+  /// — z 3 próbek podział zawsze wychodzi 2 na 1, więc to zawsze dokładnie
+  /// jeden indeks. Pozwala UI zaproponować powtórzenie tylko TEJ próbki
+  /// zamiast kasować cały komplet.
+  List<int> get inconsistentSampleIndices {
+    if (!hasInconsistentSigns) return const [];
+    final positiveCount = _samples.where((s) => s > 0).length;
+    final minoritySign = positiveCount < _samples.length - positiveCount;
+    return [
+      for (var i = 0; i < _samples.length; i++)
+        if ((_samples[i] > 0) == minoritySign) i,
+    ];
+  }
+
+  /// Usuwa jedną próbkę (np. wskazaną przez [inconsistentSampleIndices]),
+  /// zostawiając pozostałe — kolejne [recordManualConfirmationSample] znów
+  /// uzupełni skład do 3.
+  void removeSampleAt(int index) {
+    if (index < 0 || index >= _samples.length) return;
+    _samples.removeAt(index);
+  }
+
   void start(MotionAxis axis) {
     if (_sub != null || axis == MotionAxis.magnitude) return;
     _buffer.clear();

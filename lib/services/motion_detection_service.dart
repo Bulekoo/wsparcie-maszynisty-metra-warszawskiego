@@ -18,9 +18,25 @@ class MotionDetectionService {
   StreamSubscription<UserAccelerometerEvent>? _sub;
   final List<double> _recentSamples = [];
   DateTime? _lastTrigger;
+  DateTime? _quietSince;
+  bool _armedForStreak = false;
+  Duration _cooldown = defaultCooldown;
+  Duration _quietPeriod = defaultQuietPeriod;
 
   static const _debounceSamples = 4;
-  static const _cooldown = Duration(seconds: 20);
+
+  /// Domyślny odstęp minimalny między kolejnymi wykryciami, gdy administrator
+  /// nie skonfigurował jeszcze czasu przejazdu dla danego szlaku (patrz
+  /// SzlakTravelTimeService) — dotychczasowa stała wartość.
+  static const Duration defaultCooldown = Duration(seconds: 20);
+
+  /// Ile czasu odczyty muszą nieprzerwanie utrzymywać się poniżej progu,
+  /// zanim kolejny ciąg próbek powyżej progu w ogóle może się liczyć do
+  /// wykrycia — odrzuca szarpnięcie przy twardym hamowaniu tuż przed
+  /// zatrzymaniem (skład jeszcze się nie zatrzymał, więc nie było prawdziwego
+  /// bezruchu), nie odrzucając prawdziwego ruszenia (zawsze poprzedzonego
+  /// realnym postojem na stacji, znacznie dłuższym niż ten okres).
+  static const Duration defaultQuietPeriod = Duration(seconds: 2);
 
   bool get isActive => _sub != null;
 
@@ -51,13 +67,41 @@ class MotionDetectionService {
     required void Function() onDepartureDetected,
     MotionAxis axis = MotionAxis.magnitude,
     bool axisInverted = false,
+    Duration cooldown = defaultCooldown,
+    Duration quietPeriod = defaultQuietPeriod,
   }) {
     if (_sub != null) return;
     _recentSamples.clear();
+    _quietSince = null;
+    _armedForStreak = false;
+    _cooldown = cooldown;
+    _quietPeriod = quietPeriod;
     _sub = userAccelerometerEventStream(samplingPeriod: SensorInterval.gameInterval).listen(
       (event) {
         var value = _sampleValue(event, axis);
         if (axisInverted && axis != MotionAxis.magnitude) value = -value;
+
+        final now = DateTime.now();
+        if (value < sensitivity) {
+          // Cisza — zapamiętaj początek ciągłego bezruchu (jeśli jeszcze nie
+          // trwa) i przerwij jakikolwiek budujący się ciąg powyżej progu.
+          _quietSince ??= now;
+          _armedForStreak = false;
+          _recentSamples.clear();
+          return;
+        }
+
+        if (_recentSamples.isEmpty) {
+          // Pierwsza próbka nowego ciągu powyżej progu — rozstrzyga, czy ten
+          // ciąg w ogóle może się liczyć: musiał go poprzedzać realny,
+          // nieprzerwany bezruch trwający co najmniej [quietPeriod].
+          if (_quietSince != null && now.difference(_quietSince!) >= quietPeriod) {
+            _armedForStreak = true;
+          }
+        }
+        _quietSince = null;
+
+        if (!_armedForStreak) return;
         _recentSamples.add(value);
         if (_recentSamples.length > _debounceSamples) {
           _recentSamples.removeAt(0);
@@ -65,10 +109,10 @@ class MotionDetectionService {
         if (_recentSamples.length < _debounceSamples) return;
         if (!_recentSamples.every((m) => m >= sensitivity)) return;
 
-        final now = DateTime.now();
         if (_lastTrigger != null && now.difference(_lastTrigger!) < _cooldown) return;
         _lastTrigger = now;
         _recentSamples.clear();
+        _armedForStreak = false;
         onDepartureDetected();
       },
       onError: (_) {
@@ -83,6 +127,8 @@ class MotionDetectionService {
     _sub?.cancel();
     _sub = null;
     _recentSamples.clear();
+    _quietSince = null;
+    _armedForStreak = false;
   }
 
   void dispose() => stop();

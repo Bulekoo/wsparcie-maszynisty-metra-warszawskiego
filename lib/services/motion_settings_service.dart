@@ -11,7 +11,7 @@ extension MotionAxisLabel on MotionAxis {
   String get label {
     switch (this) {
       case MotionAxis.magnitude:
-        return 'Dowolny kierunek (suma wszystkich osi)';
+        return 'Dowolny kierunek (suma wszystkich osi) — mniej dokładny';
       case MotionAxis.x:
         return 'Oś X (lewo-prawo telefonu)';
       case MotionAxis.y:
