@@ -11,6 +11,10 @@
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" tools:targetApi="s" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <!-- Powiadomienia lokalne (wygasające autoryzacje, ograniczenia prędkości) —
+         patrz app_notification_service_stub.dart / flutter_local_notifications.
+         Wymagane od Androida 13 (API 33) jako uprawnienie w czasie działania. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application
         android:label="maszynista_metra"
         android:name="${applicationName}"
