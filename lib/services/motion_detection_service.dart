@@ -21,7 +21,6 @@ class MotionDetectionService {
   DateTime? _quietSince;
   bool _armedForStreak = false;
   Duration _cooldown = defaultCooldown;
-  Duration _quietPeriod = defaultQuietPeriod;
 
   static const _debounceSamples = 4;
 
@@ -75,7 +74,6 @@ class MotionDetectionService {
     _quietSince = null;
     _armedForStreak = false;
     _cooldown = cooldown;
-    _quietPeriod = quietPeriod;
     _sub = userAccelerometerEventStream(samplingPeriod: SensorInterval.gameInterval).listen(
       (event) {
         var value = _sampleValue(event, axis);
