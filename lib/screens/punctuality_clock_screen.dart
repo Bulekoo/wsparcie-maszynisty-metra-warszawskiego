@@ -8,11 +8,13 @@ import '../data/repositories/departure_confirmation_repository.dart';
 import '../models/day_type.dart';
 import '../models/departure_confirmation.dart';
 import '../models/line_speed_restriction.dart';
+import '../models/metro_line.dart';
 import '../models/motion_detection_event.dart';
 import '../models/obieg_type.dart';
 import '../models/run_confirmation.dart';
 import '../models/shift.dart';
 import '../models/stop_time.dart';
+import '../models/szlak_travel_times.dart';
 import '../models/train_run.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
@@ -29,7 +31,9 @@ import '../services/motion_detection_event_sync_service.dart';
 import '../services/motion_detection_service.dart';
 import '../services/motion_permission_service.dart';
 import '../services/motion_settings_service.dart';
+import '../services/pending_auto_event_store.dart';
 import '../services/run_confirmation_sync_service.dart';
+import '../services/szlak_travel_time_service.dart';
 import '../utils/station_direction.dart';
 import '../utils/train_run_stops.dart';
 import 'start_shift_screen.dart';
@@ -54,16 +58,23 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   final _beaconRegistrySync = BeaconRegistrySyncService();
   final _autoDetectMethodService = AutoDetectMethodService();
   final _restrictionSync = LineSpeedRestrictionSyncService();
+  final _pendingEventStore = PendingAutoEventStore();
+  final _szlakTravelTimeService = SzlakTravelTimeService();
+  // Sesyjny cache czasów przejazdu per linia — odczytane raz z Firestore,
+  // nie przy każdej zmianie przystanku (patrz _resolveCooldown). Zmiana przez
+  // administratora zadziała po ponownym wejściu na ten ekran/zmianie linii.
+  final Map<String, SzlakTravelTimes> _szlakCache = {};
 
   Timer? _timer;
   DateTime _now = DateTime.now();
   TrainRun? _selectedRun;
   StopTime? _selectedStop;
   Map<int, DepartureConfirmation> _confirmations = {};
-  // Sesyjne (nie przetrwa restartu/innego urządzenia) śledzenie, które
-  // auto-wykrycia zostały później poprawione ręcznym potwierdzeniem — patrz
-  // MotionDetectionEvent.wasLaterCorrected. Lekka wersja, wystarczająca do
-  // orientacyjnego strojenia progów w kafelku administratora.
+  // Które auto-wykrycia zostały później poprawione ręcznym potwierdzeniem —
+  // patrz MotionDetectionEvent.wasLaterCorrected. Lekka wersja, wystarczająca
+  // do orientacyjnego strojenia progów w kafelku administratora. Trwałość
+  // ograniczona do TEGO kursu (patrz PendingAutoEventStore) — przetrwa
+  // restart appki w trakcie tego samego kursu, ale nie zmianę urządzenia.
   Map<int, String> _pendingAutoEventDocId = {};
 
   bool _autoDetectEnabled = false;
@@ -176,6 +187,52 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     }
   }
 
+  /// Naturalny klucz kursu (nie lokalne id z SQLite, które nie przetrwa
+  /// reseeda) — używany do trwałego zapisania [_pendingAutoEventDocId] (patrz
+  /// PendingAutoEventStore) tak samo jak już robi to MotionDetectionEvent.docId
+  /// dla tego samego kursu. Null, gdy kurs nie ma godziny startu (nie powinno
+  /// się zdarzyć dla kursu z jakimkolwiek auto-wykryciem — patrz miejsce
+  /// wywołania w _confirmDeparture, gdzie ten sam warunek już bramkuje push).
+  String? _runKeyFor(MetroLine line, TrainRun run) {
+    if (run.startSeconds == null) return null;
+    return '${line.name}|${run.dayType}|${run.obiegNumber}|${run.isNight}|${run.startSeconds}';
+  }
+
+  /// Odtwarza [_pendingAutoEventDocId] po (ponownym) wejściu na dany kurs —
+  /// bezpieczne do wywołania zawsze, nawet dla kursu bez zapisanych danych
+  /// (wtedy [PendingAutoEventStore.loadForRun] po prostu zwraca pustą mapę).
+  Future<void> _restorePendingAutoEvents(MetroLine line, TrainRun run) async {
+    final runKey = _runKeyFor(line, run);
+    if (runKey == null) return;
+    final restored = await _pendingEventStore.loadForRun(runKey);
+    if (!mounted || restored.isEmpty) return;
+    // Nie nadpisuj, jeśli w międzyczasie znów zmieniono kurs.
+    if (_selectedRun?.id != run.id || _selectedRun?.startSeconds != run.startSeconds) {
+      return;
+    }
+    setState(() => _pendingAutoEventDocId = {..._pendingAutoEventDocId, ...restored});
+  }
+
+  /// Czas (w sekundach), zanim auto-wykrywanie może zareagować ponownie po
+  /// odjeździe z poprzedniego przystanku — skonfigurowany przez administratora
+  /// per szlak (patrz SzlakTravelTimeService), z powrotem do domyślnych 20s,
+  /// gdy administrator nie ustawił jeszcze wartości dla tego odcinka albo gdy
+  /// nie da się ustalić poprzedniego przystanku (pierwszy przystanek kursu).
+  Future<Duration> _resolveCooldown(MetroLine line, TrainRun run, StopTime stop) async {
+    final previous = previousRealStop(run.stopTimes, stop.sequence);
+    if (previous == null) return MotionDetectionService.defaultCooldown;
+    var times = _szlakCache[line.name];
+    if (times == null) {
+      times = await _szlakTravelTimeService.get(line.name);
+      _szlakCache[line.name] = times;
+    }
+    final key = stationCodeNumber(previous.stationCode) <= stationCodeNumber(stop.stationCode)
+        ? previous.stationCode
+        : stop.stationCode;
+    final seconds = times.secondsFrom(key);
+    return seconds != null ? Duration(seconds: seconds) : MotionDetectionService.defaultCooldown;
+  }
+
   /// Uruchamia albo zatrzymuje nasłuchiwanie wybranej metody auto-wykrywania
   /// w zależności od tego, czy funkcja jest włączona i czy jest aktualnie
   /// wybrany przystanek bez potwierdzonego jeszcze dzisiaj odjazdu. Tylko
@@ -214,11 +271,20 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       return;
     }
 
+    final schedule = context.read<ScheduleProvider>();
+    final matchingLines = schedule.lines.where((l) => l.id == run.lineId);
+    final line = matchingLines.isEmpty ? null : matchingLines.first;
+
     if (_autoDetectMethod == AutoDetectMethod.accelerometer) {
+      final cooldown = line == null
+          ? MotionDetectionService.defaultCooldown
+          : await _resolveCooldown(line, run, stop);
+      if (!mounted) return;
       _motionService.start(
         sensitivity: _autoDetectSensitivity,
         axis: _autoDetectAxis,
         axisInverted: _autoDetectAxisInverted,
+        cooldown: cooldown,
         onDepartureDetected: _onAutoDepartureDetected,
       );
       return;
@@ -234,9 +300,6 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       }
       return;
     }
-    final schedule = context.read<ScheduleProvider>();
-    final matchingLines = schedule.lines.where((l) => l.id == run.lineId);
-    final line = matchingLines.isEmpty ? null : matchingLines.first;
     final track = runDirectionAtStop(run, stop.sequence);
     if (line == null || track == null) {
       if (mounted) {
@@ -260,8 +323,11 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       );
       return;
     }
+    final cooldown = await _resolveCooldown(line, run, stop);
+    if (!mounted) return;
     await _beaconService.start(
       matchIdentifier: entry.matchIdentifier,
+      cooldown: cooldown,
       onDepartureDetected: _onAutoDepartureDetected,
     );
     if (mounted) setState(() {});
@@ -347,7 +413,13 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       _pendingAutoEventDocId = {};
       _notifiedRestrictionKeys.clear();
     });
-    if (autoRun != null) await _loadConfirmations(autoRun);
+    if (autoRun != null) {
+      await _loadConfirmations(autoRun);
+      final autoRunLines = schedule.lines.where((l) => l.id == autoRun.lineId);
+      if (autoRunLines.isNotEmpty) {
+        unawaited(_restorePendingAutoEvents(autoRunLines.first, autoRun));
+      }
+    }
     // Krótkie opuszczenie zegara (np. zgłoszenie usterki) i powrót tworzy
     // nową instancję ekranu, która bez tego znów zaczynałaby od zera —
     // odjazdy potwierdzone przed wyjściem są jednak trwałe (Firestore/SQLite,
@@ -409,6 +481,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         unawaited(
           _motionEventSync.markCorrected(pendingDocId).catchError((_) {}),
         );
+        final runKey = _runKeyFor(line, run);
+        if (runKey != null) {
+          unawaited(_pendingEventStore.save(runKey, _pendingAutoEventDocId));
+        }
       }
     }
 
@@ -466,6 +542,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             : const {},
       );
       _pendingAutoEventDocId[stop.sequence] = event.docId;
+      final runKey = _runKeyFor(line, run);
+      if (runKey != null) {
+        unawaited(_pendingEventStore.save(runKey, _pendingAutoEventDocId));
+      }
       unawaited(_motionEventSync.push(event).catchError((_) {}));
     }
 
@@ -513,7 +593,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
           _selectedStop = null;
         }
       });
-      if (nextRun != null) _loadConfirmations(nextRun);
+      if (nextRun != null) {
+        _loadConfirmations(nextRun);
+        unawaited(_restorePendingAutoEvents(line, nextRun));
+      }
     }
     _syncMotionDetection();
     _checkUpcomingRestriction();
@@ -784,6 +867,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                 });
                 _syncMotionDetection();
                 _loadConfirmations(run);
+                final runLines = schedule.lines.where((l) => l.id == run.lineId);
+                if (runLines.isNotEmpty) {
+                  unawaited(_restorePendingAutoEvents(runLines.first, run));
+                }
               },
             ),
           );

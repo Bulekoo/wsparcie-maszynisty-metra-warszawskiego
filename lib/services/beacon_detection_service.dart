@@ -16,20 +16,28 @@ class BeaconDetectionService {
   bool _wasPresentOnce = false;
   int _consecutiveMisses = 0;
   DateTime? _lastTrigger;
+  Duration _cooldown = defaultCooldown;
 
   static const _presenceRssiThreshold = -85;
   static const _missesToConfirmDeparture = 3;
-  static const _cooldown = Duration(seconds: 20);
+
+  /// Domyślny odstęp minimalny między kolejnymi wykryciami, gdy administrator
+  /// nie skonfigurował jeszcze czasu przejazdu dla danego szlaku (patrz
+  /// SzlakTravelTimeService) — dotychczasowa stała wartość, ten sam domyślny
+  /// czas co w MotionDetectionService.
+  static const Duration defaultCooldown = Duration(seconds: 20);
 
   bool get isActive => _sub != null;
 
   Future<void> start({
     required String matchIdentifier,
     required void Function() onDepartureDetected,
+    Duration cooldown = defaultCooldown,
   }) async {
     if (_sub != null) return;
     _wasPresentOnce = false;
     _consecutiveMisses = 0;
+    _cooldown = cooldown;
 
     _sub = FlutterBluePlus.scanResults.listen(
       (results) {
