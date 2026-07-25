@@ -11,6 +11,9 @@ import '../models/incident.dart';
 import '../models/shift.dart';
 import '../models/user_role.dart';
 import '../services/crew_roster_sync_service.dart';
+import '../services/motion_permission_service.dart';
+import '../services/shift_motion_sample_sync_service.dart';
+import '../services/shift_motion_sampling_service.dart';
 import '../utils/crew_roster_matching.dart';
 import '../utils/roster_codes.dart';
 
@@ -19,6 +22,9 @@ class ShiftProvider extends ChangeNotifier {
   final _confirmationRepo = DepartureConfirmationRepository();
   final _incidentRepo = IncidentRepository();
   final _crewRosterSync = CrewRosterSyncService();
+  final _motionSampling = ShiftMotionSamplingService();
+  final _motionPermission = MotionPermissionService();
+  final _motionSampleSync = ShiftMotionSampleSyncService();
   static final _timeFormat = DateFormat('HH:mm:ss');
   static final _dateFormat = DateFormat('yyyy-MM-dd');
 
@@ -28,6 +34,32 @@ class ShiftProvider extends ChangeNotifier {
 
   StreamSubscription<CrewRoster?>? _rosterSub;
   String? _liveTrainNumber;
+  Timer? _motionSyncTimer;
+
+  /// Nagrywanie płynności jazdy jest najlepszego wysiłku i nie może
+  /// blokować/przerywać rozpoczynania służby — brak zgody na czujnik po
+  /// prostu oznacza brak wykresu dla tej służby (patrz ShiftSmoothnessScreen).
+  Future<void> _startMotionSampling(Shift shift) async {
+    final granted = await _motionPermission.requestIfNeeded();
+    if (!granted) return;
+    _motionSampling.start(shift.id);
+    _motionSyncTimer?.cancel();
+    _motionSyncTimer = Timer.periodic(
+      const Duration(minutes: 5),
+      (_) => unawaited(
+        _motionSampleSync.sync(shiftId: shift.id, uid: shift.uid, line: shift.lineName),
+      ),
+    );
+  }
+
+  void _stopMotionSampling(Shift? shift) {
+    _motionSampling.stop();
+    _motionSyncTimer?.cancel();
+    _motionSyncTimer = null;
+    if (shift != null) {
+      unawaited(_motionSampleSync.sync(shiftId: shift.id, uid: shift.uid, line: shift.lineName));
+    }
+  }
 
   /// Aktualny numer pociągu drużyny tej osoby na dzisiejszej (żywej)
   /// płachcie — a nie ten zamrożony na dokumencie służby przy jej
@@ -63,6 +95,8 @@ class ShiftProvider extends ChangeNotifier {
     try {
       activeShift = await _repository.getActiveShiftForUser(uid);
       _watchRoster(activeShift);
+      final shift = activeShift;
+      if (shift != null) unawaited(_startMotionSampling(shift));
     } catch (e) {
       errorMessage = 'Nie udało się wczytać aktywnej służby';
     }
@@ -100,6 +134,8 @@ class ShiftProvider extends ChangeNotifier {
       );
       activeShift = await _repository.getShift(id);
       _watchRoster(activeShift);
+      final shift = activeShift;
+      if (shift != null) unawaited(_startMotionSampling(shift));
       notifyListeners();
       return true;
     } catch (e) {
@@ -160,6 +196,7 @@ class ShiftProvider extends ChangeNotifier {
         instructorNotes: instructorNotes,
       );
       final ended = await _repository.getShift(shift.id);
+      _stopMotionSampling(shift);
       activeShift = null;
       _watchRoster(null);
       notifyListeners();
@@ -174,6 +211,8 @@ class ShiftProvider extends ChangeNotifier {
   @override
   void dispose() {
     _rosterSub?.cancel();
+    _motionSampling.dispose();
+    _motionSyncTimer?.cancel();
     super.dispose();
   }
 }

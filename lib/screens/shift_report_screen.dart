@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../models/shift.dart';
+import 'shift_smoothness_screen.dart';
 
 class ShiftReportScreen extends StatelessWidget {
   final Shift shift;
@@ -112,6 +113,15 @@ class ShiftReportScreen extends StatelessWidget {
                   const SizedBox(height: 8),
                   Text('Potwierdzonych odjazdów: ${shift.departures.length}'),
                   Text('Punktualnie: $onTime · Opóźnienia: $late · Wyprzedzenia: $early'),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => ShiftSmoothnessScreen(shift: shift)),
+                    ),
+                    icon: const Icon(Icons.show_chart),
+                    label: const Text('Płynność jazdy'),
+                  ),
                 ],
               ),
             ),

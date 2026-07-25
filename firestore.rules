@@ -106,6 +106,16 @@ service cloud.firestore {
                        ]);
     }
 
+    // Zsynchronizowany (rzadszy) wyciąg z lokalnych danych płynności jazdy —
+    // patrz ShiftMotionSampleSyncService. Ten sam wzorzec dostępu co /shifts:
+    // właściciel czyta/zapisuje swoje, instruktor/administrator czytają
+    // każdej służby, żeby móc podejrzeć wykres.
+    match /shift_motion_samples/{shiftId} {
+      allow read: if request.auth != null &&
+        (resource.data.uid == request.auth.uid || isInstruktorOrAdmin());
+      allow create, update: if isApproved() && request.resource.data.uid == request.auth.uid;
+    }
+
     // Potwierdzenia odjazdu współdzielone między maszynistami — zasilają
     // widok "Sytuacja ruchowa". Dokument ma deterministyczne id (patrz
     // RunConfirmation.docId), więc kolejne potwierdzenie tego samego
