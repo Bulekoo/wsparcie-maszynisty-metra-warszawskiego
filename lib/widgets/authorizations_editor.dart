@@ -2,16 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
-import '../data/repositories/shift_repository.dart';
 import '../models/machinist_authorization.dart';
 import '../providers/auth_provider.dart';
-
-/// Nazwa linii w rekordach służb (Shift.lineName), dla typów, dla których da
-/// się podpowiedzieć datę ostatniej jazdy na podstawie historii służb.
-const _lineNameByType = {
-  AuthorizationType.m1: 'M1',
-  AuthorizationType.m2: 'M2',
-};
 
 /// Lista autoryzacji (linie/stacja/seria taboru) danej osoby z możliwością
 /// dodania, szybkiego odświeżenia (dziś) i usunięcia — reużywana zarówno w
@@ -29,7 +21,8 @@ class AuthorizationsEditor extends StatelessWidget {
     required this.onChanged,
   });
 
-  String _currentUid(BuildContext context) => context.read<AuthProvider>().appUser?.uid ?? '';
+  String _currentUid(BuildContext context) =>
+      context.read<AuthProvider>().appUser?.uid ?? '';
 
   Future<void> _add(BuildContext context) async {
     final existingTypes = authorizations.map((a) => a.type).toSet();
@@ -50,7 +43,10 @@ class AuthorizationsEditor extends StatelessWidget {
 
   /// Dotknięcie chipa: szybkie odświeżenie na dziś albo ręczne ustawienie
   /// dowolnej daty ostatniej jazdy (np. korekta administratora po fakcie).
-  Future<void> _editDate(BuildContext context, MachinistAuthorization authorization) async {
+  Future<void> _editDate(
+    BuildContext context,
+    MachinistAuthorization authorization,
+  ) async {
     final choice = await showDialog<String>(
       context: context,
       builder: (_) => SimpleDialog(
@@ -99,7 +95,10 @@ class AuthorizationsEditor extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Autoryzacje', style: TextStyle(fontWeight: FontWeight.w600)),
+        const Text(
+          'Autoryzacje',
+          style: TextStyle(fontWeight: FontWeight.w600),
+        ),
         const Padding(
           padding: EdgeInsets.only(top: 2, bottom: 8),
           child: Text(
@@ -111,17 +110,23 @@ class AuthorizationsEditor extends StatelessWidget {
         if (authorizations.isEmpty)
           const Padding(
             padding: EdgeInsets.only(bottom: 8),
-            child: Text('Brak autoryzacji', style: TextStyle(color: Colors.grey)),
+            child: Text(
+              'Brak autoryzacji',
+              style: TextStyle(color: Colors.grey),
+            ),
           )
         else
           Wrap(
             spacing: 8,
             runSpacing: 8,
             children: authorizations.map((a) {
-              final label = '${a.type.label} · jazda ${dateFormat.format(a.lastRideAt)}';
+              final label =
+                  '${a.type.label} · jazda ${dateFormat.format(a.lastRideAt)}';
               return InputChip(
                 label: Text(label),
-                backgroundColor: a.isExpired ? Colors.red.withValues(alpha: 0.15) : null,
+                backgroundColor: a.isExpired
+                    ? Colors.red.withValues(alpha: 0.15)
+                    : null,
                 side: a.isExpired ? const BorderSide(color: Colors.red) : null,
                 onPressed: () => _editDate(context, a),
                 onDeleted: () => _remove(a),
@@ -130,7 +135,9 @@ class AuthorizationsEditor extends StatelessWidget {
           ),
         const SizedBox(height: 8),
         OutlinedButton.icon(
-          onPressed: authorizations.length >= AuthorizationType.values.length ? null : () => _add(context),
+          onPressed: authorizations.length >= AuthorizationType.values.length
+              ? null
+              : () => _add(context),
           icon: const Icon(Icons.add),
           label: const Text('Dodaj autoryzację'),
         ),
@@ -151,36 +158,19 @@ class _AddAuthorizationDialog extends StatefulWidget {
   });
 
   @override
-  State<_AddAuthorizationDialog> createState() => _AddAuthorizationDialogState();
+  State<_AddAuthorizationDialog> createState() =>
+      _AddAuthorizationDialogState();
 }
 
 class _AddAuthorizationDialogState extends State<_AddAuthorizationDialog> {
-  final _shiftRepository = ShiftRepository();
   AuthorizationType? _type;
   DateTime _lastRideAt = DateTime.now();
-  bool _lookingUpShift = false;
-
-  Future<void> _onTypeChanged(AuthorizationType? type) async {
-    setState(() => _type = type);
-    final lineName = _lineNameByType[type];
-    if (lineName == null) return;
-    setState(() => _lookingUpShift = true);
-    try {
-      final shifts = await _shiftRepository.getShiftsForUser(widget.userUid);
-      final onLine = shifts.where((s) => s.lineName == lineName && s.endedAt != null);
-      if (onLine.isNotEmpty && mounted) {
-        setState(() => _lastRideAt = onLine.first.endedAt!);
-      }
-    } catch (_) {
-      // brak dostępu/sieci — zostaje domyślna data (dziś), użytkownik może ją poprawić ręcznie
-    } finally {
-      if (mounted) setState(() => _lookingUpShift = false);
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
-    final available = AuthorizationType.values.where((t) => !widget.excludeTypes.contains(t)).toList();
+    final available = AuthorizationType.values
+        .where((t) => !widget.excludeTypes.contains(t))
+        .toList();
     final dateFormat = DateFormat('dd.MM.yyyy');
 
     return AlertDialog(
@@ -192,17 +182,17 @@ class _AddAuthorizationDialogState extends State<_AddAuthorizationDialog> {
           DropdownButtonFormField<AuthorizationType>(
             decoration: const InputDecoration(labelText: 'Typ'),
             initialValue: _type,
-            items: available.map((t) => DropdownMenuItem(value: t, child: Text(t.label))).toList(),
-            onChanged: _onTypeChanged,
+            items: available
+                .map((t) => DropdownMenuItem(value: t, child: Text(t.label)))
+                .toList(),
+            onChanged: (type) => setState(() => _type = type),
           ),
           const SizedBox(height: 12),
           Row(
             children: [
               Expanded(
                 child: Text(
-                  _lookingUpShift
-                      ? 'Sprawdzam ostatnią służbę na tej linii...'
-                      : 'Ostatnia jazda: ${dateFormat.format(_lastRideAt)}',
+                  'Ostatnia jazda: ${dateFormat.format(_lastRideAt)}',
                 ),
               ),
               TextButton(
@@ -210,7 +200,9 @@ class _AddAuthorizationDialogState extends State<_AddAuthorizationDialog> {
                   final picked = await showDatePicker(
                     context: context,
                     initialDate: _lastRideAt,
-                    firstDate: DateTime.now().subtract(const Duration(days: 3650)),
+                    firstDate: DateTime.now().subtract(
+                      const Duration(days: 3650),
+                    ),
                     lastDate: DateTime.now(),
                   );
                   if (picked != null) setState(() => _lastRideAt = picked);
@@ -219,29 +211,24 @@ class _AddAuthorizationDialogState extends State<_AddAuthorizationDialog> {
               ),
             ],
           ),
-          if (_lineNameByType.containsKey(_type))
-            const Padding(
-              padding: EdgeInsets.only(top: 4),
-              child: Text(
-                'Podpowiedziana z ostatniej zakończonej służby na tej linii (patrz Moje zmiany).',
-                style: TextStyle(fontSize: 11, color: Colors.grey),
-              ),
-            ),
         ],
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Anuluj')),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Anuluj'),
+        ),
         FilledButton(
           onPressed: _type == null
               ? null
               : () => Navigator.pop(
-                    context,
-                    MachinistAuthorization(
-                      type: _type!,
-                      lastRideAt: _lastRideAt,
-                      updatedBy: widget.updatedBy,
-                    ),
+                  context,
+                  MachinistAuthorization(
+                    type: _type!,
+                    lastRideAt: _lastRideAt,
+                    updatedBy: widget.updatedBy,
                   ),
+                ),
           child: const Text('Dodaj'),
         ),
       ],
