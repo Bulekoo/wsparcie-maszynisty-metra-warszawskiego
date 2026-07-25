@@ -32,6 +32,14 @@
         { "fieldPath": "line", "order": "ASCENDING" },
         { "fieldPath": "detectedAtSeconds", "order": "DESCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "line_speed_restrictions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "line", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []
