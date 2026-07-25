@@ -20,15 +20,23 @@ class DatabaseHelper {
     // release (876ad7b, kolumny shiftId/stationName) rozjechały się o 1 —
     // web trafił na 5, native zostało na 4. Nieszkodliwe w praktyce: obie
     // gałęzie i tak wołają ten sam _onCreate przy KAŻDYM wzroście wersji
-    // (patrz onUpgrade — zawsze _dropAll + _onCreate, nie inkrementalny
-    // ALTER TABLE), więc kolejny bump na dowolnej platformie odtwarza pełny,
-    // aktualny schemat i "leczy" zaległość. Mimo to: przy dodawaniu nowej
-    // kolumny zawsze podbijaj OBA liczniki, żeby nie polegać na tym samoleczeniu.
+    // (patrz onUpgrade), więc kolejny bump na dowolnej platformie odtwarza
+    // pełny, aktualny schemat i "leczy" zaległość. Mimo to: przy dodawaniu
+    // nowej kolumny zawsze podbijaj OBA liczniki, żeby nie polegać na tym
+    // samoleczeniu.
+    //
+    // onUpgrade kasuje i odtwarza WYŁĄCZNIE tabele rozkładu (patrz _dropAll)
+    // — są bezszkodnie zasiewane na nowo przez SeedData.seedIfEmpty(). Tabele
+    // z danymi użytkownika (potwierdzenia odjazdów, usterki, checklisty, i
+    // nowsze poniżej) używają CREATE TABLE IF NOT EXISTS właśnie po to, żeby
+    // _onCreate dało się bezpiecznie wołać przy KAŻDEJ aktualizacji bez ich
+    // kasowania — wcześniej cały _dropAll obejmował też te tabele, więc każda
+    // aktualizacja appki cicho zerowała lokalną historię na telefonie.
     if (kIsWeb) {
       databaseFactory = databaseFactoryFfiWeb;
       return openDatabase(
         'maszynista_metra.db',
-        version: 8,
+        version: 10,
         onCreate: _onCreate,
         onUpgrade: (db, oldVersion, newVersion) async {
           await _dropAll(db);
@@ -42,7 +50,7 @@ class DatabaseHelper {
 
     return openDatabase(
       path,
-      version: 7,
+      version: 9,
       onCreate: _onCreate,
       onUpgrade: (db, oldVersion, newVersion) async {
         await _dropAll(db);
@@ -53,15 +61,10 @@ class DatabaseHelper {
 
   Future<void> _dropAll(Database db) async {
     for (final table in [
-      'departure_confirmations',
       'stop_times',
       'train_runs',
       'stations',
       'metro_lines',
-      'incidents',
-      'checklist_completions',
-      'checklist_items',
-      'checklists',
     ]) {
       await db.execute('DROP TABLE IF EXISTS $table');
     }
@@ -115,7 +118,7 @@ class DatabaseHelper {
     ''');
 
     await db.execute('''
-      CREATE TABLE departure_confirmations (
+      CREATE TABLE IF NOT EXISTS departure_confirmations (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         runId INTEGER NOT NULL,
         stopSequence INTEGER NOT NULL,
@@ -128,12 +131,12 @@ class DatabaseHelper {
       )
     ''');
     await db.execute('''
-      CREATE UNIQUE INDEX idx_departure_confirmations_unique
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_departure_confirmations_unique
         ON departure_confirmations (runId, stopSequence, confirmationDate)
     ''');
 
     await db.execute('''
-      CREATE TABLE incidents (
+      CREATE TABLE IF NOT EXISTS incidents (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         timestamp TEXT NOT NULL,
         category TEXT NOT NULL,
@@ -148,12 +151,13 @@ class DatabaseHelper {
         affectedCars TEXT,
         faultCode TEXT,
         isResolution INTEGER NOT NULL DEFAULT 0,
-        resolvesIncidentId TEXT
+        resolvesIncidentId TEXT,
+        firestoreId TEXT
       )
     ''');
 
     await db.execute('''
-      CREATE TABLE checklists (
+      CREATE TABLE IF NOT EXISTS checklists (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL,
         category TEXT NOT NULL
@@ -161,7 +165,7 @@ class DatabaseHelper {
     ''');
 
     await db.execute('''
-      CREATE TABLE checklist_items (
+      CREATE TABLE IF NOT EXISTS checklist_items (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         checklistId INTEGER NOT NULL,
         sortOrder INTEGER NOT NULL,
@@ -171,13 +175,47 @@ class DatabaseHelper {
     ''');
 
     await db.execute('''
-      CREATE TABLE checklist_completions (
+      CREATE TABLE IF NOT EXISTS checklist_completions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         checklistItemId INTEGER NOT NULL,
         completionDate TEXT NOT NULL,
         checkedAt TEXT NOT NULL,
         FOREIGN KEY (checklistItemId) REFERENCES checklist_items (id)
       )
+    ''');
+
+    // Kolejka odroczonych zapisów do Firestore (patrz SyncOutboxService) —
+    // dla zapisów "best-effort" (potwierdzenia odjazdów widoczne dla innych
+    // maszynistów, log auto-wykryć), które wcześniej po prostu ginęły przy
+    // braku sieci zamiast czekać na kolejną okazję.
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sync_outbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        collection TEXT NOT NULL,
+        docId TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        createdAt TEXT NOT NULL
+      )
+    ''');
+
+    // Lokalne próbki akcelerometru z trwającej służby (patrz
+    // ShiftMotionSamplingService) — surowe dane do wykresu płynności jazdy;
+    // do Firestore trafia dopiero rzadszy, uśredniony wyciąg (patrz
+    // ShiftMotionSampleRepository/ShiftProvider).
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS shift_motion_samples (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        shiftId TEXT NOT NULL,
+        timestampMs INTEGER NOT NULL,
+        avgMagnitude REAL NOT NULL,
+        minMagnitude REAL NOT NULL,
+        maxMagnitude REAL NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_shift_motion_samples_shift
+        ON shift_motion_samples (shiftId, timestampMs)
     ''');
   }
 }
