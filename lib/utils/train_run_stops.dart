@@ -12,3 +12,16 @@ StopTime? nextRealStop(List<StopTime> stops, int afterSequence) {
   }
   return null;
 }
+
+/// Lustrzane odbicie [nextRealStop] — poprzedni przystanek z rozkładową
+/// godziną PRZED danym numerem sekwencji. Używane do ustalenia, jaki odcinek
+/// (szlak) skład właśnie przejechał po dotarciu do [beforeSequence] — patrz
+/// SzlakTravelTimeService.
+StopTime? previousRealStop(List<StopTime> stops, int beforeSequence) {
+  final currentIndex = stops.indexWhere((s) => s.sequence == beforeSequence);
+  if (currentIndex == -1) return null;
+  for (var i = currentIndex - 1; i >= 0; i--) {
+    if (stops[i].scheduledSeconds != null) return stops[i];
+  }
+  return null;
+}
