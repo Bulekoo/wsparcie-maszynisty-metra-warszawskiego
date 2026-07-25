@@ -1364,10 +1364,69 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     );
   }
 
+  /// Strona drzwi na poprzednim (w kolejności kursu) realnym przystanku —
+  /// do wykrycia zmiany strony względem [_selectedStop] (patrz
+  /// [_buildClockPanel]). Null gdy to pierwszy przystanek kursu albo linia
+  /// nie ma ustalonej strony drzwi (patrz [doorSideForStation]).
+  DoorSide? _previousDoorSide() {
+    final run = _selectedRun;
+    final stop = _selectedStop;
+    if (run == null || stop == null) return null;
+    final stops = run.stopTimes;
+    final currentIndex = stops.indexWhere((s) => s.sequence == stop.sequence);
+    if (currentIndex == -1) return null;
+    for (var i = currentIndex - 1; i >= 0; i--) {
+      if (stops[i].scheduledSeconds == null) continue;
+      return doorSideForStation(stops[i].stationCode);
+    }
+    return null;
+  }
+
+  Widget _doorSideIndicator(DoorSide side) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Icon(Icons.sensor_door, size: 22, color: Colors.blueGrey),
+        const SizedBox(height: 2),
+        Text(
+          side == DoorSide.left ? 'LEWA' : 'PRAWA',
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.blueGrey),
+        ),
+        const Text('drzwi', style: TextStyle(fontSize: 9, color: Colors.blueGrey)),
+      ],
+    );
+  }
+
+  Widget _doorSideChangeWarning() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: Colors.amber.withValues(alpha: 0.25),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: Colors.amber.shade700),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.warning_amber_rounded, size: 16, color: Colors.amber.shade900),
+          const SizedBox(width: 4),
+          Text(
+            'Zmiana strony drzwi!',
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildClockPanel() {
     final delta = _deltaSeconds;
     final color = _colorForDelta(delta);
     final label = _labelForDelta(delta);
+    final doorSide = _selectedStop != null ? doorSideForStation(_selectedStop!.stationCode) : null;
+    final previousDoorSide = _previousDoorSide();
+    final doorSideChanged = doorSide != null && previousDoorSide != null && doorSide != previousDoorSide;
 
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
@@ -1375,55 +1434,77 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         color: color.withValues(alpha: 0.15),
         border: Border(top: BorderSide(color: color, width: 2)),
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Text(
-            _clockLabel,
-            style: const TextStyle(
-              fontSize: 48,
-              fontWeight: FontWeight.bold,
-              fontFamily: 'monospace',
+          // Wykorzystujemy puste marginesy po bokach wyśrodkowanej treści
+          // zegara, żeby pokazać stronę otwarcia drzwi na aktualnym
+          // przystanku (patrz doorSideForStation) — na razie tylko M1.
+          SizedBox(
+            width: 52,
+            child: doorSide == DoorSide.left ? _doorSideIndicator(DoorSide.left) : null,
+          ),
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _clockLabel,
+                  style: const TextStyle(
+                    fontSize: 48,
+                    fontWeight: FontWeight.bold,
+                    fontFamily: 'monospace',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                if (_selectedStop != null) ...[
+                  Text(
+                    'Odjazd wg rozkładu: ${_selectedStop!.scheduledLabel}',
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
+                      color: color,
+                    ),
+                  ),
+                  if (doorSideChanged) ...[
+                    const SizedBox(height: 6),
+                    _doorSideChangeWarning(),
+                  ],
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: _confirmDeparture,
+                      icon: const Icon(Icons.check_circle),
+                      label: Text(
+                        _confirmations[_selectedStop!.sequence] != null
+                            ? 'Potwierdź ponownie odjazd'
+                            : 'Potwierdź odjazd',
+                      ),
+                    ),
+                  ),
+                  if (_confirmations[_selectedStop!.sequence] != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Odjazd potwierdzony o '
+                      '${_formatSeconds(_confirmations[_selectedStop!.sequence]!.actualSeconds)}',
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                  ],
+                ] else
+                  const Text('Wybierz aktualny przystanek z listy powyżej'),
+              ],
             ),
           ),
-          const SizedBox(height: 8),
-          if (_selectedStop != null) ...[
-            Text(
-              'Odjazd wg rozkładu: ${_selectedStop!.scheduledLabel}',
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w700,
-                color: color,
-              ),
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: _confirmDeparture,
-                icon: const Icon(Icons.check_circle),
-                label: Text(
-                  _confirmations[_selectedStop!.sequence] != null
-                      ? 'Potwierdź ponownie odjazd'
-                      : 'Potwierdź odjazd',
-                ),
-              ),
-            ),
-            if (_confirmations[_selectedStop!.sequence] != null) ...[
-              const SizedBox(height: 4),
-              Text(
-                'Odjazd potwierdzony o '
-                '${_formatSeconds(_confirmations[_selectedStop!.sequence]!.actualSeconds)}',
-                style: const TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-            ],
-          ] else
-            const Text('Wybierz aktualny przystanek z listy powyżej'),
+          SizedBox(
+            width: 52,
+            child: doorSide == DoorSide.right ? _doorSideIndicator(DoorSide.right) : null,
+          ),
         ],
       ),
     );

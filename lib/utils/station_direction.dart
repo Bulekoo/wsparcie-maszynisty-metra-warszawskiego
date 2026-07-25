@@ -42,3 +42,16 @@ StationTrack? runDirectionAtStop(TrainRun run, int stopSequence) {
 
   return null;
 }
+
+enum DoorSide { left, right }
+
+/// Strona otwierania drzwi na M1 (kody stacji "A1".."A23") — fizycznie
+/// ustalona dla każdej stacji, niezależnie od kierunku jazdy kursu. Null dla
+/// innych linii (kody nie zaczynają się na "A") i dla nieznanych kodów.
+DoorSide? doorSideForStation(String stationCode) {
+  if (!stationCode.startsWith('A')) return null;
+  final n = stationCodeNumber(stationCode);
+  if ((n >= 1 && n <= 11) || (n >= 14 && n <= 19)) return DoorSide.left;
+  if (n == 13 || (n >= 20 && n <= 23)) return DoorSide.right;
+  return null;
+}
