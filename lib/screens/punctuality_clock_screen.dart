@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../data/repositories/departure_confirmation_repository.dart';
 import '../models/day_type.dart';
 import '../models/departure_confirmation.dart';
+import '../models/line_speed_restriction.dart';
 import '../models/motion_detection_event.dart';
 import '../models/obieg_type.dart';
 import '../models/run_confirmation.dart';
@@ -17,10 +18,12 @@ import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/schedule_provider.dart';
 import '../providers/shift_provider.dart';
+import '../services/app_notification_service.dart';
 import '../services/auto_detect_method_service.dart';
 import '../services/beacon_detection_service.dart';
 import '../services/beacon_permission_service.dart';
 import '../services/beacon_registry_sync_service.dart';
+import '../services/line_speed_restriction_sync_service.dart';
 import '../services/motion_calibration_service.dart';
 import '../services/motion_detection_event_sync_service.dart';
 import '../services/motion_detection_service.dart';
@@ -28,6 +31,7 @@ import '../services/motion_permission_service.dart';
 import '../services/motion_settings_service.dart';
 import '../services/run_confirmation_sync_service.dart';
 import '../utils/station_direction.dart';
+import '../utils/train_run_stops.dart';
 import 'start_shift_screen.dart';
 
 class PunctualityClockScreen extends StatefulWidget {
@@ -49,6 +53,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   final _beaconPermission = BeaconPermissionService();
   final _beaconRegistrySync = BeaconRegistrySyncService();
   final _autoDetectMethodService = AutoDetectMethodService();
+  final _restrictionSync = LineSpeedRestrictionSyncService();
 
   Timer? _timer;
   DateTime _now = DateTime.now();
@@ -72,6 +77,13 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   // nie steruje żadną logiką.
   String? _beaconStatusMessage;
   String? _initializedForShiftId;
+
+  StreamSubscription<List<LineSpeedRestriction>>? _restrictionsSub;
+  List<LineSpeedRestriction> _activeRestrictions = const [];
+  // Klucz "restrictionId_stopSequence", żeby to samo ograniczenie na tym
+  // samym przystanku powiadamiało tylko raz — czyszczone przy każdej zmianie
+  // kursu razem z _pendingAutoEventDocId.
+  final Set<String> _notifiedRestrictionKeys = {};
 
   @override
   void initState() {
@@ -111,7 +123,57 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     _motionService.dispose();
     _calibrationService.dispose();
     _beaconService.dispose();
+    _restrictionsSub?.cancel();
     super.dispose();
+  }
+
+  /// Nasłuch aktywnych ograniczeń prędkości na linii tej służby — na żywo,
+  /// żeby nowo potwierdzone ograniczenie od razu było brane pod uwagę bez
+  /// ponownego wejścia na zegar.
+  void _subscribeToRestrictions(String lineName) {
+    _restrictionsSub?.cancel();
+    _restrictionsSub = _restrictionSync.watchActiveForLine(lineName).listen((
+      restrictions,
+    ) {
+      if (!mounted) return;
+      setState(() => _activeRestrictions = restrictions);
+      _checkUpcomingRestriction();
+    });
+  }
+
+  /// Sprawdza, czy odcinek między obecnie wybranym przystankiem a następnym
+  /// ma aktywne ograniczenie prędkości w kierunku jazdy tego kursu — jeśli
+  /// tak i jeszcze nie powiadomiono o TYM ograniczeniu na TYM przystanku,
+  /// wysyła powiadomienie (patrz AppNotificationService — web: powiadomienie
+  /// przeglądarki, natywnie: lokalne powiadomienie systemowe).
+  void _checkUpcomingRestriction() {
+    final run = _selectedRun;
+    final stop = _selectedStop;
+    if (run == null || stop == null || _activeRestrictions.isEmpty) return;
+    final next = nextRealStop(run.stopTimes, stop.sequence);
+    if (next == null) return;
+    final track = runDirectionAtStop(run, stop.sequence);
+
+    for (final restriction in _activeRestrictions) {
+      final matchesSegment =
+          (restriction.fromStationCode == stop.stationCode &&
+              restriction.toStationCode == next.stationCode) ||
+          (restriction.fromStationCode == next.stationCode &&
+              restriction.toStationCode == stop.stationCode);
+      if (!matchesSegment) continue;
+      if (track != null && restriction.track != track) continue;
+
+      final key = '${restriction.id}_${stop.sequence}';
+      if (_notifiedRestrictionKeys.contains(key)) continue;
+      _notifiedRestrictionKeys.add(key);
+      unawaited(
+        AppNotificationService().show(
+          title: 'Ograniczenie prędkości',
+          body:
+              'Zbliżasz się do odcinka Szlak ${restriction.segmentCode}: ${restriction.speedKmh} km/h',
+        ),
+      );
+    }
   }
 
   /// Uruchamia albo zatrzymuje nasłuchiwanie wybranej metody auto-wykrywania
@@ -213,6 +275,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   void _selectStop(StopTime? stop) {
     setState(() => _selectedStop = stop);
     _syncMotionDetection();
+    _checkUpcomingRestriction();
   }
 
   int get _nowSeconds => _now.hour * 3600 + _now.minute * 60 + _now.second;
@@ -268,14 +331,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     Map<int, DepartureConfirmation> confirmations,
   ) {
     if (confirmations.isEmpty) return null;
-    final lastConfirmedSequence = confirmations.keys.reduce((a, b) => a > b ? a : b);
-    final stops = run.stopTimes;
-    final currentIndex = stops.indexWhere((s) => s.sequence == lastConfirmedSequence);
-    if (currentIndex == -1) return null;
-    for (var i = currentIndex + 1; i < stops.length; i++) {
-      if (stops[i].scheduledSeconds != null) return stops[i];
-    }
-    return null;
+    final lastConfirmedSequence = confirmations.keys.reduce(
+      (a, b) => a > b ? a : b,
+    );
+    return nextRealStop(run.stopTimes, lastConfirmedSequence);
   }
 
   void _onObiegSelected(ScheduleProvider schedule, String obiegNumber) async {
@@ -286,6 +345,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       _selectedStop = null;
       _confirmations = {};
       _pendingAutoEventDocId = {};
+      _notifiedRestrictionKeys.clear();
     });
     if (autoRun != null) await _loadConfirmations(autoRun);
     // Krótkie opuszczenie zegara (np. zgłoszenie usterki) i powrót tworzy
@@ -298,6 +358,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     if (resumeStop != null) {
       setState(() => _selectedStop = resumeStop);
       _syncMotionDetection();
+      _checkUpcomingRestriction();
     }
   }
 
@@ -382,7 +443,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     // (patrz kafelek monitoringu auto-wykrywania), wyłącznie gdy to auto.
     if (auto && run.startSeconds != null && appUser != null) {
       final event = MotionDetectionEvent(
-        method: 'accelerometer',
+        method: _autoDetectMethod.name,
         line: line.name,
         dayType: run.dayType,
         obiegNumber: run.obiegNumber,
@@ -396,11 +457,13 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         deltaSeconds: delta,
         reporterId: appUser.uid,
         reporterName: appUser.displayName,
-        params: {
-          'sensitivity': _autoDetectSensitivity,
-          'axis': _autoDetectAxis.name,
-          'axisInverted': _autoDetectAxisInverted,
-        },
+        params: _autoDetectMethod == AutoDetectMethod.accelerometer
+            ? {
+                'sensitivity': _autoDetectSensitivity,
+                'axis': _autoDetectAxis.name,
+                'axisInverted': _autoDetectAxisInverted,
+              }
+            : const {},
       );
       _pendingAutoEventDocId[stop.sequence] = event.docId;
       unawaited(_motionEventSync.push(event).catchError((_) {}));
@@ -420,15 +483,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     // maszynista mógł od razu potwierdzić następny odjazd bez dodatkowego
     // szukania na liście. Jeśli to był ostatni przystanek kursu —
     // przechodzimy do pierwszego przystanku kolejnego kursu na tym obiegu.
-    final stops = run.stopTimes;
-    final currentIndex = stops.indexWhere((s) => s.sequence == stop.sequence);
-    StopTime? nextStop;
-    for (var i = currentIndex + 1; i < stops.length; i++) {
-      if (stops[i].scheduledSeconds != null) {
-        nextStop = stops[i];
-        break;
-      }
-    }
+    final nextStop = nextRealStop(run.stopTimes, stop.sequence);
 
     if (nextStop != null) {
       setState(() {
@@ -452,6 +507,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
           _selectedStop = nextRunFirstStop;
           _confirmations = {};
           _pendingAutoEventDocId = {};
+          _notifiedRestrictionKeys.clear();
         } else {
           _confirmations = {..._confirmations, stop.sequence: confirmed};
           _selectedStop = null;
@@ -460,6 +516,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       if (nextRun != null) _loadConfirmations(nextRun);
     }
     _syncMotionDetection();
+    _checkUpcomingRestriction();
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -545,6 +602,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => _applyShiftContext(activeShift),
       );
+      _subscribeToRestrictions(activeShift.lineName);
     }
 
     // Gdy płachta z góry określiła linię, obieg I pociąg, pasek wyboru
@@ -616,6 +674,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                             _selectedStop = null;
                             _confirmations = {};
                             _pendingAutoEventDocId = {};
+                            _notifiedRestrictionKeys.clear();
                           });
                           _syncMotionDetection();
                         },
@@ -648,6 +707,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                             _selectedStop = null;
                             _confirmations = {};
                             _pendingAutoEventDocId = {};
+                            _notifiedRestrictionKeys.clear();
                           });
                           _syncMotionDetection();
                         },
@@ -720,6 +780,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                   _selectedStop = null;
                   _confirmations = {};
                   _pendingAutoEventDocId = {};
+                  _notifiedRestrictionKeys.clear();
                 });
                 _syncMotionDetection();
                 _loadConfirmations(run);
@@ -894,15 +955,23 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                   },
                 ),
               ),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                 child: Text(
                   'Funkcja testowa: wymaga telefonu nieruchomo zamocowanego w kabinie. '
                   'Tryb "dowolny kierunek" reaguje jednakowo na ruszenie i hamowanie — '
                   'żeby system wykrywał TYLKO ruszenie, wybierz konkretną oś i skalibruj '
                   'próg poniżej. Przycisk "Potwierdź odjazd" działa zawsze jako pewny '
                   'wariant.',
-                  style: TextStyle(fontSize: 11, color: Colors.grey),
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: _autoDetectAxis == MotionAxis.magnitude
+                        ? Colors.orange
+                        : Colors.grey,
+                    fontWeight: _autoDetectAxis == MotionAxis.magnitude
+                        ? FontWeight.bold
+                        : FontWeight.normal,
+                  ),
                 ),
               ),
               _buildCalibrationSection(),

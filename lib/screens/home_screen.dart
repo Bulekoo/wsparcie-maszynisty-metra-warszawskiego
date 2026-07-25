@@ -19,7 +19,7 @@ import '../services/admin_service.dart';
 import '../services/app_settings_service.dart';
 import '../services/auth_service.dart';
 import '../services/crew_roster_sync_service.dart';
-import '../services/notification_service.dart';
+import '../services/app_notification_service.dart';
 import '../widgets/stp_trip_picker.dart';
 import 'admin_panel_screen.dart';
 import 'authorizations_screen.dart';
@@ -101,8 +101,9 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Sprawdza WŁASNE autoryzacje względem progu ostrzeżenia ustawionego przez
   /// administratora (patrz AppSettingsService) — jeśli któraś kończy się w
   /// tym okresie (albo już wygasła), pokazuje baner na górze ekranu i próbuje
-  /// pokazać powiadomienie przeglądarki (patrz notification_service.dart —
-  /// to nie jest prawdziwy push w tle, tylko przy otwarciu apki).
+  /// pokazać powiadomienie (patrz app_notification_service.dart — na web to
+  /// nie jest prawdziwy push w tle, tylko przy otwarciu apki; na
+  /// iOS/Androidzie prawdziwe powiadomienie lokalne).
   Future<void> _loadExpiringAuthorizations(AppUser appUser) async {
     try {
       final days = await AppSettingsService().getAuthorizationWarningDays();
@@ -125,7 +126,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 : '${a.type.label}: do ${dateFormat.format(a.expiresAt)}',
           )
           .join(', ');
-      await AuthorizationNotificationService().showExpiryWarning(
+      await AppNotificationService().show(
         title: 'Kończąca się autoryzacja',
         body: body,
       );

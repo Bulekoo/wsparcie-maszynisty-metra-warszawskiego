@@ -1,11 +1,14 @@
 import 'dart:js_interop';
 
-/// Powiadomienie przeglądarki (Web Notification API) o kończącej się
-/// autoryzacji. UWAGA: to nie jest prawdziwy push w tle — aplikacja nie ma
-/// backendu/Cloud Functions, które mogłyby wysłać powiadomienie, gdy karta
-/// przeglądarki jest zamknięta, więc działa tylko wtedy, gdy ktoś faktycznie
-/// otworzy aplikację (wyzwalane przy starcie ekranu głównego).
-Future<void> showAuthorizationExpiryNotification(String title, String body) async {
+/// Web Notification API nie wymaga osobnej inicjalizacji — zgoda jest
+/// pytana przy pierwszym realnym powiadomieniu (patrz [showNotification]).
+Future<void> initNotifications() async {}
+
+/// Powiadomienie przeglądarki. UWAGA: to nie jest prawdziwy push w tle —
+/// aplikacja nie ma backendu/Cloud Functions, które mogłyby wysłać
+/// powiadomienie, gdy karta przeglądarki jest zamknięta, więc działa tylko
+/// wtedy, gdy ktoś faktycznie ma otwartą aplikację.
+Future<void> showNotification(String title, String body) async {
   try {
     var permission = _Notification.permission.toDart;
     if (permission == 'default') {
@@ -21,7 +24,10 @@ Future<void> showAuthorizationExpiryNotification(String title, String body) asyn
 
 @JS('Notification')
 extension type _Notification._(JSObject _) implements JSObject {
-  external factory _Notification(JSString title, [_NotificationOptions options]);
+  external factory _Notification(
+    JSString title, [
+    _NotificationOptions options,
+  ]);
   external static JSString get permission;
   external static JSPromise<JSString> requestPermission();
 }

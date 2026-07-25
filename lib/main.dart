@@ -16,12 +16,14 @@ import 'providers/roster_provider.dart';
 import 'providers/schedule_provider.dart';
 import 'providers/shift_provider.dart';
 import 'screens/auth_gate.dart';
+import 'services/app_notification_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   await SeedData.seedIfEmpty();
   unawaited(WakelockPlus.enable());
+  unawaited(AppNotificationService.init());
   runApp(const MaszynistaApp());
 }
 
