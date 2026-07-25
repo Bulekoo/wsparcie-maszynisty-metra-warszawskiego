@@ -20,6 +20,7 @@ import '../services/app_settings_service.dart';
 import '../services/auth_service.dart';
 import '../services/crew_roster_sync_service.dart';
 import '../services/app_notification_service.dart';
+import '../utils/roster_codes.dart';
 import '../widgets/stp_trip_picker.dart';
 import 'admin_panel_screen.dart';
 import 'authorizations_screen.dart';
@@ -234,6 +235,7 @@ class _HomeScreenState extends State<HomeScreen> {
               teamId: team.id,
               lineName: line,
               myShift: myShift!,
+              obiegAndTrain: team.obiegAndTrain,
               predecessorName: predName,
               predecessorEvidenceNumber: predNumber,
               successorName: succName,
@@ -253,6 +255,16 @@ class _HomeScreenState extends State<HomeScreen> {
     2 => 'II',
     _ => 'III',
   };
+
+  /// Obieg/pociąg z płachty do wyświetlenia w wyciągu zmiany — "Jeszcze
+  /// Nieznany" dla części, których instruktor jeszcze nie uzupełnił.
+  String _obiegTrainLabel(String obiegAndTrain) {
+    final obieg = obiegPart(obiegAndTrain);
+    final train = trainPart(obiegAndTrain);
+    final obiegLabel = obieg.isEmpty ? 'Jeszcze Nieznany' : obieg;
+    final trainLabel = train.isEmpty ? 'Jeszcze Nieznany' : train;
+    return 'Obieg $obiegLabel · Pociąg $trainLabel';
+  }
 
   /// Pokazuje numer telefonu osoby z wyciągu płachty (poprzednik/następca) z
   /// opcją zadzwonienia albo napisania SMS-a — numer szukany w spisie
@@ -499,6 +511,8 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
         actions: [
+          if (activeShift != null)
+            _buildShiftBadge(context, activeShift, shiftProvider),
           if (appUser != null)
             GestureDetector(
               onTap: () => Navigator.push(
@@ -793,7 +807,8 @@ class _HomeScreenState extends State<HomeScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Drużyna ${info.teamId} · ${info.lineName} · Zmiana ${_romanShift(info.myShift)}',
+            'Drużyna ${info.teamId} · ${info.lineName} · Zmiana ${_romanShift(info.myShift)} · '
+            '${_obiegTrainLabel(info.obiegAndTrain)}',
             style: const TextStyle(fontSize: 11, color: Colors.grey),
           ),
           const SizedBox(height: 6),
@@ -879,28 +894,54 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  /// Tylko stan "nie na służbie" — kiedy służba jest aktywna, jej status
+  /// pokazuje się jako mała kostka w górnym pasku (patrz _buildShiftBadge),
+  /// nie tu w treści ekranu.
   Widget _buildShiftBanner(
     BuildContext context,
     Shift? activeShift,
     ShiftProvider shiftProvider,
   ) {
-    if (activeShift == null) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-        child: SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const StartShiftScreen()),
-            ),
-            icon: const Icon(Icons.play_circle_fill),
-            label: const Text('Rozpocznij służbę'),
+    if (activeShift != null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: SizedBox(
+        width: double.infinity,
+        child: FilledButton.icon(
+          onPressed: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const StartShiftScreen()),
           ),
+          icon: const Icon(Icons.play_circle_fill),
+          label: const Text('Rozpocznij służbę'),
         ),
-      );
-    }
+      ),
+    );
+  }
 
+  /// Mała kostka w górnym pasku (między ostrzeżeniem o autoryzacji a
+  /// imieniem/nazwiskiem) zastępująca dawny pełnej szerokości baner "Na
+  /// służbie" — dotknięcie rozwija szczegóły służby w arkuszu na dole
+  /// ekranu, skąd można też zakończyć służbę.
+  Widget _buildShiftBadge(
+    BuildContext context,
+    Shift activeShift,
+    ShiftProvider shiftProvider,
+  ) {
+    return GestureDetector(
+      onTap: () => _showShiftDetailsSheet(context, activeShift, shiftProvider),
+      child: const Padding(
+        padding: EdgeInsets.symmetric(horizontal: 4),
+        child: Icon(Icons.play_circle, size: 18, color: Colors.green),
+      ),
+    );
+  }
+
+  void _showShiftDetailsSheet(
+    BuildContext context,
+    Shift activeShift,
+    ShiftProvider shiftProvider,
+  ) {
     final details = [
       'Linia ${activeShift.lineName}',
       if (activeShift.obiegNumber != null) 'Obieg ${activeShift.obiegNumber}',
@@ -908,42 +949,47 @@ class _HomeScreenState extends State<HomeScreen> {
         'Pociąg ${shiftProvider.currentTrainNumber}',
     ].join(' · ');
 
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: Colors.green.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.green),
-      ),
-      child: Row(
-        children: [
-          const Icon(Icons.play_circle, color: Colors.green),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    showModalBottomSheet(
+      context: context,
+      builder: (sheetContext) => Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
               children: [
-                const Text(
+                Icon(Icons.play_circle, color: Colors.green),
+                SizedBox(width: 8),
+                Text(
                   'Na służbie',
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     color: Colors.green,
                   ),
                 ),
-                Text(details, style: const TextStyle(fontSize: 12)),
-                Text(
-                  'Od ${DateFormat('HH:mm').format(activeShift.startedAt)}',
-                  style: const TextStyle(fontSize: 11, color: Colors.grey),
-                ),
               ],
             ),
-          ),
-          TextButton(
-            onPressed: () => _endShift(shiftProvider),
-            child: const Text('Zakończ zmianę'),
-          ),
-        ],
+            const SizedBox(height: 8),
+            Text(details),
+            const SizedBox(height: 4),
+            Text(
+              'Od ${DateFormat('HH:mm').format(activeShift.startedAt)}',
+              style: const TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: () {
+                  Navigator.pop(sheetContext);
+                  _endShift(shiftProvider);
+                },
+                child: const Text('Zakończ służbę'),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1002,6 +1048,7 @@ class _HandoverInfo {
   final String teamId;
   final String lineName;
   final int myShift;
+  final String obiegAndTrain;
   final String? predecessorName;
   final String? predecessorEvidenceNumber;
   final String? successorName;
@@ -1011,6 +1058,7 @@ class _HandoverInfo {
     required this.teamId,
     required this.lineName,
     required this.myShift,
+    this.obiegAndTrain = '',
     this.predecessorName,
     this.predecessorEvidenceNumber,
     this.successorName,
