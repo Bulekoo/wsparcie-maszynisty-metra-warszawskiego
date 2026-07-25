@@ -1,24 +1,29 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../models/run_confirmation.dart';
+import 'sync_outbox_service.dart';
 
 /// Współdzielona kopia potwierdzeń odjazdu w Firestore, używana wyłącznie do
 /// zasilania widoku "Sytuacja ruchowa" (pozycje kursów zgłaszane przez
 /// wszystkich maszynistów). Lokalny SQLite ([DepartureConfirmationRepository])
 /// pozostaje źródłem prawdy dla własnych potwierdzeń na tym urządzeniu i
 /// działa w pełni offline; ten serwis tylko best-effort dokłada kopię w
-/// chmurze, gdy jest zasięg.
+/// chmurze, gdy jest zasięg — [push] samo kolejkuje zapis lokalnie (patrz
+/// SyncOutboxService), jeśli od razu się nie uda, zamiast go tracić.
 class RunConfirmationSyncService {
-  RunConfirmationSyncService({FirebaseFirestore? firestore})
-      : _firestore = firestore ?? FirebaseFirestore.instance;
+  RunConfirmationSyncService({FirebaseFirestore? firestore, SyncOutboxService? outbox})
+      : _firestore = firestore ?? FirebaseFirestore.instance,
+        _outbox = outbox ?? SyncOutboxService(firestore: firestore);
 
   final FirebaseFirestore _firestore;
+  final SyncOutboxService _outbox;
 
   Future<void> push(RunConfirmation confirmation) {
-    return _firestore
-        .collection('run_confirmations')
-        .doc(confirmation.docId)
-        .set(confirmation.toFirestore());
+    return _outbox.setOrQueue(
+      collection: 'run_confirmations',
+      docId: confirmation.docId,
+      payload: confirmation.toFirestore(),
+    );
   }
 
   /// Kasuje wszystkie potwierdzenia dla danej linii i dnia — używane przez

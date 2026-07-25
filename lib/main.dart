@@ -17,6 +17,7 @@ import 'providers/schedule_provider.dart';
 import 'providers/shift_provider.dart';
 import 'screens/auth_gate.dart';
 import 'services/app_notification_service.dart';
+import 'services/sync_outbox_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -27,8 +28,40 @@ Future<void> main() async {
   runApp(const MaszynistaApp());
 }
 
-class MaszynistaApp extends StatelessWidget {
+class MaszynistaApp extends StatefulWidget {
   const MaszynistaApp({super.key});
+
+  @override
+  State<MaszynistaApp> createState() => _MaszynistaAppState();
+}
+
+class _MaszynistaAppState extends State<MaszynistaApp> with WidgetsBindingObserver {
+  final _outbox = SyncOutboxService();
+  Timer? _flushTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    // Bezpiecznik okresowy — powrót na pierwszy plan ([didChangeAppLifecycleState]
+    // poniżej) jest głównym wyzwalaczem, ale appka może też po prostu zostać
+    // otwarta cały czas na pierwszym planie w trakcie odzyskiwania zasięgu.
+    _flushTimer = Timer.periodic(const Duration(minutes: 2), (_) => unawaited(_outbox.flush()));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_outbox.flush());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _flushTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
