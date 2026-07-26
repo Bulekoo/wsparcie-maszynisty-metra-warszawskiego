@@ -81,21 +81,21 @@ class MotionDetectionService {
 
         final now = DateTime.now();
         if (value < sensitivity) {
-          // Cisza — zapamiętaj początek ciągłego bezruchu (jeśli jeszcze nie
-          // trwa) i przerwij jakikolwiek budujący się ciąg powyżej progu.
+          // Cisza — licz czas nieprzerwanego bezruchu; po przekroczeniu
+          // [quietPeriod] uzbrój wykrywanie i trzymaj je uzbrojone przez całą
+          // kolejną jazdę. CELOWO nie rozbrajamy tu ponownie przy każdej
+          // cichej próbce — dopóki [_armedForStreak] nie zostanie zużyte
+          // przez faktyczne wykrycie, zostaje uzbrojone. Inaczej pojedynczy,
+          // chwilowy spadek poniżej progu w trakcie prawdziwego ruszenia
+          // (zwykły szum czujnika, nie do uniknięcia w realnych danych)
+          // rozbrajałby wykrywanie aż do następnego przystanku, bo drugiej
+          // takiej samej długiej ciszy już nie będzie, dopóki skład jedzie.
           _quietSince ??= now;
-          _armedForStreak = false;
-          _recentSamples.clear();
-          return;
-        }
-
-        if (_recentSamples.isEmpty) {
-          // Pierwsza próbka nowego ciągu powyżej progu — rozstrzyga, czy ten
-          // ciąg w ogóle może się liczyć: musiał go poprzedzać realny,
-          // nieprzerwany bezruch trwający co najmniej [quietPeriod].
-          if (_quietSince != null && now.difference(_quietSince!) >= quietPeriod) {
+          if (!_armedForStreak && now.difference(_quietSince!) >= quietPeriod) {
             _armedForStreak = true;
           }
+          _recentSamples.clear();
+          return;
         }
         _quietSince = null;
 
