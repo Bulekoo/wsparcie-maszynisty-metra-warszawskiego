@@ -7,6 +7,7 @@ import 'admin_beacon_registration_screen.dart';
 import 'admin_motion_monitoring_screen.dart';
 import 'admin_provision_accounts_screen.dart';
 import 'admin_szlak_travel_times_screen.dart';
+import 'admin_team_shift_hours_screen.dart';
 import 'admin_users_screen.dart';
 import 'directory_screen.dart';
 import 'roster_automation_settings_screen.dart';
@@ -199,6 +200,23 @@ class AdminPanelScreen extends StatelessWidget {
                 context,
                 MaterialPageRoute(
                   builder: (_) => const RosterAutomationSettingsScreen(),
+                ),
+              ),
+            ),
+          ),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.schedule_outlined),
+              title: const Text('Godziny pracy drużyn'),
+              subtitle: const Text(
+                'Godziny zmian I/II/III dla drużyn 1-36 — steruje oknem '
+                'czasowym banera zmiany i przypomnieniami przed służbą',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const AdminTeamShiftHoursScreen(),
                 ),
               ),
             ),

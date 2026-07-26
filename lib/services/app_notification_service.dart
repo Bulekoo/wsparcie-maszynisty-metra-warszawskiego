@@ -15,4 +15,18 @@ class AppNotificationService {
 
   Future<void> show({required String title, required String body}) =>
       impl.showNotification(title, body);
+
+  /// Prawdziwe zaplanowane powiadomienie dostarczane przez OS o czasie [at],
+  /// nawet gdy aplikacja jest zamknięta — tylko na iOS/Androidzie (patrz
+  /// ShiftReminderScheduler). Na webie no-op (patrz
+  /// app_notification_service_web.dart — Web Notification API nie ma
+  /// odpowiednika). [id] powinno być stałe dla danego "slotu" przypomnienia.
+  Future<void> scheduleAt({
+    required int id,
+    required String title,
+    required String body,
+    required DateTime at,
+  }) => impl.scheduleNotification(id, title, body, at);
+
+  Future<void> cancelScheduled(int id) => impl.cancelScheduledNotification(id);
 }

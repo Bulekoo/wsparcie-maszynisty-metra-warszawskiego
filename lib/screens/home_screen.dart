@@ -20,7 +20,10 @@ import '../services/app_settings_service.dart';
 import '../services/auth_service.dart';
 import '../services/crew_roster_sync_service.dart';
 import '../services/app_notification_service.dart';
+import '../services/shift_reminder_scheduler.dart';
+import '../services/team_shift_hours_service.dart';
 import '../utils/roster_codes.dart';
+import '../utils/shift_visibility.dart';
 import '../widgets/stp_trip_picker.dart';
 import 'admin_panel_screen.dart';
 import 'authorizations_screen.dart';
@@ -80,6 +83,7 @@ class _HomeScreenState extends State<HomeScreen> {
         context.read<ShiftProvider>().loadActiveShift(appUser.uid);
         _loadExpiringAuthorizations(appUser);
         _loadHandover(appUser);
+        ShiftReminderScheduler().refresh(appUser);
       }
     });
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -136,118 +140,221 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  /// Szuka dzisiejszego przydziału tej osoby (po numerze służbowym) na
-  /// płachcie którejkolwiek linii — jeśli znajdzie, ustala kto jest
-  /// "poprzednikiem" (zdaje maszyniście zmianę) i kto "następcą" (przejmie
-  /// po nim) w tej samej drużynie, żeby maszynista od razu wiedział kogo
-  /// zmienia i kto go zmieni. Dla 1 zmiany poprzednik to 3 zmiana tej samej
-  /// drużyny z DNIA POPRZEDNIEGO; dla 3 zmiany następca to 1 zmiana z DNIA
-  /// NASTĘPNEGO — reszta w obrębie dzisiejszej płachty.
+  /// Szuka przydziału tej osoby (po numerze służbowym) na płachcie
+  /// którejkolwiek linii i pokazuje baner TYLKO w oknie czasowym wokół
+  /// zmiany (patrz shift_visibility.dart): od [TeamShiftHoursSettings] dla
+  /// jej drużyny — leadTime przed startem do endGrace po końcu. Drużyna bez
+  /// skonfigurowanych godzin (patrz TeamShiftHoursService) działa po
+  /// staremu — baner pokazuje się zawsze, gdy jest dzisiejszy przydział.
+  ///
+  /// Trzy przebiegi po dacie płachty, bo okno może już być otwarte dla
+  /// jutrzejszej zmiany I (sprawdzane późnym wieczorem) albo dalej otwarte
+  /// dla wczorajszej nocnej zmiany III (sprawdzane po północy):
+  /// 1. dziś — jedyny przebieg z zachowaniem starego zachowania dla
+  ///    nieskonfigurowanych drużyn (żeby nie było niejednoznaczności między
+  ///    trzema dniami, gdy nie ma czym rozstrzygnąć, który pokazać),
+  /// 2. jutro — tylko skonfigurowane drużyny (wyprzedzenie już otwarte),
+  /// 3. wczoraj — tylko skonfigurowane drużyny (nocna zmiana w okresie
+  ///    karencji po końcu).
+  ///
+  /// Poprzednik/następca liczony tak jak dawniej: dla zmiany I poprzednik to
+  /// zmiana III tej samej drużyny z DNIA POPRZEDNIEGO (względem daty
+  /// znalezionej płachty, nie zawsze "dziś"); dla zmiany III następca to
+  /// zmiana I z DNIA NASTĘPNEGO.
   Future<void> _loadHandover(AppUser appUser) async {
     if (appUser.serviceNumber.isEmpty) return;
     try {
       final crewSync = CrewRosterSyncService();
-      final today = DateTime.now();
-      final todayKey = DateFormat('yyyy-MM-dd').format(today);
+      final hoursSettings = await TeamShiftHoursService().get();
+      final now = DateTime.now();
+      final dateFormat = DateFormat('yyyy-MM-dd');
+      final todayKey = dateFormat.format(now);
+      final tomorrowKey = dateFormat.format(
+        now.add(const Duration(days: 1)),
+      );
+      final yesterdayKey = dateFormat.format(
+        now.subtract(const Duration(days: 1)),
+      );
 
+      // Przebieg 1: dziś — jedyny z fallbackiem dla nieskonfigurowanych drużyn.
       for (final line in _lines) {
         if (!mounted) return;
         final roster = await crewSync.get(line: line, date: todayKey);
         if (roster == null) continue;
+        final match = _matchRosterShift(roster, appUser.serviceNumber);
+        if (match == null) continue;
+        final hours = hoursSettings
+            .forTeamNumber(arabicNumberForTeamId(match.team.id))
+            ?.forShift(match.myShift);
+        if (hours == null ||
+            shiftVisibilityWindow(
+              rosterDateKey: todayKey,
+              hours: hours,
+            ).contains(now)) {
+          await _buildAndSetHandover(
+            crewSync,
+            line,
+            todayKey,
+            match.team,
+            match.myShift,
+          );
+          return;
+        }
+      }
 
-        for (final team in roster.teams) {
-          final shifts = {1: team.shift1, 2: team.shift2, 3: team.shift3};
-          int? myShift;
-          for (final entry in shifts.entries) {
-            if (entry.value.machinistEvidenceNumber == appUser.serviceNumber ||
-                entry.value.traineeEvidenceNumber == appUser.serviceNumber) {
-              myShift = entry.key;
-              break;
-            }
-          }
-          if (myShift == null) continue;
+      // Przebieg 2: jutro — wyprzedzenie zmiany I już otwarte dziś wieczorem.
+      for (final line in _lines) {
+        if (!mounted) return;
+        final roster = await crewSync.get(line: line, date: tomorrowKey);
+        if (roster == null) continue;
+        final match = _matchRosterShift(roster, appUser.serviceNumber);
+        if (match == null) continue;
+        final hours = hoursSettings
+            .forTeamNumber(arabicNumberForTeamId(match.team.id))
+            ?.forShift(match.myShift);
+        if (hours == null) continue;
+        if (shiftVisibilityWindow(
+          rosterDateKey: tomorrowKey,
+          hours: hours,
+        ).contains(now)) {
+          await _buildAndSetHandover(
+            crewSync,
+            line,
+            tomorrowKey,
+            match.team,
+            match.myShift,
+          );
+          return;
+        }
+      }
 
-          String? predName;
-          String? predNumber;
-          String? succName;
-          String? succNumber;
-
-          if (myShift == 1) {
-            final yesterdayKey = DateFormat(
-              'yyyy-MM-dd',
-            ).format(today.subtract(const Duration(days: 1)));
-            final yesterdayRoster = await crewSync.get(
-              line: line,
-              date: yesterdayKey,
-            );
-            CrewTeam? yTeam;
-            for (final t in yesterdayRoster?.teams ?? const <CrewTeam>[]) {
-              if (t.id == team.id) {
-                yTeam = t;
-                break;
-              }
-            }
-            if (yTeam != null && yTeam.shift3.machinistName.isNotEmpty) {
-              predName = yTeam.shift3.machinistName;
-              predNumber = yTeam.shift3.machinistEvidenceNumber;
-            }
-            if (team.shift2.machinistName.isNotEmpty) {
-              succName = team.shift2.machinistName;
-              succNumber = team.shift2.machinistEvidenceNumber;
-            }
-          } else if (myShift == 2) {
-            if (team.shift1.machinistName.isNotEmpty) {
-              predName = team.shift1.machinistName;
-              predNumber = team.shift1.machinistEvidenceNumber;
-            }
-            if (team.shift3.machinistName.isNotEmpty) {
-              succName = team.shift3.machinistName;
-              succNumber = team.shift3.machinistEvidenceNumber;
-            }
-          } else {
-            if (team.shift2.machinistName.isNotEmpty) {
-              predName = team.shift2.machinistName;
-              predNumber = team.shift2.machinistEvidenceNumber;
-            }
-            final tomorrowKey = DateFormat(
-              'yyyy-MM-dd',
-            ).format(today.add(const Duration(days: 1)));
-            final tomorrowRoster = await crewSync.get(
-              line: line,
-              date: tomorrowKey,
-            );
-            CrewTeam? tTeam;
-            for (final t in tomorrowRoster?.teams ?? const <CrewTeam>[]) {
-              if (t.id == team.id) {
-                tTeam = t;
-                break;
-              }
-            }
-            if (tTeam != null && tTeam.shift1.machinistName.isNotEmpty) {
-              succName = tTeam.shift1.machinistName;
-              succNumber = tTeam.shift1.machinistEvidenceNumber;
-            }
-          }
-
-          if (!mounted) return;
-          setState(() {
-            _handover = _HandoverInfo(
-              teamId: team.id,
-              lineName: line,
-              myShift: myShift!,
-              obiegAndTrain: team.obiegAndTrain,
-              predecessorName: predName,
-              predecessorEvidenceNumber: predNumber,
-              successorName: succName,
-              successorEvidenceNumber: succNumber,
-            );
-          });
+      // Przebieg 3: wczoraj — nocna zmiana III wciąż w karencji po końcu.
+      for (final line in _lines) {
+        if (!mounted) return;
+        final roster = await crewSync.get(line: line, date: yesterdayKey);
+        if (roster == null) continue;
+        final match = _matchRosterShift(roster, appUser.serviceNumber);
+        if (match == null) continue;
+        final hours = hoursSettings
+            .forTeamNumber(arabicNumberForTeamId(match.team.id))
+            ?.forShift(match.myShift);
+        if (hours == null) continue;
+        if (shiftVisibilityWindow(
+          rosterDateKey: yesterdayKey,
+          hours: hours,
+        ).contains(now)) {
+          await _buildAndSetHandover(
+            crewSync,
+            line,
+            yesterdayKey,
+            match.team,
+            match.myShift,
+          );
           return;
         }
       }
     } catch (_) {
       // Brak sieci/dostępu — po prostu nie pokażemy wyciągu z płachty.
     }
+  }
+
+  /// Szuka w płachcie drużyny, w której dana osoba (po numerze służbowym)
+  /// jest wpisana jako maszynista albo kursant, wraz z numerem zmiany
+  /// (1/2/3) w której ją znaleziono.
+  ({CrewTeam team, int myShift})? _matchRosterShift(
+    CrewRoster roster,
+    String serviceNumber,
+  ) {
+    for (final team in roster.teams) {
+      final shifts = {1: team.shift1, 2: team.shift2, 3: team.shift3};
+      for (final entry in shifts.entries) {
+        if (entry.value.machinistEvidenceNumber == serviceNumber ||
+            entry.value.traineeEvidenceNumber == serviceNumber) {
+          return (team: team, myShift: entry.key);
+        }
+      }
+    }
+    return null;
+  }
+
+  Future<void> _buildAndSetHandover(
+    CrewRosterSyncService crewSync,
+    String line,
+    String rosterDateKey,
+    CrewTeam team,
+    int myShift,
+  ) async {
+    final dateFormat = DateFormat('yyyy-MM-dd');
+    final rosterDate = dateFormat.parse(rosterDateKey);
+    String? predName;
+    String? predNumber;
+    String? succName;
+    String? succNumber;
+
+    if (myShift == 1) {
+      final prevKey = dateFormat.format(
+        rosterDate.subtract(const Duration(days: 1)),
+      );
+      final prevRoster = await crewSync.get(line: line, date: prevKey);
+      CrewTeam? pTeam;
+      for (final t in prevRoster?.teams ?? const <CrewTeam>[]) {
+        if (t.id == team.id) {
+          pTeam = t;
+          break;
+        }
+      }
+      if (pTeam != null && pTeam.shift3.machinistName.isNotEmpty) {
+        predName = pTeam.shift3.machinistName;
+        predNumber = pTeam.shift3.machinistEvidenceNumber;
+      }
+      if (team.shift2.machinistName.isNotEmpty) {
+        succName = team.shift2.machinistName;
+        succNumber = team.shift2.machinistEvidenceNumber;
+      }
+    } else if (myShift == 2) {
+      if (team.shift1.machinistName.isNotEmpty) {
+        predName = team.shift1.machinistName;
+        predNumber = team.shift1.machinistEvidenceNumber;
+      }
+      if (team.shift3.machinistName.isNotEmpty) {
+        succName = team.shift3.machinistName;
+        succNumber = team.shift3.machinistEvidenceNumber;
+      }
+    } else {
+      if (team.shift2.machinistName.isNotEmpty) {
+        predName = team.shift2.machinistName;
+        predNumber = team.shift2.machinistEvidenceNumber;
+      }
+      final nextKey = dateFormat.format(
+        rosterDate.add(const Duration(days: 1)),
+      );
+      final nextRoster = await crewSync.get(line: line, date: nextKey);
+      CrewTeam? nTeam;
+      for (final t in nextRoster?.teams ?? const <CrewTeam>[]) {
+        if (t.id == team.id) {
+          nTeam = t;
+          break;
+        }
+      }
+      if (nTeam != null && nTeam.shift1.machinistName.isNotEmpty) {
+        succName = nTeam.shift1.machinistName;
+        succNumber = nTeam.shift1.machinistEvidenceNumber;
+      }
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _handover = _HandoverInfo(
+        teamId: team.id,
+        lineName: line,
+        myShift: myShift,
+        obiegAndTrain: team.obiegAndTrain,
+        predecessorName: predName,
+        predecessorEvidenceNumber: predNumber,
+        successorName: succName,
+        successorEvidenceNumber: succNumber,
+      );
+    });
   }
 
   String _romanShift(int shift) => switch (shift) {

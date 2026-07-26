@@ -22,6 +22,19 @@ Future<void> showNotification(String title, String body) async {
   }
 }
 
+/// Web Notification API nie ma żadnego odpowiednika zaplanowanego
+/// powiadomienia — ShiftReminderScheduler na webie zamiast tego robi doraźne
+/// sprawdzenie progu przy każdym wejściu na ekran (patrz komentarz w tamtym
+/// serwisie), więc tu jest to celowo no-opem.
+Future<void> scheduleNotification(
+  int id,
+  String title,
+  String body,
+  DateTime at,
+) async {}
+
+Future<void> cancelScheduledNotification(int id) async {}
+
 @JS('Notification')
 extension type _Notification._(JSObject _) implements JSObject {
   external factory _Notification(
