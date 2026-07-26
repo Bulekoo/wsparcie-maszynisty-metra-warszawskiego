@@ -74,7 +74,7 @@ List<String> defaultStationNames({required String line}) {
     case 'M1':
       return const ['A1', 'A7', 'A11', 'A18', 'A23'];
     case 'M2':
-      return const ['C21', 'C15', 'C14', 'C9', 'C6', 'C4'];
+      return const ['C21', 'C18', 'C15', 'C14', 'C9', 'C6', 'C4'];
     default:
       return const [];
   }
