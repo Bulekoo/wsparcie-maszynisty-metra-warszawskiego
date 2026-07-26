@@ -1,3 +1,5 @@
+import 'roster_strike.dart';
+
 /// Jeden maszynista manewrowy przypisany do stacji, robiący przerwy innym
 /// maszynistom (druga płachta) — tak jak drużyny, stacje też mają 3 zmiany.
 class ReliefEntry {
@@ -6,21 +8,42 @@ class ReliefEntry {
   final String note; // np. godziny przerwy — pole opisowe, opcjonalne
   final int shift; // 1, 2 albo 3
 
-  ReliefEntry({required this.name, this.evidenceNumber = '', this.note = '', this.shift = 1});
+  /// Skreślenie TEJ osoby (np. urlop na żądanie) — zostaje widoczna na
+  /// płachcie (mniejszą czcionką, wyszarzona), zwykle obok NOWEGO wpisu z
+  /// zastępstwem (patrz [RosterStrike]).
+  final RosterStrike? strike;
+
+  ReliefEntry({
+    required this.name,
+    this.evidenceNumber = '',
+    this.note = '',
+    this.shift = 1,
+    this.strike,
+  });
+
+  ReliefEntry copyWith({RosterStrike? Function()? strike}) => ReliefEntry(
+    name: name,
+    evidenceNumber: evidenceNumber,
+    note: note,
+    shift: shift,
+    strike: strike != null ? strike() : this.strike,
+  );
 
   Map<String, dynamic> toMap() => {
-        'name': name,
-        'evidenceNumber': evidenceNumber,
-        'note': note,
-        'shift': shift,
-      };
+    'name': name,
+    'evidenceNumber': evidenceNumber,
+    'note': note,
+    'shift': shift,
+    if (strike != null) 'strike': strike!.toMap(),
+  };
 
   factory ReliefEntry.fromMap(Map<String, dynamic> map) => ReliefEntry(
-        name: map['name'] as String? ?? '',
-        evidenceNumber: map['evidenceNumber'] as String? ?? '',
-        note: map['note'] as String? ?? '',
-        shift: map['shift'] as int? ?? 1,
-      );
+    name: map['name'] as String? ?? '',
+    evidenceNumber: map['evidenceNumber'] as String? ?? '',
+    note: map['note'] as String? ?? '',
+    shift: map['shift'] as int? ?? 1,
+    strike: RosterStrike.fromMap(map['strike'] as Map<String, dynamic>?),
+  );
 }
 
 /// Jedna stacja na drugiej płachcie, z listą przypisanych do niej maszynistów
@@ -32,16 +55,16 @@ class ReliefStation {
   ReliefStation({required this.name, required this.entries});
 
   Map<String, dynamic> toMap() => {
-        'name': name,
-        'entries': entries.map((e) => e.toMap()).toList(),
-      };
+    'name': name,
+    'entries': entries.map((e) => e.toMap()).toList(),
+  };
 
   factory ReliefStation.fromMap(Map<String, dynamic> map) => ReliefStation(
-        name: map['name'] as String? ?? '',
-        entries: ((map['entries'] as List?) ?? [])
-            .map((e) => ReliefEntry.fromMap(Map<String, dynamic>.from(e as Map)))
-            .toList(),
-      );
+    name: map['name'] as String? ?? '',
+    entries: ((map['entries'] as List?) ?? [])
+        .map((e) => ReliefEntry.fromMap(Map<String, dynamic>.from(e as Map)))
+        .toList(),
+  );
 }
 
 /// Standardowe stacje manewrowe dla danej linii — stały układ, ustalony z
@@ -51,7 +74,7 @@ List<String> defaultStationNames({required String line}) {
     case 'M1':
       return const ['A1', 'A7', 'A11', 'A18', 'A23'];
     case 'M2':
-      return const ['C21', 'C18', 'C15', 'C14', 'C9', 'C6', 'C4'];
+      return const ['C21', 'C15', 'C14', 'C9', 'C6', 'C4'];
     default:
       return const [];
   }
@@ -64,21 +87,25 @@ class ReliefRoster {
   final String date; // yyyy-MM-dd
   final List<ReliefStation> stations;
 
-  ReliefRoster({required this.line, required this.date, required this.stations});
+  ReliefRoster({
+    required this.line,
+    required this.date,
+    required this.stations,
+  });
 
   Map<String, dynamic> toFirestore() => {
-        'line': line,
-        'date': date,
-        'stations': stations.map((s) => s.toMap()).toList(),
-      };
+    'line': line,
+    'date': date,
+    'stations': stations.map((s) => s.toMap()).toList(),
+  };
 
   factory ReliefRoster.fromFirestore(Map<String, dynamic> data) => ReliefRoster(
-        line: data['line'] as String,
-        date: data['date'] as String,
-        stations: ((data['stations'] as List?) ?? [])
-            .map((s) => ReliefStation.fromMap(Map<String, dynamic>.from(s as Map)))
-            .toList(),
-      );
+    line: data['line'] as String,
+    date: data['date'] as String,
+    stations: ((data['stations'] as List?) ?? [])
+        .map((s) => ReliefStation.fromMap(Map<String, dynamic>.from(s as Map)))
+        .toList(),
+  );
 
   static String docIdFor(String line, String date) => '${line}_$date';
 }

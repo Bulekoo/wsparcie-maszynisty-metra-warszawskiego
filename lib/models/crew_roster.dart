@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import 'roster_strike.dart';
 import 'train_number_change.dart';
 
 /// Przydział jednej zmiany w drużynie — maszynista (obowiązkowy, gdy zmiana
@@ -16,6 +17,11 @@ class ShiftAssignment {
   final String traineeEvidenceNumber;
   final String traineeDriverNumber;
 
+  /// Poprzedni maszynista tej zmiany, skreślony (np. urlop na żądanie) i
+  /// zastąpiony kimś innym (patrz [RosterStrike]) — zostaje widoczny na
+  /// płachcie zamiast znikać bez śladu.
+  final RosterStrike? machinistStrike;
+
   const ShiftAssignment({
     this.machinistName = '',
     this.machinistEvidenceNumber = '',
@@ -23,6 +29,7 @@ class ShiftAssignment {
     this.traineeName = '',
     this.traineeEvidenceNumber = '',
     this.traineeDriverNumber = '',
+    this.machinistStrike,
   });
 
   bool get isEmpty =>
@@ -31,6 +38,19 @@ class ShiftAssignment {
       traineeName.isEmpty &&
       traineeEvidenceNumber.isEmpty;
 
+  ShiftAssignment copyWith({RosterStrike? Function()? machinistStrike}) =>
+      ShiftAssignment(
+        machinistName: machinistName,
+        machinistEvidenceNumber: machinistEvidenceNumber,
+        machinistDriverNumber: machinistDriverNumber,
+        traineeName: traineeName,
+        traineeEvidenceNumber: traineeEvidenceNumber,
+        traineeDriverNumber: traineeDriverNumber,
+        machinistStrike: machinistStrike != null
+            ? machinistStrike()
+            : this.machinistStrike,
+      );
+
   Map<String, dynamic> toMap() => {
     'machinistName': machinistName,
     'machinistEvidenceNumber': machinistEvidenceNumber,
@@ -38,6 +58,7 @@ class ShiftAssignment {
     'traineeName': traineeName,
     'traineeEvidenceNumber': traineeEvidenceNumber,
     'traineeDriverNumber': traineeDriverNumber,
+    if (machinistStrike != null) 'machinistStrike': machinistStrike!.toMap(),
   };
 
   factory ShiftAssignment.fromMap(Map<String, dynamic>? map) => ShiftAssignment(
@@ -47,6 +68,9 @@ class ShiftAssignment {
     traineeName: map?['traineeName'] as String? ?? '',
     traineeEvidenceNumber: map?['traineeEvidenceNumber'] as String? ?? '',
     traineeDriverNumber: map?['traineeDriverNumber'] as String? ?? '',
+    machinistStrike: RosterStrike.fromMap(
+      map?['machinistStrike'] as Map<String, dynamic>?,
+    ),
   );
 }
 

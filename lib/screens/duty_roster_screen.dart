@@ -12,6 +12,7 @@ import '../models/machinist_authorization.dart';
 import '../models/metro_line.dart';
 import '../models/relief_roster.dart';
 import '../models/roster_automation_settings.dart';
+import '../models/roster_strike.dart';
 import '../models/train_number_change.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
@@ -22,8 +23,73 @@ import '../services/crew_roster_sync_service.dart';
 import '../services/relief_roster_sync_service.dart';
 import '../services/roster_automation_settings_service.dart';
 import '../utils/roster_codes.dart';
+import '../utils/station_direction.dart';
 import 'duty_roster_table_screen.dart';
 import 'roster_photo_import_screen.dart';
+
+/// Wybór skrótu adnotacji przy skreśleniu kogoś z płachty (patrz
+/// [RosterStrike]) — chipy z [commonRosterStrikeCodes] jednym dotknięciem
+/// albo dowolny własny tekst. Współdzielone między płachtą drużyn i stacji.
+Future<String?> _pickStrikeCode(BuildContext context) async {
+  final controller = TextEditingController();
+  final result = await showDialog<String>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Powód skreślenia'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            children: commonRosterStrikeCodes
+                .map(
+                  (c) => ActionChip(
+                    label: Text(c),
+                    onPressed: () => Navigator.pop(context, c),
+                  ),
+                )
+                .toList(),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: controller,
+            decoration: const InputDecoration(labelText: 'Inny skrót'),
+            autofocus: true,
+            onSubmitted: (v) {
+              final trimmed = v.trim();
+              if (trimmed.isNotEmpty) Navigator.pop(context, trimmed);
+            },
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Anuluj'),
+        ),
+        FilledButton(
+          onPressed: () {
+            final trimmed = controller.text.trim();
+            if (trimmed.isNotEmpty) Navigator.pop(context, trimmed);
+          },
+          child: const Text('Zapisz'),
+        ),
+      ],
+    ),
+  );
+  controller.dispose();
+  return result;
+}
+
+/// Wynik zwracany z [_ReliefEntryDialog] zamiast zwykłego [ReliefEntry], gdy
+/// instruktor wybrał "Skreśl i zastąp" — [_editReliefEntry] oznacza wtedy
+/// ISTNIEJĄCY wpis jako skreślony (zamiast go nadpisywać) i od razu otwiera
+/// dodawanie zastępstwa na tej samej stacji/zmianie.
+class _StrikeRequest {
+  final String code;
+  _StrikeRequest(this.code);
+}
 
 /// "Płachty" — dzienny podział drużyn (obieg/pociąg + maszyniści na 3 zmiany)
 /// i stacji dla maszynistów manewrowych robiących przerwy innym. Zastępuje
@@ -49,11 +115,11 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   DateTime _date = DateTime.now();
   bool _wakacyjny = false;
 
-  /// Czy dzielić płachtę na kilka wąskich kolumn obok siebie wyskalowanych
-  /// do ekranu (patrz [_bestColumnCount]), czy trzymać ją jako jedną,
-  /// czytelną kolumnę w naturalnym rozmiarze, którą trzeba przewijać —
-  /// osobista preferencja wyświetlania, zapamiętywana lokalnie na tym
-  /// urządzeniu (patrz [_loadSplitColumnsPref]).
+  /// Czy dzielić płachtę na kilka wąskich kolumn obok siebie (patrz
+  /// [_columnsForWidth]), czy trzymać ją jako jedną, czytelną kolumnę
+  /// wyciągniętą na całą szerokość — osobista preferencja wyświetlania,
+  /// zapamiętywana lokalnie na tym urządzeniu (patrz
+  /// [_loadSplitColumnsPref]).
   bool _splitColumns = true;
   static const _splitColumnsPrefKey = 'duty_roster_split_columns';
 
@@ -645,7 +711,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     ReliefEntry? existing,
     int shift = 1,
   }) async {
-    final result = await showDialog<ReliefEntry>(
+    final result = await showDialog<Object>(
       context: context,
       builder: (context) => _ReliefEntryDialog(
         existing: existing,
@@ -661,10 +727,34 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     if (stationIndex == -1) return;
     final entries = List<ReliefEntry>.from(stations[stationIndex].entries);
     final entryIndex = existing == null ? -1 : entries.indexOf(existing);
+
+    // "Skreśl i zastąp": zostaw ISTNIEJĄCY wpis (oznaczony jako skreślony),
+    // zamiast go nadpisywać, i od razu otwórz dodawanie zastępstwa na tej
+    // samej stacji/zmianie.
+    if (result is _StrikeRequest) {
+      if (existing == null || entryIndex == -1) return;
+      entries[entryIndex] = existing.copyWith(
+        strike: () => RosterStrike(
+          name: existing.name,
+          evidenceNumber: existing.evidenceNumber,
+          code: result.code,
+        ),
+      );
+      stations[stationIndex] = ReliefStation(
+        name: station.name,
+        entries: entries,
+      );
+      await _saveRelief(stations);
+      if (!mounted) return;
+      await _editReliefEntry(stations[stationIndex], shift: shift);
+      return;
+    }
+
+    final entry = result as ReliefEntry;
     if (entryIndex != -1) {
-      entries[entryIndex] = result;
+      entries[entryIndex] = entry;
     } else {
-      entries.add(result);
+      entries.add(entry);
     }
     stations[stationIndex] = ReliefStation(
       name: station.name,
@@ -756,12 +846,28 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     );
   }
 
+  /// Płachta nie ma już osobnych zakładek (patrz [build]), więc zamiast
+  /// zgadywać "którą część" z aktywnej zakładki, po prostu pytamy wprost.
   Future<void> _openPhotoImport(BuildContext context) async {
     final lineName = _lineName;
     if (lineName == null) return;
-    final docType = DefaultTabController.of(context).index == 0
-        ? 'crew'
-        : 'relief';
+    final docType = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Import ze zdjęcia — którą płachtę?'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'crew'),
+            child: const Text('Drużyny'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'relief'),
+            child: const Text('Maszyniści manewrowi'),
+          ),
+        ],
+      ),
+    );
+    if (docType == null || !context.mounted) return;
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -777,16 +883,37 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   Future<void> _confirmClearRoster(BuildContext context) async {
     final lineName = _lineName;
     if (lineName == null) return;
-    final isCrewTab = DefaultTabController.of(context).index == 0;
-    final label = isCrewTab ? 'drużyn' : 'stacji manewrowych';
+    final scope = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Co usunąć?'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'crew'),
+            child: const Text('Drużyny'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'relief'),
+            child: const Text('Maszyniści manewrowi'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'all'),
+            child: const Text('Wszystko'),
+          ),
+        ],
+      ),
+    );
+    if (scope == null || !context.mounted) return;
+    final label = switch (scope) {
+      'crew' => 'drużyn',
+      'relief' => 'maszynistów manewrowych',
+      _ => 'całej płachty (drużyn i maszynistów manewrowych)',
+    };
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text('Usunąć całą płachtę $label?'),
-        content: Text(
-          '$lineName, $_dateKey — wszystkie ${isCrewTab ? 'drużyny' : 'stacje'} zostaną usunięte. '
-          'Tej operacji nie da się cofnąć.',
-        ),
+        content: Text('$lineName, $_dateKey — tej operacji nie da się cofnąć.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -803,108 +930,128 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
       ),
     );
     if (confirmed != true) return;
-    if (isCrewTab) {
-      await _saveCrew([]);
-    } else {
-      await _saveRelief([]);
-    }
+    if (scope == 'crew' || scope == 'all') await _saveCrew([]);
+    if (scope == 'relief' || scope == 'all') await _saveRelief([]);
   }
 
   @override
   Widget build(BuildContext context) {
-    return DefaultTabController(
-      length: 2,
-      child: Scaffold(
-        appBar: AppBar(
-          title: const Text('Płachty'),
-          actions: [
-            IconButton(
-              icon: Icon(_splitColumns ? Icons.view_week : Icons.view_agenda),
-              tooltip: _splitColumns
-                  ? 'Płachta w kolumnach — dotknij, by pokazać jako jedną, przewijaną kolumnę'
-                  : 'Płachta w jednej kolumnie — dotknij, by dzielić na kolumny do ekranu',
-              onPressed: _toggleSplitColumns,
-            ),
-            if (_canEdit)
-              Builder(
-                builder: (context) => IconButton(
-                  icon: Icon(
-                    _crewRoster?.approved == true
-                        ? Icons.verified
-                        : Icons.verified_outlined,
-                    color: _crewRoster?.approved == true ? Colors.green : null,
-                  ),
-                  tooltip: _crewRoster?.approved == true
-                      ? 'Płachta zatwierdzona przez ${_crewRoster?.approvedByName ?? '?'}'
-                      : 'Zatwierdź płachtę',
-                  onPressed:
-                      _lineName == null ||
-                          _crewRoster == null ||
-                          _crewRoster!.approved
-                      ? null
-                      : () => _approveCrewRoster(context),
-                ),
-              ),
-            if (_canEdit)
-              Builder(
-                builder: (context) => IconButton(
-                  icon: const Icon(Icons.table_rows_outlined),
-                  tooltip: 'Szybka edycja obiegów (tabelka)',
-                  onPressed: _lineName == null
-                      ? null
-                      : () => _openTableEdit(context),
-                ),
-              ),
-            if (_canEdit)
-              Builder(
-                builder: (context) => IconButton(
-                  icon: const Icon(Icons.sync),
-                  tooltip: 'Przelicz obiegi 1-13 wg reguł',
-                  onPressed: _lineName == null
-                      ? null
-                      : () => _confirmRecomputeRotatingObiegs(context),
-                ),
-              ),
-            if (_canEdit)
-              Builder(
-                builder: (context) => IconButton(
-                  icon: const Icon(Icons.document_scanner),
-                  tooltip: 'Importuj ze zdjęcia',
-                  onPressed: _lineName == null
-                      ? null
-                      : () => _openPhotoImport(context),
-                ),
-              ),
-            if (_canEdit)
-              Builder(
-                builder: (context) => IconButton(
-                  icon: const Icon(Icons.delete_sweep_outlined),
-                  tooltip: 'Usuń całą płachtę',
-                  onPressed: _lineName == null
-                      ? null
-                      : () => _confirmClearRoster(context),
-                ),
-              ),
-          ],
-          bottom: const TabBar(
-            tabs: [
-              Tab(text: 'Drużyny'),
-              Tab(text: 'PM'),
-            ],
+    final teams = List<CrewTeam>.from(_crewRoster?.teams ?? [])
+      ..sort((a, b) => compareTeamIds(a.id, b.id));
+    final stations = List<ReliefStation>.from(_reliefRoster?.stations ?? [])
+      ..sort(
+        (a, b) =>
+            stationCodeNumber(a.name).compareTo(stationCodeNumber(b.name)),
+      );
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Płachty'),
+        actions: [
+          IconButton(
+            icon: Icon(_splitColumns ? Icons.view_week : Icons.view_agenda),
+            tooltip: _splitColumns
+                ? 'Płachta w kolumnach — dotknij, by pokazać jako jedną, przewijaną kolumnę'
+                : 'Płachta w jednej kolumnie — dotknij, by dzielić na kolumny do ekranu',
+            onPressed: _toggleSplitColumns,
           ),
-        ),
-        body: Column(
-          children: [
-            _buildLineAndDatePicker(),
-            const Divider(height: 1),
-            Expanded(
-              child: TabBarView(children: [_buildCrewTab(), _buildReliefTab()]),
+          if (_canEdit)
+            IconButton(
+              icon: Icon(
+                _crewRoster?.approved == true
+                    ? Icons.verified
+                    : Icons.verified_outlined,
+                color: _crewRoster?.approved == true ? Colors.green : null,
+              ),
+              tooltip: _crewRoster?.approved == true
+                  ? 'Płachta zatwierdzona przez ${_crewRoster?.approvedByName ?? '?'}'
+                  : 'Zatwierdź płachtę',
+              onPressed:
+                  _lineName == null ||
+                      _crewRoster == null ||
+                      _crewRoster!.approved
+                  ? null
+                  : () => _approveCrewRoster(context),
             ),
-          ],
-        ),
+          if (_canEdit)
+            IconButton(
+              icon: const Icon(Icons.table_rows_outlined),
+              tooltip: 'Szybka edycja obiegów (tabelka)',
+              onPressed: _lineName == null
+                  ? null
+                  : () => _openTableEdit(context),
+            ),
+          if (_canEdit)
+            IconButton(
+              icon: const Icon(Icons.sync),
+              tooltip: 'Przelicz obiegi 1-13 wg reguł',
+              onPressed: _lineName == null
+                  ? null
+                  : () => _confirmRecomputeRotatingObiegs(context),
+            ),
+          if (_canEdit)
+            IconButton(
+              icon: const Icon(Icons.document_scanner),
+              tooltip: 'Importuj ze zdjęcia',
+              onPressed: _lineName == null
+                  ? null
+                  : () => _openPhotoImport(context),
+            ),
+          if (_canEdit)
+            IconButton(
+              icon: const Icon(Icons.delete_sweep_outlined),
+              tooltip: 'Usuń całą płachtę',
+              onPressed: _lineName == null
+                  ? null
+                  : () => _confirmClearRoster(context),
+            ),
+        ],
+      ),
+      body: Column(
+        children: [
+          _buildLineAndDatePicker(),
+          const Divider(height: 1),
+          if (_canEdit)
+            SwitchListTile(
+              dense: true,
+              title: const Text('Okres wakacyjny'),
+              subtitle: const Text(
+                'Mniej składów szczytowych — numeracja S kończy się na S31 zamiast S36',
+              ),
+              value: _wakacyjny,
+              onChanged: (v) => setState(() => _wakacyjny = v),
+            ),
+          // Bez zakładek — jedna płachta, drużyny i maszyniści manewrowi
+          // jedno pod drugim w tym samym przewijanym widoku.
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.only(bottom: 24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _sectionHeader('Drużyny'),
+                  _buildCrewSection(teams),
+                  const Divider(height: 40, thickness: 1),
+                  _sectionHeader('Maszyniści manewrowi'),
+                  _buildReliefSection(stations),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
+
+  Widget _sectionHeader(String title) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+    child: Text(
+      title,
+      style: Theme.of(
+        context,
+      ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+    ),
+  );
 
   Widget _buildLineAndDatePicker() {
     if (_lines.isEmpty) return const LinearProgressIndicator();
@@ -955,127 +1102,82 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   // maszynista + kursant).
   static const _stationRowHeight = 72.0;
 
-  Widget _buildCrewTab() {
-    final teams = List<CrewTeam>.from(_crewRoster?.teams ?? [])
-      ..sort((a, b) => compareTeamIds(a.id, b.id));
-    return Scaffold(
-      body: Column(
-        children: [
-          if (_canEdit)
-            SwitchListTile(
-              dense: true,
-              title: const Text('Okres wakacyjny'),
-              subtitle: const Text(
-                'Mniej składów szczytowych — numeracja S kończy się na S31 zamiast S36',
-              ),
-              value: _wakacyjny,
-              onChanged: (v) => setState(() => _wakacyjny = v),
-            ),
-          Expanded(
-            child: teams.isEmpty
-                ? Center(
-                    child: _canEdit
-                        ? FilledButton.icon(
-                            onPressed: _generateMissingTeams,
-                            icon: const Icon(Icons.playlist_add),
-                            label: const Text('Wygeneruj listę drużyn'),
-                          )
-                        : const Text('Brak drużyn na ten dzień'),
-                  )
-                // Cała płachta wyskalowana tak, żeby zmieściła się na ekranie
-                // naraz (jak papierowa płachta na tablicy) — bez przewijania,
-                // niezależnie od liczby drużyn. Liczba kolumn dobiera się
-                // automatycznie do kształtu dostępnego miejsca (więcej
-                // wąskich kolumn na szerokim ekranie niż na telefonie), żeby
-                // wynikowa skala (a więc i rozmiar tekstu) była jak największa.
-                // Wyłączenie [_splitColumns] pokazuje zamiast tego jedną
-                // kolumnę w naturalnym rozmiarze (bez FittedBox) — czytelniej
-                // przy dużej liczbie drużyn, kosztem przewijania.
-                : _splitColumns
-                ? Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        final columns = _bestColumnCount(
-                          teams.length,
-                          constraints.maxWidth,
-                          constraints.maxHeight,
-                        );
-                        return FittedBox(
-                          fit: BoxFit.contain,
-                          alignment: Alignment.topCenter,
-                          child: _buildCrewSheet(teams, columns),
-                        );
-                      },
-                    ),
-                  )
-                : LayoutBuilder(
-                    builder: (context, constraints) {
-                      final shiftColWidth = math.max(
-                        _shiftColWidth,
-                        (constraints.maxWidth - 16 - _teamColWidth) / 3,
-                      );
-                      return SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: SingleChildScrollView(
-                          padding: const EdgeInsets.all(8),
-                          child: _buildCrewColumn(
-                            teams,
-                            shiftColWidth: shiftColWidth,
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-          ),
-        ],
-      ),
-      floatingActionButton: _canEdit && teams.isNotEmpty
-          ? FloatingActionButton.extended(
+  Widget _buildCrewSection(List<CrewTeam> teams) {
+    if (teams.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.all(16),
+        child: _canEdit
+            ? FilledButton.icon(
+                onPressed: _generateMissingTeams,
+                icon: const Icon(Icons.playlist_add),
+                label: const Text('Wygeneruj listę drużyn'),
+              )
+            : const Text('Brak drużyn na ten dzień'),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: _buildCrewBoard(teams),
+        ),
+        if (_canEdit)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: OutlinedButton.icon(
               onPressed: _generateMissingTeams,
               icon: const Icon(Icons.playlist_add),
-              label: const Text('Uzupełnij brakujące'),
-            )
-          : null,
+              label: const Text('Uzupełnij brakujące drużyny'),
+            ),
+          ),
+      ],
+    );
+  }
+
+  // Płachta przewija się teraz w pionie razem z resztą strony (patrz
+  // [build]), więc — w odróżnieniu od wcześniejszej wersji z osobnymi
+  // zakładkami — nie ma tu żadnego skalowania FittedBox do wysokości
+  // ekranu, tylko naturalny rozmiar tekstu. [_splitColumns] decyduje
+  // wyłącznie o tym, czy ułożyć drużyny w kilku kolumnach obok siebie
+  // (mniej przewijania w pionie na szerokim ekranie), czy w jednej
+  // kolumnie wyciągniętej na całą szerokość (patrz [_columnsForWidth]).
+  Widget _buildCrewBoard(List<CrewTeam> teams) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (_splitColumns) {
+          final columns = _columnsForWidth(constraints.maxWidth);
+          return SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: _buildCrewSheet(teams, columns),
+          );
+        }
+        final shiftColWidth = math.max(
+          _shiftColWidth,
+          (constraints.maxWidth - 16 - _teamColWidth) / 3,
+        );
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: _buildCrewColumn(teams, shiftColWidth: shiftColWidth),
+        );
+      },
     );
   }
 
   static const _crewColumnGap = 20.0;
 
-  /// Liczba kolumn (1..6), która przy danej liczbie wierszy i dostępnym
-  /// miejscu daje największą możliwą skalę w FittedBox — czyli największy,
-  /// najczytelniejszy tekst. Więcej wąskich kolumn opłaca się na szerokim
+  /// Liczba kolumn (1..6) obok siebie, które zmieszczą się w dostępnej
+  /// szerokości przy stałej szerokości kolumny — więcej kolumn na szerokim
   /// ekranie, mniej (albo jedna) na wąskim telefonie w pionie. Wspólne dla
-  /// płachty drużyn i płachty stacji (PM) — różnią się tylko wymiarami
-  /// pojedynczego wiersza/kolumny.
-  int _bestColumnCount(
-    int rowCount,
-    double availableWidth,
-    double availableHeight, {
-    double leadColWidth = _teamColWidth,
+  /// płachty drużyn i płachty stacji (różnią się tylko szerokością kolumny
+  /// zmiany, patrz [_stationSheetShiftCell] vs. [_crewSheetShiftCell]).
+  int _columnsForWidth(
+    double availableWidth, {
     double shiftColWidth = _shiftColWidth,
-    double headerRowHeight = _headerRowHeight,
-    double rowHeight = _teamRowHeight,
   }) {
-    if (rowCount <= 1 || availableWidth <= 0 || availableHeight <= 0) return 1;
-    final columnWidth = leadColWidth + shiftColWidth * 3;
-    var bestColumns = 1;
-    var bestScale = 0.0;
-    final maxColumns = math.min(rowCount, 6);
-    for (var n = 1; n <= maxColumns; n++) {
-      final rows = (rowCount / n).ceil();
-      final totalWidth = n * columnWidth + (n - 1) * _crewColumnGap;
-      final totalHeight = headerRowHeight + rows * rowHeight;
-      final scale = math.min(
-        availableWidth / totalWidth,
-        availableHeight / totalHeight,
-      );
-      if (scale > bestScale) {
-        bestScale = scale;
-        bestColumns = n;
-      }
-    }
-    return bestColumns;
+    final columnWidth = _teamColWidth + shiftColWidth * 3 + _crewColumnGap;
+    if (columnWidth <= 0) return 1;
+    return (availableWidth / columnWidth).floor().clamp(1, 6);
   }
 
   // Płachta podzielona na kilka kolumn obok siebie zamiast jednej długiej —
@@ -1328,6 +1430,18 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
                 color: Colors.lightBlueAccent,
               ),
             ),
+          if (shift.machinistStrike != null)
+            Text(
+              '${shift.machinistStrike!.name} (${shift.machinistStrike!.code})',
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 8,
+                color: Colors.grey,
+                decoration: TextDecoration.lineThrough,
+              ),
+            ),
         ],
       ),
     );
@@ -1428,83 +1542,73 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     await _saveCrew(teams);
   }
 
-  Widget _buildReliefTab() {
-    final stations = List<ReliefStation>.from(_reliefRoster?.stations ?? [])
-      ..sort((a, b) => a.name.compareTo(b.name));
-    return Scaffold(
-      body: stations.isEmpty
-          ? Center(
-              child: _canEdit
-                  ? FilledButton.icon(
-                      onPressed: _generateMissingStations,
-                      icon: const Icon(Icons.playlist_add),
-                      label: const Text('Wygeneruj listę stacji'),
-                    )
-                  : const Text('Brak stacji na ten dzień'),
-            )
-          // Ta sama zasada co przy płachcie drużyn (i to samo [_splitColumns])
-          // co przy tabeli drużyn: cała tabela wyskalowana do dostępnego
-          // miejsca naraz, bez przewijania. Jedyna różnica — w komórce zmiany
-          // może być kilku maszynistów naraz, nie tylko jeden + kursant.
-          : _splitColumns
-          ? Padding(
-              padding: const EdgeInsets.all(8),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final columns = _bestColumnCount(
-                    stations.length,
-                    constraints.maxWidth,
-                    constraints.maxHeight,
-                    rowHeight: _stationRowHeight,
-                  );
-                  return FittedBox(
-                    fit: BoxFit.contain,
-                    alignment: Alignment.topCenter,
-                    child: _buildStationSheet(stations, columns),
-                  );
-                },
-              ),
-            )
-          : LayoutBuilder(
-              builder: (context, constraints) {
-                final shiftColWidth = math.max(
-                  _shiftColWidth,
-                  (constraints.maxWidth - 16 - _teamColWidth) / 3,
-                );
-                return SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(8),
-                    child: _buildStationColumn(
-                      stations,
-                      shiftColWidth: shiftColWidth,
-                    ),
-                  ),
-                );
-              },
-            ),
-      floatingActionButton: _canEdit
-          ? Row(
-              mainAxisSize: MainAxisSize.min,
+  Widget _buildReliefSection(List<ReliefStation> stations) {
+    if (stations.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.all(16),
+        child: _canEdit
+            ? FilledButton.icon(
+                onPressed: _generateMissingStations,
+                icon: const Icon(Icons.playlist_add),
+                label: const Text('Wygeneruj listę stacji'),
+              )
+            : const Text('Brak stacji na ten dzień'),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: _buildReliefBoard(stations),
+        ),
+        if (_canEdit)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
               children: [
-                if (stations.isNotEmpty) ...[
-                  FloatingActionButton.extended(
-                    heroTag: 'reliefGenerateMissing',
-                    onPressed: _generateMissingStations,
-                    icon: const Icon(Icons.playlist_add),
-                    label: const Text('Uzupełnij brakujące'),
-                  ),
-                  const SizedBox(width: 12),
-                ],
-                FloatingActionButton.extended(
-                  heroTag: 'reliefAddStation',
+                OutlinedButton.icon(
+                  onPressed: _generateMissingStations,
+                  icon: const Icon(Icons.playlist_add),
+                  label: const Text('Uzupełnij brakujące stacje'),
+                ),
+                OutlinedButton.icon(
                   onPressed: () => _editStationName(),
                   icon: const Icon(Icons.add),
                   label: const Text('Dodaj stację'),
                 ),
               ],
-            )
-          : null,
+            ),
+          ),
+      ],
+    );
+  }
+
+  // Ta sama zasada co przy płachcie drużyn (patrz [_buildCrewBoard]) — bez
+  // FittedBox, kolumny dobierają się wyłącznie do szerokości. Jedyna różnica
+  // — w komórce zmiany może być kilku maszynistów naraz, nie tylko jeden +
+  // kursant.
+  Widget _buildReliefBoard(List<ReliefStation> stations) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (_splitColumns) {
+          final columns = _columnsForWidth(constraints.maxWidth);
+          return SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: _buildStationSheet(stations, columns),
+          );
+        }
+        final shiftColWidth = math.max(
+          _shiftColWidth,
+          (constraints.maxWidth - 16 - _teamColWidth) / 3,
+        );
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: _buildStationColumn(stations, shiftColWidth: shiftColWidth),
+        );
+      },
     );
   }
 
@@ -1688,6 +1792,23 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     final label = entry.evidenceNumber.isNotEmpty
         ? '${entry.name} (${entry.evidenceNumber})'
         : entry.name;
+    final strike = entry.strike;
+    // Skreślony wpis to zapis historyczny (kto był, zanim go zastąpiono), nie
+    // aktywne przypisanie — mniejsza, wyszarzona czcionka z przekreśleniem
+    // i adnotacją zamiast normalnego wyglądu, i bez przeciągania.
+    if (strike != null) {
+      return Text(
+        '${strike.name} (${strike.code})',
+        textAlign: TextAlign.center,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(
+          fontSize: 9,
+          color: Colors.grey,
+          decoration: TextDecoration.lineThrough,
+        ),
+      );
+    }
     final text = Text(
       label,
       textAlign: TextAlign.center,
@@ -1791,7 +1912,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
             SimpleDialogOption(
               onPressed: () => Navigator.pop(context, e),
               child: Text(
-                e.evidenceNumber.isNotEmpty
+                e.strike != null
+                    ? '${e.strike!.name} (${e.strike!.code}) — skreślony'
+                    : e.evidenceNumber.isNotEmpty
                     ? '${e.name} (${e.evidenceNumber})'
                     : e.name,
               ),
@@ -1870,6 +1993,10 @@ class _ShiftDialogState extends State<_ShiftDialog> {
   late String _machinistDriverNumber;
   late String _traineeDriverNumber;
 
+  /// Poprzedni maszynista tej zmiany, skreślony (np. urlop na żądanie) —
+  /// patrz [_strikeCurrentMachinist]/[RosterStrike].
+  RosterStrike? _machinistStrike;
+
   @override
   void initState() {
     super.initState();
@@ -1883,6 +2010,7 @@ class _ShiftDialogState extends State<_ShiftDialog> {
     );
     _machinistDriverNumber = widget.existing.machinistDriverNumber;
     _traineeDriverNumber = widget.existing.traineeDriverNumber;
+    _machinistStrike = widget.existing.machinistStrike;
     _machinistEvidence.addListener(
       () => _autofill(
         _machinistEvidence,
@@ -1941,8 +2069,28 @@ class _ShiftDialogState extends State<_ShiftDialog> {
         traineeName: _traineeName.text.trim(),
         traineeEvidenceNumber: _traineeEvidence.text.trim(),
         traineeDriverNumber: _traineeDriverNumber,
+        machinistStrike: _machinistStrike,
       ),
     );
+  }
+
+  /// Skreśla obecnie wpisanego maszynistę (np. zgłosił urlop na żądanie) i
+  /// czyści pola, żeby instruktor od razu wpisał zastępstwo w to samo
+  /// miejsce — bez otwierania kolejnego okna.
+  Future<void> _strikeCurrentMachinist() async {
+    if (_machinistName.text.trim().isEmpty) return;
+    final code = await _pickStrikeCode(context);
+    if (code == null || !mounted) return;
+    setState(() {
+      _machinistStrike = RosterStrike(
+        name: _machinistName.text.trim(),
+        evidenceNumber: _machinistEvidence.text.trim(),
+        code: code,
+      );
+      _machinistName.clear();
+      _machinistEvidence.clear();
+      _machinistDriverNumber = '';
+    });
   }
 
   String get _romanShift => switch (widget.shiftNumber) {
@@ -1960,9 +2108,22 @@ class _ShiftDialogState extends State<_ShiftDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Maszynista',
-              style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+            Row(
+              children: [
+                const Text(
+                  'Maszynista',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+                ),
+                const Spacer(),
+                IconButton(
+                  icon: const Icon(Icons.remove_circle_outline, size: 20),
+                  tooltip: 'Skreśl i wpisz zastępstwo',
+                  onPressed: _machinistName.text.trim().isEmpty
+                      ? null
+                      : _strikeCurrentMachinist,
+                  visualDensity: VisualDensity.compact,
+                ),
+              ],
             ),
             Row(
               children: [
@@ -1974,6 +2135,7 @@ class _ShiftDialogState extends State<_ShiftDialog> {
                       labelText: 'Imię i nazwisko',
                     ),
                     autofocus: true,
+                    onChanged: (_) => setState(() {}),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -1985,6 +2147,16 @@ class _ShiftDialogState extends State<_ShiftDialog> {
                 ),
               ],
             ),
+            if (_machinistStrike != null) ...[
+              const SizedBox(height: 8),
+              Chip(
+                avatar: const Icon(Icons.history, size: 16),
+                label: Text(
+                  'Skreślony: ${_machinistStrike!.name} (${_machinistStrike!.code})',
+                ),
+                onDeleted: () => setState(() => _machinistStrike = null),
+              ),
+            ],
             const SizedBox(height: 16),
             const Text(
               'Kursant (opcjonalnie)',
@@ -2052,6 +2224,7 @@ class _ReliefEntryDialogState extends State<_ReliefEntryDialog> {
   late final TextEditingController _evidenceController;
   late final TextEditingController _noteController;
   late int _shift;
+  RosterStrike? _strike;
 
   @override
   void initState() {
@@ -2061,6 +2234,7 @@ class _ReliefEntryDialogState extends State<_ReliefEntryDialog> {
     _evidenceController = TextEditingController(text: e?.evidenceNumber ?? '');
     _noteController = TextEditingController(text: e?.note ?? '');
     _shift = e?.shift ?? widget.defaultShift;
+    _strike = e?.strike;
   }
 
   @override
@@ -2080,8 +2254,19 @@ class _ReliefEntryDialogState extends State<_ReliefEntryDialog> {
         evidenceNumber: _evidenceController.text.trim(),
         note: _noteController.text.trim(),
         shift: _shift,
+        strike: _strike,
       ),
     );
+  }
+
+  /// Skreśla TEN wpis (np. urlop na żądanie) — patrz [_StrikeRequest]:
+  /// [_editReliefEntry] zostawia go wtedy w miejscu (oznaczony jako
+  /// skreślony) i od razu otwiera dodawanie zastępstwa, zamiast go
+  /// nadpisywać.
+  Future<void> _strikeAndReplace() async {
+    final code = await _pickStrikeCode(context);
+    if (code == null || !mounted) return;
+    Navigator.pop(context, _StrikeRequest(code));
   }
 
   @override
@@ -2118,9 +2303,25 @@ class _ReliefEntryDialogState extends State<_ReliefEntryDialog> {
             controller: _noteController,
             decoration: const InputDecoration(labelText: 'Uwagi (np. godziny)'),
           ),
+          if (_strike != null) ...[
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Chip(
+                avatar: const Icon(Icons.history, size: 16),
+                label: Text('Skreślony: ${_strike!.name} (${_strike!.code})'),
+                onDeleted: () => setState(() => _strike = null),
+              ),
+            ),
+          ],
         ],
       ),
       actions: [
+        if (widget.existing != null && _strike == null)
+          TextButton(
+            onPressed: _strikeAndReplace,
+            child: const Text('Skreśl i zastąp'),
+          ),
         if (widget.onDelete != null)
           TextButton(
             style: TextButton.styleFrom(
