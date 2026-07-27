@@ -81,6 +81,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   double _autoDetectSensitivity = MotionSettingsService.defaultSensitivity;
   MotionAxis _autoDetectAxis = MotionSettingsService.defaultAxis;
   bool _autoDetectAxisInverted = false;
+  double _autoDetectQuietTolerance =
+      MotionSettingsService.defaultQuietTolerance;
+  double _autoDetectQuietDurationSeconds =
+      MotionSettingsService.defaultQuietDurationSeconds;
   bool _calibrationModeActive = false;
   AutoDetectMethod _autoDetectMethod = AutoDetectMethodService.defaultMethod;
   // Powód, dla którego BLE akurat teraz nic nie nasłuchuje (np. brak
@@ -118,12 +122,17 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     final sensitivity = await _motionSettings.getSensitivity();
     final axis = await _motionSettings.getAxis();
     final axisInverted = await _motionSettings.getAxisInverted();
+    final quietTolerance = await _motionSettings.getQuietTolerance();
+    final quietDurationSeconds =
+        await _motionSettings.getQuietDurationSeconds();
     if (!mounted) return;
     setState(() {
       _autoDetectEnabled = enabled;
       _autoDetectSensitivity = sensitivity;
       _autoDetectAxis = axis;
       _autoDetectAxisInverted = axisInverted;
+      _autoDetectQuietTolerance = quietTolerance;
+      _autoDetectQuietDurationSeconds = quietDurationSeconds;
     });
     _syncMotionDetection();
   }
@@ -296,6 +305,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         axis: _autoDetectAxis,
         axisInverted: _autoDetectAxisInverted,
         cooldown: cooldown,
+        quietTolerance: _autoDetectQuietTolerance,
+        quietPeriod: Duration(
+          milliseconds: (_autoDetectQuietDurationSeconds * 1000).round(),
+        ),
         onDepartureDetected: _onAutoDepartureDetected,
       );
       return;
@@ -549,6 +562,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                 'sensitivity': _autoDetectSensitivity,
                 'axis': _autoDetectAxis.name,
                 'axisInverted': _autoDetectAxisInverted,
+                'quietTolerance': _autoDetectQuietTolerance,
+                'quietDurationSeconds': _autoDetectQuietDurationSeconds,
               }
             : const {},
       );
@@ -1027,6 +1042,57 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                       setState(() => _autoDetectSensitivity = value),
                   onChangeEnd: (value) async {
                     await _motionSettings.setSensitivity(value);
+                    _syncMotionDetection();
+                  },
+                ),
+              ),
+              ListTile(
+                dense: true,
+                title: Text(
+                  'Tolerancja bezruchu: ±${_autoDetectQuietTolerance.toStringAsFixed(2)} m/s²',
+                ),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Pasmo wokół zera liczone jako postój — czujnik nigdy nie '
+                      'pokaże dokładnie 0, a hamowanie/szarpnięcie nie powinno '
+                      'liczyć się jako bezruch.',
+                      style: TextStyle(fontSize: 11, color: Colors.grey),
+                    ),
+                    Slider(
+                      min: MotionSettingsService.minQuietTolerance,
+                      max: MotionSettingsService.maxQuietTolerance,
+                      divisions: 25,
+                      value: _autoDetectQuietTolerance,
+                      label: _autoDetectQuietTolerance.toStringAsFixed(2),
+                      onChanged: (value) =>
+                          setState(() => _autoDetectQuietTolerance = value),
+                      onChangeEnd: (value) async {
+                        await _motionSettings.setQuietTolerance(value);
+                        _syncMotionDetection();
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              ListTile(
+                dense: true,
+                title: Text(
+                  'Wymagany bezruch przed uzbrojeniem: '
+                  '${_autoDetectQuietDurationSeconds.toStringAsFixed(1)} s',
+                ),
+                subtitle: Slider(
+                  min: MotionSettingsService.minQuietDurationSeconds,
+                  max: MotionSettingsService.maxQuietDurationSeconds,
+                  divisions: 8,
+                  value: _autoDetectQuietDurationSeconds,
+                  label: '${_autoDetectQuietDurationSeconds.toStringAsFixed(1)} s',
+                  onChanged: (value) => setState(
+                    () => _autoDetectQuietDurationSeconds = value,
+                  ),
+                  onChangeEnd: (value) async {
+                    await _motionSettings.setQuietDurationSeconds(value);
                     _syncMotionDetection();
                   },
                 ),

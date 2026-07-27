@@ -29,13 +29,24 @@ class MotionDetectionService {
   /// SzlakTravelTimeService) — dotychczasowa stała wartość.
   static const Duration defaultCooldown = Duration(seconds: 20);
 
-  /// Ile czasu odczyty muszą nieprzerwanie utrzymywać się poniżej progu,
-  /// zanim kolejny ciąg próbek powyżej progu w ogóle może się liczyć do
-  /// wykrycia — odrzuca szarpnięcie przy twardym hamowaniu tuż przed
-  /// zatrzymaniem (skład jeszcze się nie zatrzymał, więc nie było prawdziwego
-  /// bezruchu), nie odrzucając prawdziwego ruszenia (zawsze poprzedzonego
-  /// realnym postojem na stacji, znacznie dłuższym niż ten okres).
-  static const Duration defaultQuietPeriod = Duration(seconds: 2);
+  /// Ile czasu odczyty muszą nieprzerwanie utrzymywać się w paśmie
+  /// [defaultQuietTolerance] wokół zera, zanim kolejny ciąg próbek powyżej
+  /// progu w ogóle może się liczyć do wykrycia — odrzuca szarpnięcie przy
+  /// twardym hamowaniu tuż przed zatrzymaniem (skład jeszcze się nie
+  /// zatrzymał, więc nie było prawdziwego bezruchu), nie odrzucając
+  /// prawdziwego ruszenia (zawsze poprzedzonego realnym postojem na stacji,
+  /// znacznie dłuższym niż ten okres).
+  static const Duration defaultQuietPeriod = Duration(
+    milliseconds: 2500,
+  );
+
+  /// Pasmo wokół zera, w którym próbka liczy się jako bezruch (patrz
+  /// [defaultQuietPeriod]) — MUSI być pasmem wartości bezwzględnej, nie samym
+  /// porównaniem "< sensitivity": czujnik nigdy nie pokaże dokładnie 0, a
+  /// twarde hamowanie daje dużą wartość ZE ZNAKIEM PRZECIWNYM do ruszania,
+  /// która była błędnie liczona jako bezruch przy porównaniu bez wartości
+  /// bezwzględnej.
+  static const double defaultQuietTolerance = 0.10;
 
   bool get isActive => _sub != null;
 
@@ -68,6 +79,7 @@ class MotionDetectionService {
     bool axisInverted = false,
     Duration cooldown = defaultCooldown,
     Duration quietPeriod = defaultQuietPeriod,
+    double quietTolerance = defaultQuietTolerance,
   }) {
     if (_sub != null) return;
     _recentSamples.clear();
@@ -80,7 +92,14 @@ class MotionDetectionService {
         if (axisInverted && axis != MotionAxis.magnitude) value = -value;
 
         final now = DateTime.now();
-        if (value < sensitivity) {
+        // Bezruch = wartość bezwzględna w wąskim paśmie wokół zera, NIE
+        // "< sensitivity" — sensitivity to (dużo szerszy) próg wykrycia
+        // odjazdu w jedną stronę, a twarde hamowanie/szarpnięcie daje dużą
+        // wartość ZE ZNAKIEM PRZECIWNYM, która przy porównaniu bez wartości
+        // bezwzględnej też wypadała poniżej sensitivity — błędnie licząc
+        // moment hamowania jako postój i uzbrajając wykrywanie, zanim skład
+        // faktycznie się zatrzymał.
+        if (value.abs() <= quietTolerance) {
           // Cisza — licz czas nieprzerwanego bezruchu; po przekroczeniu
           // [quietPeriod] uzbrój wykrywanie i trzymaj je uzbrojone przez całą
           // kolejną jazdę. CELOWO nie rozbrajamy tu ponownie przy każdej

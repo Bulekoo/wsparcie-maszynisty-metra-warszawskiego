@@ -30,11 +30,31 @@ class MotionSettingsService {
   static const _sensitivityKey = 'auto_detect_sensitivity';
   static const _axisKey = 'auto_detect_axis';
   static const _axisInvertedKey = 'auto_detect_axis_inverted';
+  static const _quietToleranceKey = 'auto_detect_quiet_tolerance';
+  static const _quietDurationSecondsKey = 'auto_detect_quiet_duration_seconds';
 
   static const double minSensitivity = 0.0;
   static const double maxSensitivity = 1.5;
   static const double defaultSensitivity = 0.4;
   static const MotionAxis defaultAxis = MotionAxis.magnitude;
+
+  /// Tolerancja "bezruchu" (patrz MotionDetectionService) — próbka liczy się
+  /// jako postój tylko gdy jej wartość bezwzględna mieści się w tym paśmie
+  /// wokół zera. Musi być pasmem, nie samym progiem czułości odjazdu — czujnik
+  /// nigdy nie pokaże dokładnie 0, a przy okazji twarde hamowanie daje DUŻĄ
+  /// wartość ZE ZNAKIEM PRZECIWNYM do ruszania, więc porównanie tylko
+  /// "< czułość" (bez wartości bezwzględnej) błędnie liczyło szarpnięcie przy
+  /// hamowaniu jako postój.
+  static const double minQuietTolerance = 0.0;
+  static const double maxQuietTolerance = 0.5;
+  static const double defaultQuietTolerance = 0.10;
+
+  /// Ile sekund nieprzerwanego bezruchu (w paśmie [quietTolerance]) wymagane
+  /// jest, zanim kolejny ciąg próbek nad progiem czułości w ogóle może się
+  /// liczyć do wykrycia odjazdu — patrz MotionDetectionService.defaultQuietPeriod.
+  static const double minQuietDurationSeconds = 1.0;
+  static const double maxQuietDurationSeconds = 5.0;
+  static const double defaultQuietDurationSeconds = 2.5;
 
   Future<bool> isEnabled() async {
     final prefs = await SharedPreferences.getInstance();
@@ -80,5 +100,34 @@ class MotionSettingsService {
   Future<void> setAxisInverted(bool value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_axisInvertedKey, value);
+  }
+
+  Future<double> getQuietTolerance() async {
+    final prefs = await SharedPreferences.getInstance();
+    final value = prefs.getDouble(_quietToleranceKey) ?? defaultQuietTolerance;
+    return value.clamp(minQuietTolerance, maxQuietTolerance);
+  }
+
+  Future<void> setQuietTolerance(double value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(
+      _quietToleranceKey,
+      value.clamp(minQuietTolerance, maxQuietTolerance),
+    );
+  }
+
+  Future<double> getQuietDurationSeconds() async {
+    final prefs = await SharedPreferences.getInstance();
+    final value =
+        prefs.getDouble(_quietDurationSecondsKey) ?? defaultQuietDurationSeconds;
+    return value.clamp(minQuietDurationSeconds, maxQuietDurationSeconds);
+  }
+
+  Future<void> setQuietDurationSeconds(double value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(
+      _quietDurationSecondsKey,
+      value.clamp(minQuietDurationSeconds, maxQuietDurationSeconds),
+    );
   }
 }
