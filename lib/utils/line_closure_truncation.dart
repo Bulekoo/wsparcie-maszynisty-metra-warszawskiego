@@ -73,3 +73,29 @@ TrainRun applyLineClosureTruncation({
   }
   return result;
 }
+
+/// Czy [stationCode] leży ŚCIŚLE wewnątrz któregoś z [activeClosuresForLine]
+/// (czyli skład, który tam aktualnie stoi/jedzie, jest złapany W ŚRODKU
+/// zamkniętego odcinka, a nie tylko dojeżdża do niego z bezpiecznej strony —
+/// patrz [applyLineClosureTruncation]). Używane, żeby zatrzymać skład, który
+/// zamknięcie zastało już w trakcie jazdy przez ten odcinek, zamiast pozwolić
+/// mu jechać dalej do następnego (i tak już wyciętego z trasy) przystanku.
+bool isStationBlockedByClosures({
+  required String stationCode,
+  required List<LineClosure> activeClosuresForLine,
+  required List<Station> lineStations,
+}) {
+  if (activeClosuresForLine.isEmpty) return false;
+  final seqByCode = {for (final s in lineStations) s.code: s.sequence};
+  final stopSeq = seqByCode[stationCode];
+  if (stopSeq == null) return false;
+  for (final closure in activeClosuresForLine) {
+    final fromSeq = seqByCode[closure.fromStationCode];
+    final toSeq = seqByCode[closure.toStationCode];
+    if (fromSeq == null || toSeq == null) continue;
+    final loSeq = fromSeq < toSeq ? fromSeq : toSeq;
+    final hiSeq = fromSeq < toSeq ? toSeq : fromSeq;
+    if (stopSeq > loSeq && stopSeq < hiSeq) return true;
+  }
+  return false;
+}

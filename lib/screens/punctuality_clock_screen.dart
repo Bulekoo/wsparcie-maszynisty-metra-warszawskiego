@@ -140,6 +140,25 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       _selectedRun != null &&
       _selectedRun!.stopTimes.length != _rawSelectedRun!.stopTimes.length;
 
+  /// Czy skład stoi WEWNĄTRZ zamkniętego odcinka (zamknięcie zastało go już
+  /// w trakcie jazdy przez ten odcinek, nie dojeżdżał do niego z bezpiecznej
+  /// strony — patrz isStationBlockedByClosures). Musi wtedy stać na miejscu
+  /// do zakończenia zamknięcia, nie jechać dalej do (i tak już wyciętego z
+  /// trasy) kolejnego przystanku — blokuje auto-wykrywanie i ręczne
+  /// potwierdzenie odjazdu (patrz _applyAutoDetectMethod / _buildClockPanel).
+  bool get _isHeldByClosure {
+    final stop = _selectedStop;
+    final raw = _rawSelectedRun;
+    if (stop == null || raw == null || _activeClosures.isEmpty) return false;
+    final stations = _stationsCache[raw.lineId];
+    if (stations == null) return false;
+    return isStationBlockedByClosures(
+      stationCode: stop.stationCode,
+      activeClosuresForLine: _activeClosures,
+      lineStations: stations,
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -226,10 +245,12 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     final raw = _rawSelectedRun;
     if (raw == null) {
       if (mounted && _selectedRun != null) setState(() => _selectedRun = null);
+      _syncMotionDetection();
       return;
     }
     if (_activeClosures.isEmpty) {
       if (mounted && _selectedRun != raw) setState(() => _selectedRun = raw);
+      _syncMotionDetection();
       return;
     }
     final schedule = context.read<ScheduleProvider>();
@@ -237,6 +258,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     final line = matchingLines.isEmpty ? null : matchingLines.first;
     if (line == null) {
       if (mounted && _selectedRun != raw) setState(() => _selectedRun = raw);
+      _syncMotionDetection();
       return;
     }
     var stations = _stationsCache[raw.lineId];
@@ -253,6 +275,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       turnbackStationCodes: turnbackStationsForLine(line.name),
     );
     setState(() => _selectedRun = truncated);
+    // Nowo wyznaczone _isHeldByClosure (patrz getter) korzysta z tych samych
+    // stacji, które właśnie zostały wczytane/scache'owane wyżej — dopiero
+    // teraz odzwierciedla aktualny stan poprawnie.
+    _syncMotionDetection();
   }
 
   /// Sprawdza, czy odcinek między obecnie wybranym przystankiem a następnym
@@ -381,7 +407,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         stop == null ||
         run == null ||
         alreadyConfirmed ||
-        _calibrationModeActive) {
+        _calibrationModeActive ||
+        _isHeldByClosure) {
       return;
     }
 
@@ -904,7 +931,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             if (canUseExperimental) _buildAutoDetectPanel(),
             if (_selectedRun != null && _selectedStop != null)
               _buildContextStrip(_selectedRun!.stopTimes, schedule),
-            if (_isRouteTruncated) _buildRouteTruncatedNotice(schedule),
+            if (_isHeldByClosure)
+              _buildHeldByClosureNotice()
+            else if (_isRouteTruncated)
+              _buildRouteTruncatedNotice(schedule),
             const Divider(height: 1),
             if (_selectedRun == null)
               const Padding(
@@ -1594,6 +1624,53 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     );
   }
 
+  /// Baner "STÓJ" gdy [_isHeldByClosure] — skład zastało zamknięcie już w
+  /// trakcie jazdy przez zamknięty odcinek, więc zamiast skracać trasę
+  /// (patrz _buildRouteTruncatedNotice) trzeba stać w miejscu do jego
+  /// zakończenia. Auto-wykrywanie i ręczne potwierdzenie odjazdu są w tym
+  /// czasie zablokowane (patrz _applyAutoDetectMethod / _buildClockPanel).
+  Widget _buildHeldByClosureNotice() {
+    final closuresLabel = _activeClosures
+        .map((c) => '${c.fromStationCode}–${c.toStationCode}')
+        .join(', ');
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.red.withValues(alpha: 0.2),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.red, width: 2),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.dangerous, color: Colors.red, size: 22),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'STÓJ — nie ruszaj',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.red,
+                  ),
+                ),
+                Text(
+                  'Skład jest na zamkniętym odcinku ($closuresLabel) — czekaj '
+                  'na wznowienie ruchu na tym odcinku.',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// Krótka informacja pod paskiem kontekstu, gdy [_isRouteTruncated] — żeby
   /// maszynista wiedział, że lista przystanków kończy się wcześniej z powodu
   /// zamkniętego odcinka, a nie błędu rozkładu.
@@ -1775,7 +1852,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: _selectedStop != null ? _confirmDeparture : null,
+        onTap: _selectedStop != null && !_isHeldByClosure
+            ? _confirmDeparture
+            : null,
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
           decoration: BoxDecoration(
