@@ -32,6 +32,7 @@ class MotionSettingsService {
   static const _axisInvertedKey = 'auto_detect_axis_inverted';
   static const _quietToleranceKey = 'auto_detect_quiet_tolerance';
   static const _quietDurationSecondsKey = 'auto_detect_quiet_duration_seconds';
+  static const _minArmDelayFractionKey = 'auto_detect_min_arm_delay_fraction';
 
   static const double minSensitivity = 0.0;
   static const double maxSensitivity = 1.5;
@@ -55,6 +56,18 @@ class MotionSettingsService {
   static const double minQuietDurationSeconds = 1.0;
   static const double maxQuietDurationSeconds = 5.0;
   static const double defaultQuietDurationSeconds = 2.5;
+
+  /// Jaka część oczekiwanego czasu przejazdu szlaku (patrz SzlakTravelTimeService,
+  /// _resolveCooldown w punctuality_clock_screen.dart) musi minąć od
+  /// poprzedniego odjazdu, zanim wykrywanie w ogóle MOŻE się uzbroić — chroni
+  /// przed nieplanowanym postojem tuż w tunelu (np. sygnałowym) tuż po
+  /// odjeździe, fizycznie zbyt wcześnie na dotarcie do kolejnej stacji. Nie
+  /// chroni przed postojem bliżej/po oczekiwanym czasie — tego nie da się
+  /// odróżnić od prawdziwego przyjazdu bez pozycji GPS, niedostępnej pod
+  /// ziemią.
+  static const double minMinArmDelayFraction = 0.0;
+  static const double maxMinArmDelayFraction = 0.8;
+  static const double defaultMinArmDelayFraction = 0.4;
 
   Future<bool> isEnabled() async {
     final prefs = await SharedPreferences.getInstance();
@@ -128,6 +141,21 @@ class MotionSettingsService {
     await prefs.setDouble(
       _quietDurationSecondsKey,
       value.clamp(minQuietDurationSeconds, maxQuietDurationSeconds),
+    );
+  }
+
+  Future<double> getMinArmDelayFraction() async {
+    final prefs = await SharedPreferences.getInstance();
+    final value =
+        prefs.getDouble(_minArmDelayFractionKey) ?? defaultMinArmDelayFraction;
+    return value.clamp(minMinArmDelayFraction, maxMinArmDelayFraction);
+  }
+
+  Future<void> setMinArmDelayFraction(double value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(
+      _minArmDelayFractionKey,
+      value.clamp(minMinArmDelayFraction, maxMinArmDelayFraction),
     );
   }
 }

@@ -6,8 +6,11 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 
+import '../models/adaptive_motion_profile.dart';
+import '../models/fleet_train.dart';
 import '../models/motion_detection_event.dart';
 import '../providers/schedule_provider.dart';
+import '../services/adaptive_motion_profile_service.dart';
 import '../services/beacon_permission_service.dart';
 import '../services/motion_detection_event_sync_service.dart';
 import '../services/motion_settings_service.dart';
@@ -24,7 +27,7 @@ class AdminMotionMonitoringScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 2,
+      length: 3,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Monitoring auto-wykrywania odjazdu'),
@@ -32,10 +35,13 @@ class AdminMotionMonitoringScreen extends StatelessWidget {
             tabs: [
               Tab(text: 'Historia'),
               Tab(text: 'Na żywo'),
+              Tab(text: 'Modele'),
             ],
           ),
         ),
-        body: const TabBarView(children: [_HistoryTab(), _LiveTab()]),
+        body: const TabBarView(
+          children: [_HistoryTab(), _LiveTab(), _ModelProfilesTab()],
+        ),
       ),
     );
   }
@@ -455,6 +461,96 @@ class _BleLiveSectionState extends State<_BleLiveSection> {
             );
           }),
       ],
+    );
+  }
+}
+
+/// Podgląd nauczonych progów per model taboru (patrz AdaptiveMotionProfile)
+/// — pokazuje, ile próbek zebrano i jakie wartości z nich wynikają, żeby
+/// administrator widział co system "wie" o każdym modelu, zamiast ufać
+/// czarnej skrzynce. Nauka jest lokalna na TYM telefonie (patrz
+/// AdaptiveMotionProfileService), więc ten widok pokazuje stan tylko tego
+/// urządzenia.
+class _ModelProfilesTab extends StatefulWidget {
+  const _ModelProfilesTab();
+
+  @override
+  State<_ModelProfilesTab> createState() => _ModelProfilesTabState();
+}
+
+class _ModelProfilesTabState extends State<_ModelProfilesTab> {
+  final _service = AdaptiveMotionProfileService();
+  Map<String, AdaptiveMotionProfile> _profiles = {};
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final profiles = await _service.getAll();
+    if (!mounted) return;
+    setState(() {
+      _profiles = profiles;
+      _loading = false;
+    });
+  }
+
+  Future<void> _reset(String modelGroup) async {
+    await _service.reset(modelGroup);
+    await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        Text(
+          'System uczy się progów czułości/tolerancji bezruchu osobno dla '
+          'każdego modelu taboru — WYŁĄCZNIE z ręcznych potwierdzeń odjazdu, '
+          'lokalnie na tym telefonie. Poniżej ${AdaptiveMotionProfile.minTrustedSamples} '
+          'lub więcej próbek wartości zaczynają być używane zamiast '
+          'globalnych ustawień w panelu zegara punktualności.',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        for (final entry in FleetModelGroup.knownLabels.entries)
+          _buildModelCard(entry.key, entry.value),
+      ],
+    );
+  }
+
+  Widget _buildModelCard(String modelGroup, String label) {
+    final profile = _profiles[modelGroup];
+    final sampleCount = profile?.sampleCount ?? 0;
+    final trusted = profile?.isTrusted ?? false;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: ListTile(
+        title: Text(label),
+        subtitle: Text(
+          sampleCount == 0
+              ? 'Brak nauki — używane ustawienia globalne'
+              : trusted
+              ? 'Czułość ${profile!.derivedSensitivity.toStringAsFixed(2)} m/s² • '
+                    'Tolerancja bezruchu ±${profile.derivedQuietTolerance.toStringAsFixed(2)} m/s² '
+                    '($sampleCount próbek)'
+              : '$sampleCount z ${AdaptiveMotionProfile.minTrustedSamples} próbek — '
+                    'jeszcze za mało, używane ustawienia globalne',
+        ),
+        trailing: sampleCount == 0
+            ? null
+            : IconButton(
+                icon: const Icon(Icons.restore),
+                tooltip: 'Resetuj naukę dla tego modelu',
+                onPressed: () => _reset(modelGroup),
+              ),
+      ),
     );
   }
 }

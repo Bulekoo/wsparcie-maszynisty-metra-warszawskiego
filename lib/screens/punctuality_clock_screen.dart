@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../data/repositories/departure_confirmation_repository.dart';
+import '../data/repositories/fleet_repository.dart';
 import '../models/day_type.dart';
 import '../models/departure_confirmation.dart';
 import '../models/line_speed_restriction.dart';
@@ -20,6 +21,7 @@ import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/schedule_provider.dart';
 import '../providers/shift_provider.dart';
+import '../services/adaptive_motion_profile_service.dart';
 import '../services/app_notification_service.dart';
 import '../services/auto_detect_method_service.dart';
 import '../services/beacon_detection_service.dart';
@@ -60,6 +62,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   final _restrictionSync = LineSpeedRestrictionSyncService();
   final _pendingEventStore = PendingAutoEventStore();
   final _szlakTravelTimeService = SzlakTravelTimeService();
+  final _adaptiveMotionProfiles = AdaptiveMotionProfileService();
+  final _fleetRepo = FleetRepository();
   // Sesyjny cache czasów przejazdu per linia — odczytane raz z Firestore,
   // nie przy każdej zmianie przystanku (patrz _resolveCooldown). Zmiana przez
   // administratora zadziała po ponownym wejściu na ten ekran/zmianie linii.
@@ -85,6 +89,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       MotionSettingsService.defaultQuietTolerance;
   double _autoDetectQuietDurationSeconds =
       MotionSettingsService.defaultQuietDurationSeconds;
+  double _autoDetectMinArmDelayFraction =
+      MotionSettingsService.defaultMinArmDelayFraction;
   bool _calibrationModeActive = false;
   AutoDetectMethod _autoDetectMethod = AutoDetectMethodService.defaultMethod;
   // Powód, dla którego BLE akurat teraz nic nie nasłuchuje (np. brak
@@ -125,6 +131,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     final quietTolerance = await _motionSettings.getQuietTolerance();
     final quietDurationSeconds =
         await _motionSettings.getQuietDurationSeconds();
+    final minArmDelayFraction = await _motionSettings.getMinArmDelayFraction();
     if (!mounted) return;
     setState(() {
       _autoDetectEnabled = enabled;
@@ -133,6 +140,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       _autoDetectAxisInverted = axisInverted;
       _autoDetectQuietTolerance = quietTolerance;
       _autoDetectQuietDurationSeconds = quietDurationSeconds;
+      _autoDetectMinArmDelayFraction = minArmDelayFraction;
     });
     _syncMotionDetection();
   }
@@ -300,14 +308,47 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
           ? MotionDetectionService.defaultCooldown
           : await _resolveCooldown(line, run, stop);
       if (!mounted) return;
+
+      // Nauczony per model taboru profil (patrz AdaptiveMotionProfile) —
+      // nadpisuje globalną czułość/tolerancję TYLKO gdy ma już wystarczająco
+      // próbek, żeby mu zaufać; w przeciwnym razie (nowy model, brak nauki
+      // albo tryb "dowolny kierunek") zostają zwykłe ustawienia globalne,
+      // dokładnie tak jak dotychczas.
+      var sensitivity = _autoDetectSensitivity;
+      var quietTolerance = _autoDetectQuietTolerance;
+      if (_autoDetectAxis != MotionAxis.magnitude) {
+        final trainNumber = context.read<ShiftProvider>().currentTrainNumber;
+        if (trainNumber != null && trainNumber.isNotEmpty) {
+          final train = await _fleetRepo.findTrainByNumber(trainNumber);
+          if (!mounted) return;
+          if (train != null) {
+            final profile = await _adaptiveMotionProfiles.get(
+              train.modelGroup,
+            );
+            if (profile != null && profile.isTrusted) {
+              sensitivity = profile.derivedSensitivity;
+              quietTolerance = profile.derivedQuietTolerance;
+            }
+          }
+        }
+      }
+      if (!mounted) return;
+
       _motionService.start(
-        sensitivity: _autoDetectSensitivity,
+        sensitivity: sensitivity,
         axis: _autoDetectAxis,
         axisInverted: _autoDetectAxisInverted,
         cooldown: cooldown,
-        quietTolerance: _autoDetectQuietTolerance,
+        quietTolerance: quietTolerance,
         quietPeriod: Duration(
           milliseconds: (_autoDetectQuietDurationSeconds * 1000).round(),
+        ),
+        // Chroni przed nieplanowanym postojem tuż po odjeździe (np.
+        // sygnałowym w tunelu) — patrz MotionSettingsService.minArmDelayFraction.
+        minArmDelay: Duration(
+          milliseconds: (cooldown.inMilliseconds *
+                  _autoDetectMinArmDelayFraction)
+              .round(),
         ),
         onDepartureDetected: _onAutoDepartureDetected,
       );
@@ -494,6 +535,40 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     if (!auto && _calibrationModeActive) {
       _calibrationService.recordManualConfirmationSample();
       setState(() {});
+    }
+
+    // Ciągła nauka progów per model taboru (patrz AdaptiveMotionProfile) —
+    // tak samo WYŁĄCZNIE z ręcznych potwierdzeń, niezależnie od tego czy
+    // trwa właśnie jawna kalibracja. Musi się wydarzyć PRZED
+    // _syncMotionDetection() niżej, zanim _motionService zostanie
+    // zatrzymany/zrestartowany dla kolejnego przystanku i wyzeruje swoje
+    // bufory szczytu. Tylko dla akcelerometru na osi ze znakiem — magnitude
+    // nie ma kierunku, więc szczyt/podłoga szumu nie mają tu sensu (ta sama
+    // granica co w MotionCalibrationService).
+    if (!auto &&
+        _autoDetectMethod == AutoDetectMethod.accelerometer &&
+        _autoDetectAxis != MotionAxis.magnitude) {
+      final peak = _motionService.recentPeak;
+      final floor = _motionService.lastQuietFloorPeak;
+      final trainNumber = context.read<ShiftProvider>().currentTrainNumber;
+      if (peak != null &&
+          floor != null &&
+          trainNumber != null &&
+          trainNumber.isNotEmpty) {
+        unawaited(
+          _fleetRepo
+              .findTrainByNumber(trainNumber)
+              .then((train) {
+                if (train == null) return null;
+                return _adaptiveMotionProfiles.recordSample(
+                  train.modelGroup,
+                  departurePeak: peak,
+                  quietFloorPeak: floor,
+                );
+              })
+              .catchError((_) {}),
+        );
+      }
     }
 
     // Jeśli to ręczne potwierdzenie tego samego przystanku, dla którego
@@ -1095,6 +1170,39 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                     await _motionSettings.setQuietDurationSeconds(value);
                     _syncMotionDetection();
                   },
+                ),
+              ),
+              ListTile(
+                dense: true,
+                title: Text(
+                  'Blokada nieplanowanego postoju: '
+                  '${(_autoDetectMinArmDelayFraction * 100).round()}% czasu przejazdu szlaku',
+                ),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Wykrywanie nie uzbroi się, dopóki od ostatniego odjazdu '
+                      'nie minie ta część oczekiwanego czasu przejazdu — chroni '
+                      'przed nieplanowanym postojem tuż po odjeździe (np. '
+                      'sygnałowym w tunelu).',
+                      style: TextStyle(fontSize: 11, color: Colors.grey),
+                    ),
+                    Slider(
+                      min: MotionSettingsService.minMinArmDelayFraction,
+                      max: MotionSettingsService.maxMinArmDelayFraction,
+                      divisions: 16,
+                      value: _autoDetectMinArmDelayFraction,
+                      label: '${(_autoDetectMinArmDelayFraction * 100).round()}%',
+                      onChanged: (value) => setState(
+                        () => _autoDetectMinArmDelayFraction = value,
+                      ),
+                      onChangeEnd: (value) async {
+                        await _motionSettings.setMinArmDelayFraction(value);
+                        _syncMotionDetection();
+                      },
+                    ),
+                  ],
                 ),
               ),
               ListTile(

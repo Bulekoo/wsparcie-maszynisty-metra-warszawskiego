@@ -19,8 +19,25 @@ class MotionDetectionService {
   final List<double> _recentSamples = [];
   DateTime? _lastTrigger;
   DateTime? _quietSince;
+  DateTime? _startedAt;
   bool _armedForStreak = false;
   Duration _cooldown = defaultCooldown;
+  Duration _minArmDelay = Duration.zero;
+
+  // Krótki bufor szczytu — ta sama technika/okno co
+  // MotionCalibrationService._buffer — do ciągłej nauki progów per model
+  // taboru (patrz AdaptiveMotionProfileService), NIEZALEŻNIE od aktualnego
+  // sensitivity, żeby prawdziwy szczyt ruszenia był poprawny nawet zanim
+  // dany model zostanie nauczony.
+  final List<({DateTime time, double value})> _peakBuffer = [];
+  static const _peakBufferWindow = Duration(milliseconds: 2500);
+
+  // Szczyt wartości bezwzględnej w TRWAJĄCEJ ciszy — w chwili uzbrojenia
+  // zamrażamy go jako [lastQuietFloorPeak], czyli "jak głośny był ten
+  // konkretny postój" (drgania/bujanie w tunelu też się tu liczą, jeśli
+  // mieszczą się w paśmie ciszy).
+  double? _currentQuietRunPeak;
+  double? _lastQuietFloorPeak;
 
   static const _debounceSamples = 4;
 
@@ -49,6 +66,20 @@ class MotionDetectionService {
   static const double defaultQuietTolerance = 0.10;
 
   bool get isActive => _sub != null;
+
+  /// Szczyt (wartość bezwzględna) ze ostatnich ~2,5s — kandydat na próbkę
+  /// "szczytu ruszenia" do AdaptiveMotionProfileService, brany w chwili
+  /// ręcznego potwierdzenia odjazdu przez ekran wywołujący.
+  double? get recentPeak {
+    if (_peakBuffer.isEmpty) return null;
+    return _peakBuffer
+        .reduce((a, b) => a.value.abs() >= b.value.abs() ? a : b)
+        .value;
+  }
+
+  /// Szczyt szumu z ostatniego ZAKOŃCZONEGO (uzbrojonego) okresu ciszy —
+  /// kandydat na próbkę "poziomu szumu postoju" do AdaptiveMotionProfileService.
+  double? get lastQuietFloorPeak => _lastQuietFloorPeak;
 
   /// Wartość próbki brana pod uwagę przy progowaniu. [MotionAxis.magnitude]
   /// (`sqrt(x²+y²+z²)`) jest z definicji bez znaku — wektor nie ma
@@ -80,18 +111,28 @@ class MotionDetectionService {
     Duration cooldown = defaultCooldown,
     Duration quietPeriod = defaultQuietPeriod,
     double quietTolerance = defaultQuietTolerance,
+    Duration minArmDelay = Duration.zero,
   }) {
     if (_sub != null) return;
     _recentSamples.clear();
     _quietSince = null;
     _armedForStreak = false;
     _cooldown = cooldown;
+    _minArmDelay = minArmDelay;
+    _startedAt = DateTime.now();
+    _peakBuffer.clear();
+    _currentQuietRunPeak = null;
+    _lastQuietFloorPeak = null;
     _sub = userAccelerometerEventStream(samplingPeriod: SensorInterval.gameInterval).listen(
       (event) {
         var value = _sampleValue(event, axis);
         if (axisInverted && axis != MotionAxis.magnitude) value = -value;
 
         final now = DateTime.now();
+        _peakBuffer.add((time: now, value: value));
+        _peakBuffer.removeWhere(
+          (s) => now.difference(s.time) > _peakBufferWindow,
+        );
         // Bezruch = wartość bezwzględna w wąskim paśmie wokół zera, NIE
         // "< sensitivity" — sensitivity to (dużo szerszy) próg wykrycia
         // odjazdu w jedną stronę, a twarde hamowanie/szarpnięcie daje dużą
@@ -109,14 +150,27 @@ class MotionDetectionService {
           // (zwykły szum czujnika, nie do uniknięcia w realnych danych)
           // rozbrajałby wykrywanie aż do następnego przystanku, bo drugiej
           // takiej samej długiej ciszy już nie będzie, dopóki skład jedzie.
+          //
+          // [_minArmDelay] dodatkowo blokuje uzbrojenie, dopóki od startu
+          // nasłuchu (patrz [start]) nie minie skonfigurowana część
+          // oczekiwanego czasu przejazdu szlaku — zbyt wczesny postój (np.
+          // nieplanowany postój sygnałowy w tunelu, tuż po odjeździe) fizycznie
+          // nie może być jeszcze dotarciem do kolejnej stacji.
+          _currentQuietRunPeak = _currentQuietRunPeak == null
+              ? value.abs()
+              : max(_currentQuietRunPeak!, value.abs());
           _quietSince ??= now;
-          if (!_armedForStreak && now.difference(_quietSince!) >= quietPeriod) {
+          if (!_armedForStreak &&
+              now.difference(_quietSince!) >= quietPeriod &&
+              now.difference(_startedAt!) >= _minArmDelay) {
             _armedForStreak = true;
+            _lastQuietFloorPeak = _currentQuietRunPeak;
           }
           _recentSamples.clear();
           return;
         }
         _quietSince = null;
+        _currentQuietRunPeak = null;
 
         if (!_armedForStreak) return;
         _recentSamples.add(value);
@@ -126,7 +180,10 @@ class MotionDetectionService {
         if (_recentSamples.length < _debounceSamples) return;
         if (!_recentSamples.every((m) => m >= sensitivity)) return;
 
-        if (_lastTrigger != null && now.difference(_lastTrigger!) < _cooldown) return;
+        if (_lastTrigger != null && now.difference(_lastTrigger!) < _cooldown) {
+          _recentSamples.clear();
+          return;
+        }
         _lastTrigger = now;
         _recentSamples.clear();
         _armedForStreak = false;
@@ -146,6 +203,9 @@ class MotionDetectionService {
     _recentSamples.clear();
     _quietSince = null;
     _armedForStreak = false;
+    _peakBuffer.clear();
+    _currentQuietRunPeak = null;
+    _lastQuietFloorPeak = null;
   }
 
   void dispose() => stop();
