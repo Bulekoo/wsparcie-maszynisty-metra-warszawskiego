@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/crew_roster.dart';
+import '../models/line_closure.dart';
 import '../models/line_speed_restriction.dart';
 import '../models/machinist_authorization.dart';
 import '../models/shift.dart';
@@ -13,6 +14,7 @@ import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/checklist_provider.dart';
 import '../providers/directory_provider.dart';
+import '../providers/line_closure_provider.dart';
 import '../providers/line_speed_restriction_provider.dart';
 import '../providers/shift_provider.dart';
 import '../services/admin_service.dart';
@@ -33,6 +35,7 @@ import 'duty_roster_screen.dart';
 import 'incident_form_screen.dart';
 import 'incident_list_screen.dart';
 import 'instructor_reports_screen.dart';
+import 'line_closures_screen.dart';
 import 'line_speed_restrictions_screen.dart';
 import 'my_authorizations_screen.dart';
 import 'my_shifts_screen.dart';
@@ -101,6 +104,7 @@ class _HomeScreenState extends State<HomeScreen> {
     // jest tanie.
     final lineName = context.read<ShiftProvider>().activeShift?.lineName;
     context.read<LineSpeedRestrictionProvider>().watchLine(lineName);
+    context.read<LineClosureProvider>().watchLine(lineName);
   }
 
   /// Sprawdza WŁASNE autoryzacje względem progu ostrzeżenia ustawionego przez
@@ -570,6 +574,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final auth = context.watch<AuthProvider>();
     final shiftProvider = context.watch<ShiftProvider>();
     final restrictionProvider = context.watch<LineSpeedRestrictionProvider>();
+    final closureProvider = context.watch<LineClosureProvider>();
     final appUser = auth.appUser;
     final canSeeReports =
         appUser != null &&
@@ -667,6 +672,8 @@ class _HomeScreenState extends State<HomeScreen> {
           if (_handover != null && appUser != null)
             _buildHandoverBanner(context, appUser),
           _buildShiftBanner(context, activeShift, shiftProvider),
+          if (closureProvider.activeClosures.isNotEmpty)
+            _buildActiveClosuresBanner(context, closureProvider.activeClosures),
           if (restrictionProvider.activeRestrictions.isNotEmpty)
             _buildActiveRestrictionsBanner(
               context,
@@ -736,6 +743,17 @@ class _HomeScreenState extends State<HomeScreen> {
                     context,
                     MaterialPageRoute(
                       builder: (_) => const LineSpeedRestrictionsScreen(),
+                    ),
+                  ),
+                ),
+                _HomeTile(
+                  icon: Icons.block,
+                  label: 'Zamknięcia odcinków',
+                  color: Colors.red,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const LineClosuresScreen(),
                     ),
                   ),
                 ),
@@ -1093,6 +1111,54 @@ class _HomeScreenState extends State<HomeScreen> {
                   _endShift(shiftProvider);
                 },
                 child: const Text('Zakończ służbę'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActiveClosuresBanner(
+    BuildContext context,
+    List<LineClosure> closures,
+  ) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.red.withValues(alpha: 0.15),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.red),
+      ),
+      child: InkWell(
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const LineClosuresScreen()),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(Icons.block, color: Colors.red),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Zamknięty odcinek — rozjazd ruchu',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.red,
+                    ),
+                  ),
+                  for (final c in closures)
+                    Text(
+                      '${c.fromStationCode}–${c.toStationCode}'
+                      '${c.reason.isNotEmpty ? ' · ${c.reason}' : ''}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                ],
               ),
             ),
           ],

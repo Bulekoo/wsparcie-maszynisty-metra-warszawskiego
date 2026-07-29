@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../data/repositories/departure_confirmation_repository.dart';
 import '../data/repositories/schedule_repository.dart';
 import '../models/day_type.dart';
+import '../models/line_closure.dart';
 import '../models/metro_line.dart';
 import '../models/obieg_type.dart';
 import '../models/run_confirmation.dart';
@@ -15,6 +16,7 @@ import '../models/train_run.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/schedule_provider.dart';
+import '../services/line_closure_sync_service.dart';
 import '../services/run_confirmation_sync_service.dart';
 import '../services/train_order_swap_sync_service.dart';
 import '../utils/station_direction.dart';
@@ -78,6 +80,7 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
   final _scheduleRepository = ScheduleRepository();
   final _syncService = RunConfirmationSyncService();
   final _swapSyncService = TrainOrderSwapSyncService();
+  final _closureSync = LineClosureSyncService();
 
   int? _lineId;
   String? _lineName;
@@ -85,10 +88,12 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
   List<TrainRun> _candidateRuns = [];
   List<RunConfirmation> _confirmations = [];
   List<TrainOrderSwap> _swaps = [];
+  List<LineClosure> _closures = [];
   bool _isLoading = false;
   Timer? _tickTimer;
   StreamSubscription<List<RunConfirmation>>? _confirmationsSub;
   StreamSubscription<List<TrainOrderSwap>>? _swapsSub;
+  StreamSubscription<List<LineClosure>>? _closuresSub;
   DateTime _now = DateTime.now();
 
   /// Numer obiegu wybranego jako pierwszy do zamiany kolejności — czekamy na
@@ -117,6 +122,7 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
     _tickTimer?.cancel();
     _confirmationsSub?.cancel();
     _swapsSub?.cancel();
+    _closuresSub?.cancel();
     super.dispose();
   }
 
@@ -163,6 +169,14 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
         .listen((swaps) {
       if (!mounted) return;
       setState(() => _swaps = swaps);
+    }, onError: (_) {});
+
+    await _closuresSub?.cancel();
+    _closuresSub = _closureSync.watchActiveForLine(line.name).listen((
+      closures,
+    ) {
+      if (!mounted) return;
+      setState(() => _closures = closures);
     }, onError: (_) {});
   }
 
@@ -864,6 +878,35 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
           ),
         );
 
+    // Zamknięte odcinki (patrz LineClosure) — czerwony pasek NAD podstawowym
+    // torem, tylko dla tej części zamknięcia, która mieści się w TYM
+    // wierszu (przy podziale na wiele wierszy każdy rysuje tylko swoją
+    // część, patrz _splitStationsIntoRows). Blokuje OBA kierunki, więc pasek
+    // na obu torach.
+    final closureBars = <Widget>[];
+    for (final closure in _closures) {
+      final fromIdx = _stations.indexWhere((s) => s.code == closure.fromStationCode);
+      final toIdx = _stations.indexWhere((s) => s.code == closure.toStationCode);
+      if (fromIdx == -1 || toIdx == -1) continue;
+      final closureLo = fromIdx < toIdx ? fromIdx : toIdx;
+      final closureHi = fromIdx < toIdx ? toIdx : fromIdx;
+      final overlapLo = closureLo > lo ? closureLo : lo;
+      final overlapHi = closureHi < hi ? closureHi : hi;
+      if (overlapLo >= overlapHi) continue;
+      final left = 20 + (overlapLo - lo) * _stationSpacing;
+      final barWidth = (overlapHi - overlapLo) * _stationSpacing;
+      for (final trackY in [topTrackY, bottomTrackY]) {
+        closureBars.add(
+          Positioned(
+            left: left,
+            top: trackY - 1,
+            width: barWidth,
+            child: Container(height: 4, color: Colors.red),
+          ),
+        );
+      }
+    }
+
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: SizedBox(
@@ -883,6 +926,7 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
               top: bottomTrackY,
               child: Container(height: 2, color: outline),
             ),
+            ...closureBars,
             for (var local = 0; local < stationIndices.length; local++) ...[
               Positioned(
                 left: 20 + local * _stationSpacing - _stationSquareSize / 2,

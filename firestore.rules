@@ -225,5 +225,18 @@ service cloud.firestore {
       allow update: if isInstruktorOrAdmin();
       allow delete: if isAdmin();
     }
+
+    // Zamknięty odcinek linii (np. wypadek z pasażerem dzielący ruch na dwie
+    // pętle) — w odróżnieniu od line_speed_restrictions zgłasza WYŁĄCZNIE
+    // instruktor/administrator, bez stanu "pending" dla innych ról.
+    match /line_closures/{docId} {
+      allow read: if isApproved();
+      allow create: if isApproved()
+                    && isInstruktorOrAdmin()
+                    && request.resource.data.createdByUid == request.auth.uid
+                    && request.resource.data.status == 'active';
+      allow update: if isInstruktorOrAdmin();
+      allow delete: if isAdmin();
+    }
   }
 }

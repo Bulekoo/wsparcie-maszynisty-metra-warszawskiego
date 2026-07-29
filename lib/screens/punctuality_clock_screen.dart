@@ -6,14 +6,17 @@ import 'package:provider/provider.dart';
 
 import '../data/repositories/departure_confirmation_repository.dart';
 import '../data/repositories/fleet_repository.dart';
+import '../data/repositories/schedule_repository.dart';
 import '../models/day_type.dart';
 import '../models/departure_confirmation.dart';
+import '../models/line_closure.dart';
 import '../models/line_speed_restriction.dart';
 import '../models/metro_line.dart';
 import '../models/motion_detection_event.dart';
 import '../models/obieg_type.dart';
 import '../models/run_confirmation.dart';
 import '../models/shift.dart';
+import '../models/station.dart';
 import '../models/stop_time.dart';
 import '../models/szlak_travel_times.dart';
 import '../models/train_run.dart';
@@ -27,6 +30,7 @@ import '../services/auto_detect_method_service.dart';
 import '../services/beacon_detection_service.dart';
 import '../services/beacon_permission_service.dart';
 import '../services/beacon_registry_sync_service.dart';
+import '../services/line_closure_sync_service.dart';
 import '../services/line_speed_restriction_sync_service.dart';
 import '../services/motion_calibration_service.dart';
 import '../services/motion_detection_event_sync_service.dart';
@@ -36,8 +40,10 @@ import '../services/motion_settings_service.dart';
 import '../services/pending_auto_event_store.dart';
 import '../services/run_confirmation_sync_service.dart';
 import '../services/szlak_travel_time_service.dart';
+import '../utils/line_closure_truncation.dart';
 import '../utils/station_direction.dart';
 import '../utils/train_run_stops.dart';
+import '../utils/turnback_stations.dart';
 import 'start_shift_screen.dart';
 
 class PunctualityClockScreen extends StatefulWidget {
@@ -64,6 +70,13 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   final _szlakTravelTimeService = SzlakTravelTimeService();
   final _adaptiveMotionProfiles = AdaptiveMotionProfileService();
   final _fleetRepo = FleetRepository();
+  final _closureSync = LineClosureSyncService();
+  final _scheduleRepository = ScheduleRepository();
+  // Kanoniczna, pełna lista stacji per linia (wg Station.sequence) — do
+  // wyliczania skrócenia kursu po zamknięciu odcinka (patrz
+  // _recomputeSelectedRun/line_closure_truncation.dart). Odczytana raz,
+  // tak samo jak _szlakCache.
+  final Map<int, List<Station>> _stationsCache = {};
   // Sesyjny cache czasów przejazdu per linia — odczytane raz z Firestore,
   // nie przy każdej zmianie przystanku (patrz _resolveCooldown). Zmiana przez
   // administratora zadziała po ponownym wejściu na ten ekran/zmianie linii.
@@ -71,6 +84,16 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
 
   Timer? _timer;
   DateTime _now = DateTime.now();
+  // Prawdziwie wybrany kurs (z rozkładu, nigdy skracany bezpośrednio) —
+  // wszystkie miejsca wybierające kurs (auto-wybór, przejście do kolejnego
+  // kursu, ręczny wybór) przypisują TUTAJ, nigdy do [_selectedRun]. Dzięki
+  // temu przywrócenie pełnej trasy po zakończeniu zamknięcia odcinka jest
+  // automatyczne — nie trzeba pamiętać oryginału osobno.
+  TrainRun? _rawSelectedRun;
+  // Wyświetlany/używany kurs — [_rawSelectedRun] po ewentualnym skróceniu do
+  // najbliższej stacji z nawrotem (patrz _recomputeSelectedRun,
+  // line_closure_truncation.dart). Cała reszta ekranu (lista przystanków,
+  // pasek kontekstu, potwierdzanie odjazdu) czyta WYŁĄCZNIE stąd.
   TrainRun? _selectedRun;
   StopTime? _selectedStop;
   Map<int, DepartureConfirmation> _confirmations = {};
@@ -105,6 +128,17 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   // samym przystanku powiadamiało tylko raz — czyszczone przy każdej zmianie
   // kursu razem z _pendingAutoEventDocId.
   final Set<String> _notifiedRestrictionKeys = {};
+
+  StreamSubscription<List<LineClosure>>? _closuresSub;
+  List<LineClosure> _activeClosures = const [];
+
+  /// Czy [_selectedRun] jest skrócony względem [_rawSelectedRun] — do
+  /// pokazania krótkiej informacji przy liście przystanków, żeby maszynista
+  /// wiedział, że to nie błąd rozkładu tylko zamknięty odcinek.
+  bool get _isRouteTruncated =>
+      _rawSelectedRun != null &&
+      _selectedRun != null &&
+      _selectedRun!.stopTimes.length != _rawSelectedRun!.stopTimes.length;
 
   @override
   void initState() {
@@ -152,6 +186,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     _calibrationService.dispose();
     _beaconService.dispose();
     _restrictionsSub?.cancel();
+    _closuresSub?.cancel();
     super.dispose();
   }
 
@@ -167,6 +202,57 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       setState(() => _activeRestrictions = restrictions);
       _checkUpcomingRestriction();
     });
+  }
+
+  /// Nasłuch aktywnych zamknięć odcinków na linii tej służby — na żywo, żeby
+  /// zgłoszone/zakończone przez instruktora zamknięcie od razu
+  /// skróciło/przywróciło wyświetlany kurs bez ponownego wejścia na zegar.
+  void _subscribeToClosures(String lineName) {
+    _closuresSub?.cancel();
+    _closuresSub = _closureSync.watchActiveForLine(lineName).listen((
+      closures,
+    ) {
+      if (!mounted) return;
+      setState(() => _activeClosures = closures);
+      unawaited(_recomputeSelectedRun());
+    });
+  }
+
+  /// Przelicza [_selectedRun] z [_rawSelectedRun] + [_activeClosures] (patrz
+  /// line_closure_truncation.dart) — jedyne miejsce, które ustawia
+  /// [_selectedRun]. Wywoływane po każdej zmianie [_rawSelectedRun] i po
+  /// każdej zmianie [_activeClosures].
+  Future<void> _recomputeSelectedRun() async {
+    final raw = _rawSelectedRun;
+    if (raw == null) {
+      if (mounted && _selectedRun != null) setState(() => _selectedRun = null);
+      return;
+    }
+    if (_activeClosures.isEmpty) {
+      if (mounted && _selectedRun != raw) setState(() => _selectedRun = raw);
+      return;
+    }
+    final schedule = context.read<ScheduleProvider>();
+    final matchingLines = schedule.lines.where((l) => l.id == raw.lineId);
+    final line = matchingLines.isEmpty ? null : matchingLines.first;
+    if (line == null) {
+      if (mounted && _selectedRun != raw) setState(() => _selectedRun = raw);
+      return;
+    }
+    var stations = _stationsCache[raw.lineId];
+    if (stations == null) {
+      stations = await _scheduleRepository.getStations(raw.lineId);
+      _stationsCache[raw.lineId] = stations;
+    }
+    // Stan mógł się zmienić w trakcie oczekiwania na stacje.
+    if (!mounted || _rawSelectedRun != raw) return;
+    final truncated = applyLineClosureTruncation(
+      run: raw,
+      activeClosuresForLine: _activeClosures,
+      lineStations: stations,
+      turnbackStationCodes: turnbackStationsForLine(line.name),
+    );
+    setState(() => _selectedRun = truncated);
   }
 
   /// Sprawdza, czy odcinek między obecnie wybranym przystankiem a następnym
@@ -472,12 +558,13 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     await schedule.selectObieg(obiegNumber);
     final autoRun = _autoSelectRun(schedule.runsForObieg);
     setState(() {
-      _selectedRun = autoRun;
+      _rawSelectedRun = autoRun;
       _selectedStop = null;
       _confirmations = {};
       _pendingAutoEventDocId = {};
       _notifiedRestrictionKeys.clear();
     });
+    unawaited(_recomputeSelectedRun());
     if (autoRun != null) {
       await _loadConfirmations(autoRun);
       final autoRunLines = schedule.lines.where((l) => l.id == autoRun.lineId);
@@ -490,8 +577,11 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     // odjazdy potwierdzone przed wyjściem są jednak trwałe (Firestore/SQLite,
     // patrz [_confirmationRepo]), więc wracamy do stacji zaraz po ostatnim
     // potwierdzonym odjeździe zamiast każąc wybierać ją ponownie.
-    if (!mounted || _selectedRun != autoRun || autoRun == null) return;
-    final resumeStop = _resumeStopAfterConfirmations(autoRun, _confirmations);
+    if (!mounted || _rawSelectedRun != autoRun || autoRun == null) return;
+    final resumeStop = _resumeStopAfterConfirmations(
+      _selectedRun ?? autoRun,
+      _confirmations,
+    );
     if (resumeStop != null) {
       setState(() => _selectedStop = resumeStop);
       _syncMotionDetection();
@@ -504,7 +594,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     final confirmations = await _confirmationRepo.getConfirmationsForRun(
       run.id!,
     );
-    if (!mounted || run != _selectedRun) return;
+    if (!mounted || run != _rawSelectedRun) return;
     setState(() => _confirmations = confirmations);
   }
 
@@ -684,7 +774,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
 
       setState(() {
         if (nextRun != null) {
-          _selectedRun = nextRun;
+          _rawSelectedRun = nextRun;
           _selectedStop = nextRunFirstStop;
           _confirmations = {};
           _pendingAutoEventDocId = {};
@@ -695,6 +785,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         }
       });
       if (nextRun != null) {
+        unawaited(_recomputeSelectedRun());
         _loadConfirmations(nextRun);
         unawaited(_restorePendingAutoEvents(line, nextRun));
       }
@@ -787,6 +878,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         (_) => _applyShiftContext(activeShift),
       );
       _subscribeToRestrictions(activeShift.lineName);
+      _subscribeToClosures(activeShift.lineName);
     }
 
     // Gdy płachta z góry określiła linię, obieg I pociąg, pasek wyboru
@@ -812,6 +904,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             if (canUseExperimental) _buildAutoDetectPanel(),
             if (_selectedRun != null && _selectedStop != null)
               _buildContextStrip(_selectedRun!.stopTimes, schedule),
+            if (_isRouteTruncated) _buildRouteTruncatedNotice(schedule),
             const Divider(height: 1),
             if (_selectedRun == null)
               const Padding(
@@ -854,6 +947,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                           if (lineId == null) return;
                           await schedule.selectLine(lineId);
                           setState(() {
+                            _rawSelectedRun = null;
                             _selectedRun = null;
                             _selectedStop = null;
                             _confirmations = {};
@@ -887,6 +981,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                           if (dayType == null) return;
                           await schedule.selectDayType(dayType);
                           setState(() {
+                            _rawSelectedRun = null;
                             _selectedRun = null;
                             _selectedStop = null;
                             _confirmations = {};
@@ -946,7 +1041,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         itemCount: schedule.runsForObieg.length,
         itemBuilder: (context, index) {
           final run = schedule.runsForObieg[index];
-          final isSelected = run == _selectedRun;
+          final isSelected = run == _rawSelectedRun;
           final startLabel = run.stopTimes
               .firstWhere(
                 (s) => s.scheduledSeconds != null,
@@ -960,12 +1055,13 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
               selected: isSelected,
               onSelected: (_) {
                 setState(() {
-                  _selectedRun = run;
+                  _rawSelectedRun = run;
                   _selectedStop = null;
                   _confirmations = {};
                   _pendingAutoEventDocId = {};
                   _notifiedRestrictionKeys.clear();
                 });
+                unawaited(_recomputeSelectedRun());
                 _syncMotionDetection();
                 _loadConfirmations(run);
                 final runLines = schedule.lines.where(
@@ -1494,6 +1590,43 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             ),
           );
         }),
+      ),
+    );
+  }
+
+  /// Krótka informacja pod paskiem kontekstu, gdy [_isRouteTruncated] — żeby
+  /// maszynista wiedział, że lista przystanków kończy się wcześniej z powodu
+  /// zamkniętego odcinka, a nie błędu rozkładu.
+  Widget _buildRouteTruncatedNotice(ScheduleProvider schedule) {
+    final lastStop = _selectedRun!.stopTimes.isEmpty
+        ? null
+        : _selectedRun!.stopTimes.last;
+    final lastStopName = lastStop == null
+        ? '?'
+        : schedule.stationName(lastStop.stationCode);
+    final closuresLabel = _activeClosures
+        .map((c) => '${c.fromStationCode}–${c.toStationCode}')
+        .join(', ');
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.red.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.red),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.warning_amber, color: Colors.red, size: 18),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Kurs skrócony do $lastStopName — zamknięty odcinek $closuresLabel',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
       ),
     );
   }

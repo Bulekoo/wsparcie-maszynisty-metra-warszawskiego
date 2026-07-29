@@ -11,6 +11,7 @@ import 'providers/auth_provider.dart';
 import 'providers/checklist_provider.dart';
 import 'providers/directory_provider.dart';
 import 'providers/incident_provider.dart';
+import 'providers/line_closure_provider.dart';
 import 'providers/line_speed_restriction_provider.dart';
 import 'providers/roster_provider.dart';
 import 'providers/schedule_provider.dart';
@@ -79,6 +80,7 @@ class _MaszynistaAppState extends State<MaszynistaApp> with WidgetsBindingObserv
         ChangeNotifierProvider(create: (_) => RosterProvider()),
         ChangeNotifierProvider(create: (_) => ShiftProvider()),
         ChangeNotifierProvider(create: (_) => LineSpeedRestrictionProvider()),
+        ChangeNotifierProvider(create: (_) => LineClosureProvider()),
       ],
       child: MaterialApp(
         title: 'Maszynista Metra',
