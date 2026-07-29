@@ -136,6 +136,18 @@ class _LineClosuresScreenState extends State<LineClosuresScreen> {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return const Center(child: CircularProgressIndicator());
                 }
+                if (snapshot.hasError) {
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(
+                        'Błąd wczytywania zamknięć: ${snapshot.error}',
+                        style: const TextStyle(color: Colors.red),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  );
+                }
                 final closures = snapshot.data ?? [];
                 if (closures.isEmpty) {
                   return const Center(
