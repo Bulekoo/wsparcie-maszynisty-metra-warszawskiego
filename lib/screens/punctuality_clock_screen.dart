@@ -345,18 +345,55 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     );
   }
 
+  /// Minimalny/maksymalny czas oczekiwania na uzbrojenie auto-wykrywania dla
+  /// pierwszego przystanku kursu (patrz [_resolveCooldown]) — nawet gdy
+  /// rozkład mówi "już teraz" (skład spóźniony), obrót na stacji końcowej i
+  /// przejście maszynisty do drugiej kabiny fizycznie zajmują co najmniej
+  /// tyle czasu; górny limit chroni przed absurdalnie długą blokadą przy
+  /// błędnych/brakujących danych rozkładu.
+  static const _terminalMinArmDelaySeconds = 90;
+  static const _terminalMaxArmDelaySeconds = 600;
+
   /// Czas (w sekundach), zanim auto-wykrywanie może zareagować ponownie po
   /// odjeździe z poprzedniego przystanku — skonfigurowany przez administratora
   /// per szlak (patrz SzlakTravelTimeService), z powrotem do domyślnych 20s,
-  /// gdy administrator nie ustawił jeszcze wartości dla tego odcinka albo gdy
-  /// nie da się ustalić poprzedniego przystanku (pierwszy przystanek kursu).
-  Future<Duration> _resolveCooldown(
+  /// gdy administrator nie ustawił jeszcze wartości dla tego odcinka.
+  ///
+  /// Dla PIERWSZEGO przystanku kursu (previousRealStop == null) zwykły
+  /// międzyprzystankowy cooldown nie ma sensu — to albo początek służby, albo
+  /// (częściej) powrót po obrocie na stacji końcowej: skład wjeżdża w tory
+  /// odstawcze, maszynista bierze telefon do ręki i przechodzi z nim do
+  /// drugiej kabiny. Ten spacer sam w sobie wygląda dla akcelerometru jak
+  /// ruch składu i fałszywie wyzwalałby wykrycie, a normalny 2,5s próg ciszy
+  /// nie ma szans go przetrwać. [minArmDelay] w wyniku jest wtedy ustawiane
+  /// wprost na czas do zaplanowanego odjazdu TEGO kursu (z bezpiecznym
+  /// minimum/maksimum) zamiast standardowego ułamka cooldownu (patrz
+  /// MotionSettingsService.minArmDelayFraction) — cały ten dłuższy postój ma
+  /// być poza oknem, w którym cokolwiek może się uzbroić.
+  Future<({Duration cooldown, Duration? minArmDelay})> _resolveCooldown(
     MetroLine line,
     TrainRun run,
     StopTime stop,
   ) async {
     final previous = previousRealStop(run.stopTimes, stop.sequence);
-    if (previous == null) return MotionDetectionService.defaultCooldown;
+    if (previous == null) {
+      final startSeconds = run.startSeconds;
+      if (startSeconds == null) {
+        return (
+          cooldown: MotionDetectionService.defaultCooldown,
+          minArmDelay: null,
+        );
+      }
+      final serviceNow = _nowSeconds < 3 * 3600
+          ? _nowSeconds + 86400
+          : _nowSeconds;
+      final remaining = (startSeconds - serviceNow).clamp(
+        _terminalMinArmDelaySeconds,
+        _terminalMaxArmDelaySeconds,
+      );
+      final delay = Duration(seconds: remaining);
+      return (cooldown: delay, minArmDelay: delay);
+    }
     var times = _szlakCache[line.name];
     if (times == null) {
       times = await _szlakTravelTimeService.get(line.name);
@@ -368,9 +405,12 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         ? previous.stationCode
         : stop.stationCode;
     final seconds = times.secondsFrom(key);
-    return seconds != null
-        ? Duration(seconds: seconds)
-        : MotionDetectionService.defaultCooldown;
+    return (
+      cooldown: seconds != null
+          ? Duration(seconds: seconds)
+          : MotionDetectionService.defaultCooldown,
+      minArmDelay: null,
+    );
   }
 
   /// Uruchamia albo zatrzymuje nasłuchiwanie wybranej metody auto-wykrywania
@@ -417,10 +457,17 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     final line = matchingLines.isEmpty ? null : matchingLines.first;
 
     if (_autoDetectMethod == AutoDetectMethod.accelerometer) {
-      final cooldown = line == null
-          ? MotionDetectionService.defaultCooldown
-          : await _resolveCooldown(line, run, stop);
+      final ({Duration cooldown, Duration? minArmDelay}) resolved;
+      if (line == null) {
+        resolved = (
+          cooldown: MotionDetectionService.defaultCooldown,
+          minArmDelay: null,
+        );
+      } else {
+        resolved = await _resolveCooldown(line, run, stop);
+      }
       if (!mounted) return;
+      final cooldown = resolved.cooldown;
 
       // Nauczony per model taboru profil (patrz AdaptiveMotionProfile) —
       // nadpisuje globalną czułość/tolerancję TYLKO gdy ma już wystarczająco
@@ -458,11 +505,16 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         ),
         // Chroni przed nieplanowanym postojem tuż po odjeździe (np.
         // sygnałowym w tunelu) — patrz MotionSettingsService.minArmDelayFraction.
-        minArmDelay: Duration(
-          milliseconds: (cooldown.inMilliseconds *
-                  _autoDetectMinArmDelayFraction)
-              .round(),
-        ),
+        // Dla pierwszego przystanku kursu (obrót na stacji końcowej) [resolved]
+        // ma już gotowe, dużo dłuższe opóźnienie liczone wprost z rozkładu
+        // (patrz _resolveCooldown) — używane bez przemnażania przez ułamek.
+        minArmDelay:
+            resolved.minArmDelay ??
+            Duration(
+              milliseconds: (cooldown.inMilliseconds *
+                      _autoDetectMinArmDelayFraction)
+                  .round(),
+            ),
         onDepartureDetected: _onAutoDepartureDetected,
       );
       return;
@@ -501,7 +553,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       );
       return;
     }
-    final cooldown = await _resolveCooldown(line, run, stop);
+    final cooldown = (await _resolveCooldown(line, run, stop)).cooldown;
     if (!mounted) return;
     await _beaconService.start(
       matchIdentifier: entry.matchIdentifier,
