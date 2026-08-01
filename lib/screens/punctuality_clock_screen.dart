@@ -1495,38 +1495,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                   padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
                   child: Text(
                     'Orientacyjna prędkość: wybierz konkretną oś odniesienia powyżej '
-                    '(nie "dowolny kierunek"), żeby ją zobaczyć.',
+                    '(nie "dowolny kierunek"), żeby zobaczyć ją przy zegarze poniżej.',
                     style: TextStyle(fontSize: 11, color: Colors.orange),
-                  ),
-                )
-              else
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                  child: ValueListenableBuilder<double>(
-                    valueListenable: _speedService.velocityMps,
-                    builder: (context, mps, _) => Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Icon(Icons.speed, size: 16, color: Colors.grey),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Orientacyjna prędkość: ${(mps * 3.6).toStringAsFixed(0)} km/h',
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                              const Text(
-                                'Bardzo przybliżona wartość — dryfuje z czasem, zeruje się '
-                                'przy każdym potwierdzonym odjeździe.',
-                                style: TextStyle(fontSize: 10, color: Colors.grey),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
                   ),
                 ),
               Padding(
@@ -1976,6 +1946,35 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     );
   }
 
+  /// Prędkościomierz w tym samym miejscu/stylu co [_doorSideIndicator] — patrz
+  /// [_buildClockPanel], gdzie zajmuje ten z dwóch bocznych slotów, który NIE
+  /// pokazuje aktualnie strony drzwi (żeby nigdy nie kolidować z nią wizualnie).
+  Widget _speedIndicator() {
+    return ValueListenableBuilder<double>(
+      valueListenable: _speedService.velocityMps,
+      builder: (context, mps, _) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.speed, size: 22, color: Colors.blueGrey),
+          const SizedBox(height: 2),
+          Text(
+            (mps * 3.6).toStringAsFixed(0),
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.bold,
+              color: Colors.blueGrey,
+            ),
+          ),
+          const Text(
+            'km/h',
+            style: TextStyle(fontSize: 9, color: Colors.blueGrey),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _doorSideChangeWarning() {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -2018,6 +2017,18 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         doorSide != null &&
         previousDoorSide != null &&
         doorSide != previousDoorSide;
+    final showSpeed =
+        _autoDetectEnabled &&
+        _autoDetectMethod == AutoDetectMethod.accelerometer &&
+        _autoDetectAxis != MotionAxis.magnitude;
+    // Prędkościomierz zawsze po PRZECIWNEJ stronie niż ikona drzwi — a gdy
+    // linia nie ma jeszcze ustalonej strony drzwi (patrz doorSideForStation,
+    // na razie tylko M1), domyślnie prawa, żeby zawsze był jeden, stały slot.
+    final speedSide = doorSide == DoorSide.left
+        ? DoorSide.right
+        : doorSide == DoorSide.right
+        ? DoorSide.left
+        : DoorSide.right;
 
     // Cały baner (nie tylko przycisk w środku) potwierdza odjazd po
     // dotknięciu — więcej powierzchni trafienia w ruszającej się kabinie niż
@@ -2040,12 +2051,16 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             children: [
               // Wykorzystujemy puste marginesy po bokach wyśrodkowanej treści
               // zegara, żeby pokazać stronę otwarcia drzwi na aktualnym
-              // przystanku (patrz doorSideForStation) — na razie tylko M1.
+              // przystanku (patrz doorSideForStation) — na razie tylko M1 —
+              // i, po przeciwnej stronie, orientacyjną prędkość (patrz
+              // showSpeed/speedSide wyżej).
               SizedBox(
                 width: 52,
                 child: doorSide == DoorSide.left
                     ? _doorSideIndicator(DoorSide.left)
-                    : null,
+                    : (showSpeed && speedSide == DoorSide.left
+                          ? _speedIndicator()
+                          : null),
               ),
               Expanded(
                 child: Column(
@@ -2115,7 +2130,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                 width: 52,
                 child: doorSide == DoorSide.right
                     ? _doorSideIndicator(DoorSide.right)
-                    : null,
+                    : (showSpeed && speedSide == DoorSide.right
+                          ? _speedIndicator()
+                          : null),
               ),
             ],
           ),
