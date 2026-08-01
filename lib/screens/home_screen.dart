@@ -103,8 +103,11 @@ class _HomeScreenState extends State<HomeScreen> {
     // odpalanie tego (przy każdej zmianie ShiftProvider, nie tylko linii)
     // jest tanie.
     final lineName = context.read<ShiftProvider>().activeShift?.lineName;
-    context.read<LineSpeedRestrictionProvider>().watchLine(lineName);
-    context.read<LineClosureProvider>().watchLine(lineName);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      context.read<LineSpeedRestrictionProvider>().watchLine(lineName);
+      context.read<LineClosureProvider>().watchLine(lineName);
+    });
   }
 
   /// Sprawdza WŁASNE autoryzacje względem progu ostrzeżenia ustawionego przez
