@@ -33,6 +33,8 @@ class MotionSettingsService {
   static const _quietToleranceKey = 'auto_detect_quiet_tolerance';
   static const _quietDurationSecondsKey = 'auto_detect_quiet_duration_seconds';
   static const _minArmDelayFractionKey = 'auto_detect_min_arm_delay_fraction';
+  static const _minSustainedMotionSecondsKey =
+      'auto_detect_min_sustained_motion_seconds';
 
   static const double minSensitivity = 0.0;
   static const double maxSensitivity = 1.5;
@@ -68,6 +70,15 @@ class MotionSettingsService {
   static const double minMinArmDelayFraction = 0.0;
   static const double maxMinArmDelayFraction = 0.8;
   static const double defaultMinArmDelayFraction = 0.4;
+
+  /// Ile sekund odczyty muszą NIEPRZERWANIE utrzymywać się powyżej progu
+  /// czułości, zanim to w ogóle liczy się jako potencjalny odjazd — patrz
+  /// MotionDetectionService.defaultMinSustainedMotion. Odróżnia krótki
+  /// mechaniczny wstrząs (np. zamknięcie drzwi w Alstomach) od prawdziwego,
+  /// utrzymującego się przyspieszania składu.
+  static const double minMinSustainedMotionSeconds = 0.1;
+  static const double maxMinSustainedMotionSeconds = 1.5;
+  static const double defaultMinSustainedMotionSeconds = 0.4;
 
   Future<bool> isEnabled() async {
     final prefs = await SharedPreferences.getInstance();
@@ -156,6 +167,25 @@ class MotionSettingsService {
     await prefs.setDouble(
       _minArmDelayFractionKey,
       value.clamp(minMinArmDelayFraction, maxMinArmDelayFraction),
+    );
+  }
+
+  Future<double> getMinSustainedMotionSeconds() async {
+    final prefs = await SharedPreferences.getInstance();
+    final value =
+        prefs.getDouble(_minSustainedMotionSecondsKey) ??
+        defaultMinSustainedMotionSeconds;
+    return value.clamp(
+      minMinSustainedMotionSeconds,
+      maxMinSustainedMotionSeconds,
+    );
+  }
+
+  Future<void> setMinSustainedMotionSeconds(double value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(
+      _minSustainedMotionSecondsKey,
+      value.clamp(minMinSustainedMotionSeconds, maxMinSustainedMotionSeconds),
     );
   }
 }

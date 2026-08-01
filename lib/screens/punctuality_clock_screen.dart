@@ -114,6 +114,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       MotionSettingsService.defaultQuietDurationSeconds;
   double _autoDetectMinArmDelayFraction =
       MotionSettingsService.defaultMinArmDelayFraction;
+  double _autoDetectMinSustainedMotionSeconds =
+      MotionSettingsService.defaultMinSustainedMotionSeconds;
   bool _calibrationModeActive = false;
   AutoDetectMethod _autoDetectMethod = AutoDetectMethodService.defaultMethod;
   // Powód, dla którego BLE akurat teraz nic nie nasłuchuje (np. brak
@@ -185,6 +187,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     final quietDurationSeconds =
         await _motionSettings.getQuietDurationSeconds();
     final minArmDelayFraction = await _motionSettings.getMinArmDelayFraction();
+    final minSustainedMotionSeconds = await _motionSettings
+        .getMinSustainedMotionSeconds();
     if (!mounted) return;
     setState(() {
       _autoDetectEnabled = enabled;
@@ -194,6 +198,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       _autoDetectQuietTolerance = quietTolerance;
       _autoDetectQuietDurationSeconds = quietDurationSeconds;
       _autoDetectMinArmDelayFraction = minArmDelayFraction;
+      _autoDetectMinSustainedMotionSeconds = minSustainedMotionSeconds;
     });
     _syncMotionDetection();
   }
@@ -515,6 +520,12 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                       _autoDetectMinArmDelayFraction)
                   .round(),
             ),
+        // Odróżnia krótki mechaniczny wstrząs (np. zamknięcie drzwi w
+        // Alstomach) od prawdziwego, utrzymującego się przyspieszania
+        // składu — patrz MotionSettingsService.minSustainedMotionSeconds.
+        minSustainedMotion: Duration(
+          milliseconds: (_autoDetectMinSustainedMotionSeconds * 1000).round(),
+        ),
         onDepartureDetected: _onAutoDepartureDetected,
       );
       return;
@@ -808,6 +819,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                 'axisInverted': _autoDetectAxisInverted,
                 'quietTolerance': _autoDetectQuietTolerance,
                 'quietDurationSeconds': _autoDetectQuietDurationSeconds,
+                'minSustainedMotionSeconds':
+                    _autoDetectMinSustainedMotionSeconds,
               }
             : const {},
       );
@@ -1348,6 +1361,41 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                     await _motionSettings.setQuietDurationSeconds(value);
                     _syncMotionDetection();
                   },
+                ),
+              ),
+              ListTile(
+                dense: true,
+                title: Text(
+                  'Wymagany czas nieprzerwanego ruchu: '
+                  '${_autoDetectMinSustainedMotionSeconds.toStringAsFixed(1)} s',
+                ),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Chroni przed krótkim mechanicznym wstrząsem (np. '
+                      'zamknięciem drzwi) branym za odjazd — prawdziwe '
+                      'ruszenie musi utrzymać się nieprzerwanie przez ten czas.',
+                      style: TextStyle(fontSize: 11, color: Colors.grey),
+                    ),
+                    Slider(
+                      min: MotionSettingsService.minMinSustainedMotionSeconds,
+                      max: MotionSettingsService.maxMinSustainedMotionSeconds,
+                      divisions: 14,
+                      value: _autoDetectMinSustainedMotionSeconds,
+                      label:
+                          '${_autoDetectMinSustainedMotionSeconds.toStringAsFixed(1)} s',
+                      onChanged: (value) => setState(
+                        () => _autoDetectMinSustainedMotionSeconds = value,
+                      ),
+                      onChangeEnd: (value) async {
+                        await _motionSettings.setMinSustainedMotionSeconds(
+                          value,
+                        );
+                        _syncMotionDetection();
+                      },
+                    ),
+                  ],
                 ),
               ),
               ListTile(

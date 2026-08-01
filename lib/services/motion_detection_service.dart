@@ -16,7 +16,7 @@ import 'motion_settings_service.dart';
 /// maszynistów.
 class MotionDetectionService {
   StreamSubscription<UserAccelerometerEvent>? _sub;
-  final List<double> _recentSamples = [];
+  DateTime? _aboveThresholdSince;
   DateTime? _lastTrigger;
   DateTime? _quietSince;
   DateTime? _startedAt;
@@ -39,7 +39,16 @@ class MotionDetectionService {
   double? _currentQuietRunPeak;
   double? _lastQuietFloorPeak;
 
-  static const _debounceSamples = 4;
+  /// Jak długo odczyty muszą NIEPRZERWANIE utrzymywać się powyżej progu
+  /// czułości, zanim w ogóle liczy się to jako potencjalny odjazd — patrz
+  /// [defaultMinSustainedMotion]. Zastąpiło wcześniejsze liczenie "4 kolejne
+  /// próbki" (przy 20ms próbkowania to raptem ~80ms) — realny, mierzony w
+  /// czasie próg jest niezależny od faktycznej częstotliwości dostarczania
+  /// próbek (może się wahać/dławić) i ma sensowną, dającą się dostroić
+  /// jednostkę.
+  static const Duration defaultMinSustainedMotion = Duration(
+    milliseconds: 400,
+  );
 
   /// Domyślny odstęp minimalny między kolejnymi wykryciami, gdy administrator
   /// nie skonfigurował jeszcze czasu przejazdu dla danego szlaku (patrz
@@ -112,9 +121,10 @@ class MotionDetectionService {
     Duration quietPeriod = defaultQuietPeriod,
     double quietTolerance = defaultQuietTolerance,
     Duration minArmDelay = Duration.zero,
+    Duration minSustainedMotion = defaultMinSustainedMotion,
   }) {
     if (_sub != null) return;
-    _recentSamples.clear();
+    _aboveThresholdSince = null;
     _quietSince = null;
     _armedForStreak = false;
     _cooldown = cooldown;
@@ -166,26 +176,32 @@ class MotionDetectionService {
             _armedForStreak = true;
             _lastQuietFloorPeak = _currentQuietRunPeak;
           }
-          _recentSamples.clear();
+          _aboveThresholdSince = null;
           return;
         }
         _quietSince = null;
         _currentQuietRunPeak = null;
 
         if (!_armedForStreak) return;
-        _recentSamples.add(value);
-        if (_recentSamples.length > _debounceSamples) {
-          _recentSamples.removeAt(0);
+        if (value < sensitivity) {
+          // Poniżej progu (ale nie cisza — np. szarpnięcie w przeciwną
+          // stronę albo powrót do zera po krótkim impulsie) — przerywa
+          // NIEPRZERWANY ciąg, dokładnie jak dawniejsze czyszczenie okna
+          // próbek. Chwilowy mechaniczny wstrząs (np. zamknięcie drzwi w
+          // Alstomach) zwykle wraca poniżej progu w ułamku sekundy, więc
+          // nigdy nie utrzyma się nieprzerwanie przez [minSustainedMotion].
+          _aboveThresholdSince = null;
+          return;
         }
-        if (_recentSamples.length < _debounceSamples) return;
-        if (!_recentSamples.every((m) => m >= sensitivity)) return;
+        _aboveThresholdSince ??= now;
+        if (now.difference(_aboveThresholdSince!) < minSustainedMotion) return;
 
         if (_lastTrigger != null && now.difference(_lastTrigger!) < _cooldown) {
-          _recentSamples.clear();
+          _aboveThresholdSince = null;
           return;
         }
         _lastTrigger = now;
-        _recentSamples.clear();
+        _aboveThresholdSince = null;
         _armedForStreak = false;
         onDepartureDetected();
       },
@@ -200,7 +216,7 @@ class MotionDetectionService {
   void stop() {
     _sub?.cancel();
     _sub = null;
-    _recentSamples.clear();
+    _aboveThresholdSince = null;
     _quietSince = null;
     _armedForStreak = false;
     _peakBuffer.clear();
