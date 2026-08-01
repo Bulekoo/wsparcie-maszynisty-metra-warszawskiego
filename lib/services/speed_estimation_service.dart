@@ -1,0 +1,89 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:sensors_plus/sensors_plus.dart';
+
+import 'motion_settings_service.dart';
+
+/// Orientacyjna prędkość z podwójnego całkowania przyspieszenia liniowego
+/// z akcelerometru (bez GPS — pod ziemią i tak nie działa, patrz
+/// MotionDetectionService). To CELOWO nie jest dokładny pomiar: bez
+/// zewnętrznej korekty (GPS/koło) błąd narasta z czasem, więc jedynym
+/// realnym sposobem trzymania go w ryzach jest zerowanie w chwilach, gdy
+/// prędkość NA PEWNO wynosi 0 — patrz [resetVelocity], wołane przez ekran
+/// wywołujący przy każdym potwierdzonym odjeździe (skład stał na stacji
+/// tuż wcześniej).
+class SpeedEstimationService {
+  StreamSubscription<UserAccelerometerEvent>? _sub;
+  DateTime? _lastSampleAt;
+  double _velocityMps = 0;
+
+  /// Szum czujnika poniżej tej wartości bezwzględnej jest ignorowany (nie
+  /// całkowany) — spowalnia narastanie dryfu w trakcie postoju.
+  static const double _noiseDeadband = 0.05;
+
+  /// Czysto sanitarny sufit na wynik całkowania — nie ma fizycznego
+  /// znaczenia (żaden pociąg metra tyle nie jedzie), chroni tylko przed
+  /// absurdalnym odczytem po długim czasie bez resetu.
+  static const double _maxPlausibleMps = 40;
+
+  final ValueNotifier<double> velocityMps = ValueNotifier<double>(0);
+
+  bool get isActive => _sub != null;
+
+  /// Wymaga konkretnej osi ze znakiem — [MotionAxis.magnitude] jest bez
+  /// znaku (`sqrt(x²+y²+z²)`), więc nie da się nią odróżnić przyspieszania
+  /// od hamowania, a bez tego całkowanie nie ma sensu (patrz identyczne
+  /// ograniczenie opisane w MotionDetectionService._sampleValue).
+  void start({required MotionAxis axis, required bool axisInverted}) {
+    if (_sub != null || axis == MotionAxis.magnitude) return;
+    _lastSampleAt = null;
+    _sub = userAccelerometerEventStream(samplingPeriod: SensorInterval.gameInterval).listen(
+      (event) {
+        var value = switch (axis) {
+          MotionAxis.x => event.x,
+          MotionAxis.y => event.y,
+          MotionAxis.z => event.z,
+          MotionAxis.magnitude => 0.0,
+        };
+        if (axisInverted) value = -value;
+
+        final now = DateTime.now();
+        final lastSampleAt = _lastSampleAt;
+        _lastSampleAt = now;
+        if (lastSampleAt == null) return; // brak dt dla pierwszej próbki
+
+        if (value.abs() < _noiseDeadband) return;
+        final dtSeconds = now.difference(lastSampleAt).inMicroseconds / 1e6;
+        _velocityMps = (_velocityMps + value * dtSeconds).clamp(
+          0,
+          _maxPlausibleMps,
+        );
+        velocityMps.value = _velocityMps;
+      },
+      onError: (_) {
+        // Czujnik niedostępny na tej platformie (np. web/desktop) — po prostu nic nie rób.
+        stop();
+      },
+      cancelOnError: true,
+    );
+  }
+
+  /// Woła ekran wywołujący w chwili, gdy prędkość NA PEWNO wynosi 0 —
+  /// jedyny sposób trzymania dryfu w ryzach bez GPS/koła jako korekty.
+  void resetVelocity() {
+    _velocityMps = 0;
+    velocityMps.value = 0;
+  }
+
+  void stop() {
+    _sub?.cancel();
+    _sub = null;
+    _lastSampleAt = null;
+  }
+
+  void dispose() {
+    stop();
+    velocityMps.dispose();
+  }
+}
