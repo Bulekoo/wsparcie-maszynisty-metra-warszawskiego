@@ -46,6 +46,16 @@ class _AdminBeaconRegistrationScreenState
   final Map<String, ScanResult> _scanResultsByRemoteId = {};
   bool _scanning = false;
 
+  // Utworzony RAZ, nie przy każdym build() — ekran robi setState (a więc
+  // rebuild) przy każdym kolejnym wyniku skanowania BLE, czyli często
+  // wielokrotnie na sekundę podczas skanowania; gdyby watchAll() było
+  // wołane wprost w StreamBuilder.stream, każdy taki rebuild zaczynałby
+  // nowe nasłuchiwanie Firestore od zera (StreamBuilder resetuje dane do
+  // czasu pierwszego zdarzenia z NOWEGO strumienia) — lista zarejestrowanych
+  // nadajników wyglądałaby na pustą/nie odświeżoną, mimo że zapis w
+  // Firestore się powiódł.
+  late final Stream<List<BeaconRegistryEntry>> _registryStream = _beaconSync.watchAll();
+
   @override
   void initState() {
     super.initState();
@@ -166,7 +176,15 @@ class _AdminBeaconRegistrationScreenState
       registeredByUid: appUser?.uid ?? '',
       registeredByName: appUser?.displayName ?? '',
     );
-    await _beaconSync.upsert(entry);
+    try {
+      await _beaconSync.upsert(entry);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nie udało się zapisać przypisania — sprawdź uprawnienia/połączenie')),
+      );
+      return;
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -304,7 +322,7 @@ class _AdminBeaconRegistrationScreenState
           ),
           const SizedBox(height: 8),
           StreamBuilder<List<BeaconRegistryEntry>>(
-            stream: _beaconSync.watchAll(),
+            stream: _registryStream,
             builder: (context, snapshot) {
               final entries = [...(snapshot.data ?? [])];
               if (entries.isEmpty) {
