@@ -44,4 +44,21 @@ extension DayTypeCode on DayType {
         return DayType.powszedni;
     }
   }
+
+  /// Wyznacza typ dnia tak jak na płachcie/rozkładzie — rozkład dnia (np.
+  /// piątkowy) trwa aż do ok. 3:00 w nocy KOLEJNEJ doby kalendarzowej (kursy
+  /// nocne piątku jadą "z piątku na sobotę"), więc krótko po północy typ
+  /// dnia NIE powinien jeszcze przeskoczyć na nowy dzień kalendarzowy.
+  /// Używane wszędzie tam, gdzie typ dnia dobierany jest automatycznie na
+  /// podstawie aktualnego czasu (patrz [serviceDay]) — ręczny wybór przez
+  /// użytkownika (np. inny dzień z listy) nie przechodzi przez to.
+  static DayType fromServiceDay(DateTime now) => fromDate(serviceDay(now));
+}
+
+/// Data "doby rozkładowej" dla [now] — dzisiejsza data kalendarzowa, ale
+/// przed godziną 3:00 nad ranem wciąż WCZORAJSZA (bo to jeszcze trwający
+/// rozkład poprzedniego dnia — patrz [DayTypeCode.fromServiceDay]).
+DateTime serviceDay(DateTime now, {int cutoffHour = 3}) {
+  final today = DateTime(now.year, now.month, now.day);
+  return now.hour < cutoffHour ? today.subtract(const Duration(days: 1)) : today;
 }

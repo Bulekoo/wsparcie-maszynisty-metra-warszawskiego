@@ -15,7 +15,7 @@ class ScheduleProvider extends ChangeNotifier {
   bool isLoading = false;
 
   int? selectedLineId;
-  DayType selectedDayType = DayTypeCode.fromDate(DateTime.now());
+  DayType selectedDayType = DayTypeCode.fromServiceDay(DateTime.now());
   String? selectedObiegNumber;
 
   Future<void> loadLines() async {

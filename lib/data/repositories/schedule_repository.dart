@@ -49,13 +49,21 @@ class ScheduleRepository {
   }
 
   /// Zwraca wszystkie kursy (przejazdy w ciągu dnia) danego obiegu, posortowane wg godziny startu.
+  ///
+  /// `isNight ASC` przed `startSeconds` — kursy nocne mają `startSeconds`
+  /// zapisane jako "goła" godzina zegarowa po północy (np. 720 = 0:12), bo
+  /// tak wygląda w danych źródłowych rozkładu, więc sortowanie samym
+  /// startSeconds wrzuciłoby je na SAM POCZĄTEK listy (720 < 5:00). Realnie
+  /// są to jednak ostatnie kursy danego dnia rozkładowego (piątek/sobota
+  /// itd. trwa aż do ok. 3:00 następnej doby) — ten porządek trzyma je na
+  /// końcu, tak jak wygląda to na prawdziwej płachcie.
   Future<List<TrainRun>> getRunsForObieg(int lineId, String dayType, String obiegNumber) async {
     final db = await DatabaseHelper.instance.database;
     final rows = await db.query(
       'train_runs',
       where: 'lineId = ? AND dayType = ? AND obiegNumber = ?',
       whereArgs: [lineId, dayType, obiegNumber],
-      orderBy: 'startSeconds',
+      orderBy: 'isNight ASC, startSeconds ASC',
     );
     final runs = <TrainRun>[];
     for (final row in rows) {
@@ -74,7 +82,7 @@ class ScheduleRepository {
       'train_runs',
       where: 'lineId = ? AND dayType = ?',
       whereArgs: [lineId, dayType],
-      orderBy: 'startSeconds',
+      orderBy: 'isNight ASC, startSeconds ASC',
     );
     final runs = <TrainRun>[];
     for (final row in rows) {

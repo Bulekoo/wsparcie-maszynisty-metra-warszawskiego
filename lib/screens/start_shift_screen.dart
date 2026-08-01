@@ -23,7 +23,7 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
   final _formKey = GlobalKey<FormState>();
   final _trainNumberController = TextEditingController();
   int? _lineId;
-  DayType _dayType = DayTypeCode.fromDate(DateTime.now());
+  DayType _dayType = DayTypeCode.fromServiceDay(DateTime.now());
   String? _obiegNumber;
   bool _isStarting = false;
   UserRole? _actingRole;

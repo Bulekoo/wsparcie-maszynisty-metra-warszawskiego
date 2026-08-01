@@ -39,6 +39,7 @@ import '../services/motion_permission_service.dart';
 import '../services/motion_settings_service.dart';
 import '../services/pending_auto_event_store.dart';
 import '../services/run_confirmation_sync_service.dart';
+import '../services/speed_estimation_service.dart';
 import '../services/szlak_travel_time_service.dart';
 import '../utils/line_closure_truncation.dart';
 import '../utils/station_direction.dart';
@@ -58,6 +59,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   final _runConfirmationSync = RunConfirmationSyncService();
   final _motionEventSync = MotionDetectionEventSyncService();
   final _motionService = MotionDetectionService();
+  final _speedService = SpeedEstimationService();
   final _motionSettings = MotionSettingsService();
   final _motionPermission = MotionPermissionService();
   final _calibrationService = MotionCalibrationService();
@@ -207,6 +209,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   void dispose() {
     _timer?.cancel();
     _motionService.dispose();
+    _speedService.dispose();
     _calibrationService.dispose();
     _beaconService.dispose();
     _restrictionsSub?.cancel();
@@ -428,6 +431,27 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   /// jak wcześniej, gdy ta funkcja była w pełni synchroniczna).
   void _syncMotionDetection() {
     unawaited(_applyAutoDetectMethod());
+    _syncSpeedEstimation();
+  }
+
+  /// Niezależne od [_applyAutoDetectMethod] (nie wymaga wybranego
+  /// przystanku/kursu ani "jeszcze niepotwierdzonego" stanu — to ciągły
+  /// odczyt, nie jednorazowe wykrycie) — jedyny warunek to włączone
+  /// auto-wykrywanie metodą akcelerometru na konkretnej osi ze znakiem
+  /// (patrz SpeedEstimationService.start). Dwa niezależne nasłuchy tego
+  /// samego strumienia akcelerometru (ten i _motionService) są bezpieczne —
+  /// to strumień rozgłoszeniowy.
+  void _syncSpeedEstimation() {
+    if (_autoDetectEnabled &&
+        _autoDetectMethod == AutoDetectMethod.accelerometer &&
+        _autoDetectAxis != MotionAxis.magnitude) {
+      _speedService.start(
+        axis: _autoDetectAxis,
+        axisInverted: _autoDetectAxisInverted,
+      );
+    } else {
+      _speedService.stop();
+    }
   }
 
   Future<void> _applyAutoDetectMethod() async {
@@ -619,7 +643,13 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     for (final run in runs) {
       final start = run.startSeconds;
       if (start == null) continue;
-      if (start <= serviceNow) {
+      // Kursy nocne mają [start] zapisany jako goła godzina zegarowa po
+      // północy (np. 720 = 0:12 — patrz komentarz przy `isNight ASC` w
+      // ScheduleRepository.getRunsForObieg), więc trzeba go tak samo
+      // przesunąć o dobę jak [serviceNow] wyżej, inaczej wypadałby "już
+      // dawno rozpoczęty" o każdej porze dnia.
+      final effectiveStart = run.isNight ? start + 86400 : start;
+      if (effectiveStart <= serviceNow) {
         best = run;
       }
     }
@@ -693,6 +723,11 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     final stop = _selectedStop;
     final delta = _deltaSeconds;
     if (run?.id == null || stop == null || delta == null) return;
+
+    // Jedyny moment, gdy prędkość NA PEWNO wynosi 0 — patrz
+    // SpeedEstimationService.resetVelocity. Zarówno ręczne, jak i
+    // auto-wykryte potwierdzenie oznacza, że skład właśnie stał na stacji.
+    _speedService.resetVelocity();
 
     final schedule = context.read<ScheduleProvider>();
     final stationName = schedule.stationName(stop.stationCode);
@@ -908,7 +943,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
 
     final lockedDayType = shift.dayTypeCode != null
         ? DayTypeCode.fromCode(shift.dayTypeCode!)
-        : DayTypeCode.fromDate(DateTime.now());
+        : DayTypeCode.fromServiceDay(DateTime.now());
     if (schedule.selectedDayType != lockedDayType) {
       await schedule.selectDayType(lockedDayType);
     }
@@ -1455,6 +1490,45 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                   },
                 ),
               ),
+              if (_autoDetectAxis == MotionAxis.magnitude)
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: Text(
+                    'Orientacyjna prędkość: wybierz konkretną oś odniesienia powyżej '
+                    '(nie "dowolny kierunek"), żeby ją zobaczyć.',
+                    style: TextStyle(fontSize: 11, color: Colors.orange),
+                  ),
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: ValueListenableBuilder<double>(
+                    valueListenable: _speedService.velocityMps,
+                    builder: (context, mps, _) => Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.speed, size: 16, color: Colors.grey),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Orientacyjna prędkość: ${(mps * 3.6).toStringAsFixed(0)} km/h',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                              const Text(
+                                'Bardzo przybliżona wartość — dryfuje z czasem, zeruje się '
+                                'przy każdym potwierdzonym odjeździe.',
+                                style: TextStyle(fontSize: 10, color: Colors.grey),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                 child: Text(
