@@ -55,7 +55,11 @@ class SpeedEstimationService {
 
         if (value.abs() < _noiseDeadband) return;
         final dtSeconds = now.difference(lastSampleAt).inMicroseconds / 1e6;
-        _velocityMps = (_velocityMps + value * dtSeconds).clamp(
+        // Zweryfikowane w ruchu: dla osi/inwersji skalibrowanej pod próg
+        // MotionDetectionService dodatnia wartość odpowiada tu HAMOWANIU, nie
+        // przyspieszaniu (0 przy rozruchu, rosnąco przy hamowaniu) — stąd
+        // znak przeciwny względem [value] tylko w tym całkowaniu.
+        _velocityMps = (_velocityMps - value * dtSeconds).clamp(
           0,
           _maxPlausibleMps,
         );
