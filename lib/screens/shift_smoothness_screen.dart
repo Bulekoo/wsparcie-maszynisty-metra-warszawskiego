@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -25,6 +27,7 @@ class _ShiftSmoothnessScreenState extends State<ShiftSmoothnessScreen> {
   final _syncService = ShiftMotionSampleSyncService();
 
   List<({int t, double avg, double min, double max})> _points = const [];
+  List<({int t, String label})> _stationMarkers = const [];
   bool _loading = true;
   bool _isOwnShift = false;
 
@@ -38,18 +41,54 @@ class _ShiftSmoothnessScreenState extends State<ShiftSmoothnessScreen> {
     final appUser = context.read<AuthProvider>().appUser;
     final isOwn = appUser != null && appUser.uid == widget.shift.uid;
     List<({int t, double avg, double min, double max})> points;
+    DateTime referenceStart;
     if (isOwn) {
       final local = await _localRepo.getSamplesForShift(widget.shift.id);
       points = _toRelativeSeconds(local);
+      // Zegar startowy wykresu to timestamp PIERWSZEJ próbki (patrz
+      // _toRelativeSeconds), nie shift.startedAt — nagrywanie ruchu startuje
+      // dopiero po (ewentualnym, czasem długim przy pierwszym uruchomieniu)
+      // pytaniu o zgodę na czujnik, więc te dwa momenty mogą się różnić o
+      // więcej niż ułamek sekundy.
+      referenceStart = local.isEmpty
+          ? widget.shift.startedAt
+          : DateTime.fromMillisecondsSinceEpoch(local.first.timestampMs);
     } else {
       points = await _syncService.fetchSynced(widget.shift.id);
+      referenceStart = widget.shift.startedAt;
     }
+    final stationMarkers = _buildStationMarkers(referenceStart);
     if (!mounted) return;
     setState(() {
       _points = points;
+      _stationMarkers = stationMarkers;
       _isOwnShift = isOwn;
       _loading = false;
     });
+  }
+
+  /// Zamienia [Shift.departures] (etykiety "HH:mm:ss", bez daty) na sekundy
+  /// względem [referenceStart] — ten sam układ co [_toRelativeSeconds] dla
+  /// próbek czujnika, żeby oba dało się nanieść na tę samą oś X. Przejście
+  /// przez północ (jazda nocna) traktujemy tak samo jak reszta apki —
+  /// wynik ujemny oznacza "przed referenceStart w tej samej dobie
+  /// zegarowej", więc dodajemy 24h.
+  List<({int t, String label})> _buildStationMarkers(DateTime referenceStart) {
+    final startWallSeconds =
+        referenceStart.hour * 3600 + referenceStart.minute * 60 + referenceStart.second;
+    final result = <({int t, String label})>[];
+    for (final d in widget.shift.departures) {
+      final parts = d.actualLabel.split(':');
+      if (parts.length != 3) continue;
+      final h = int.tryParse(parts[0]);
+      final m = int.tryParse(parts[1]);
+      final s = int.tryParse(parts[2]);
+      if (h == null || m == null || s == null) continue;
+      var elapsed = (h * 3600 + m * 60 + s) - startWallSeconds;
+      if (elapsed < 0) elapsed += 86400;
+      result.add((t: elapsed, label: d.stationName));
+    }
+    return result;
   }
 
   List<({int t, double avg, double min, double max})> _toRelativeSeconds(List<ShiftMotionSample> samples) {
@@ -100,7 +139,10 @@ class _ShiftSmoothnessScreenState extends State<ShiftSmoothnessScreen> {
                         scrollDirection: Axis.horizontal,
                         child: CustomPaint(
                           size: Size(_chartWidth(), 220),
-                          painter: _SmoothnessChartPainter(points: _points),
+                          painter: _SmoothnessChartPainter(
+                            points: _points,
+                            stationMarkers: _stationMarkers,
+                          ),
                         ),
                       ),
                     ],
@@ -119,8 +161,9 @@ class _ShiftSmoothnessScreenState extends State<ShiftSmoothnessScreen> {
 
 class _SmoothnessChartPainter extends CustomPainter {
   final List<({int t, double avg, double min, double max})> points;
+  final List<({int t, String label})> stationMarkers;
 
-  _SmoothnessChartPainter({required this.points});
+  _SmoothnessChartPainter({required this.points, required this.stationMarkers});
 
   // Okno ruchomej średniej (w koszykach, po 2s) dla linii trendu — patrz
   // _smoothedAvg. Pasmo min/max zostaje surowe (nie wygładzone), żeby nie
@@ -183,6 +226,35 @@ class _SmoothnessChartPainter extends CustomPainter {
         textDirection: TextDirection.ltr,
       )..layout();
       painter.paint(canvas, Offset(x + 2, size.height - 14));
+    }
+
+    // Podziałka na stacje — pionowa linia + nazwa (pionowy tekst, czytany
+    // z góry w dół) w momencie każdego potwierdzonego odjazdu, żeby dało
+    // się odczytać, który fragment przebiegu (rośnie/trzyma/hamuje) należy
+    // do którego przystanku, patrz Shift.departures.
+    final stationLinePaint = Paint()
+      ..color = Colors.tealAccent.withValues(alpha: 0.35)
+      ..strokeWidth = 1;
+    for (final marker in stationMarkers) {
+      if (marker.t < 0 || marker.t > totalSeconds) continue;
+      final x = xFor(marker.t);
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), stationLinePaint);
+      final labelPainter = TextPainter(
+        text: TextSpan(
+          text: marker.label,
+          style: const TextStyle(
+            fontSize: 10,
+            color: Colors.tealAccent,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      canvas.save();
+      canvas.translate(x + 3, 4);
+      canvas.rotate(math.pi / 2);
+      labelPainter.paint(canvas, Offset.zero);
+      canvas.restore();
     }
 
     // Linia zera — tylko gdy dane realnie schodzą poniżej zera (konkretna
