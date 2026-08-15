@@ -10,6 +10,7 @@ import '../data/repositories/schedule_repository.dart';
 import '../models/day_type.dart';
 import '../models/departure_confirmation.dart';
 import '../models/line_closure.dart';
+import '../models/line_reference_profile.dart';
 import '../models/line_speed_restriction.dart';
 import '../models/metro_line.dart';
 import '../models/motion_detection_event.dart';
@@ -31,6 +32,7 @@ import '../services/beacon_detection_service.dart';
 import '../services/beacon_permission_service.dart';
 import '../services/beacon_registry_sync_service.dart';
 import '../services/line_closure_sync_service.dart';
+import '../services/line_reference_profile_sync_service.dart';
 import '../services/line_speed_restriction_sync_service.dart';
 import '../services/motion_calibration_service.dart';
 import '../services/motion_detection_event_sync_service.dart';
@@ -73,6 +75,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   final _adaptiveMotionProfiles = AdaptiveMotionProfileService();
   final _fleetRepo = FleetRepository();
   final _closureSync = LineClosureSyncService();
+  final _referenceProfileSync = LineReferenceProfileSyncService();
   final _scheduleRepository = ScheduleRepository();
   // Kanoniczna, pełna lista stacji per linia (wg Station.sequence) — do
   // wyliczania skrócenia kursu po zamknięciu odcinka (patrz
@@ -83,6 +86,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   // nie przy każdej zmianie przystanku (patrz _resolveCooldown). Zmiana przez
   // administratora zadziała po ponownym wejściu na ten ekran/zmianie linii.
   final Map<String, SzlakTravelTimes> _szlakCache = {};
+  // Sesyjny cache profili wzorcowych per odcinek (klucz: linia_od_do) — tak
+  // samo jak _szlakCache, odczytane raz z Firestore. Null = sprawdzono, brak
+  // profilu dla tego odcinka (żeby nie odpytywać Firestore w kółko).
+  final Map<String, LineReferenceProfile?> _referenceProfileCache = {};
 
   Timer? _timer;
   DateTime _now = DateTime.now();
@@ -124,6 +131,17 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   // rejestracji beacona dla tej stacji) — wyłącznie do wyświetlenia w panelu,
   // nie steruje żadną logiką.
   String? _beaconStatusMessage;
+  // Analogicznie dla metody "profil wzorcowy" — informuje, że dla bieżącego
+  // odcinka nie ma jeszcze opublikowanego profilu (wtedy metoda po cichu
+  // spada do zwykłego szlaku administratora, patrz _resolveCooldown).
+  String? _referenceTraceStatusMessage;
+  // Aktywny profil dla bieżącego odcinka (ustawiany przy okazji odczytu w
+  // _resolveCooldown) — zasila wskaźnik strefy hamowania w UI.
+  LineReferenceProfile? _activeReferenceProfile;
+  // Kiedy zaczął się BIEŻĄCY odcinek (ostatnie potwierdzone odjechanie) — do
+  // liczenia, czy jesteśmy już w spodziewanej strefie hamowania (patrz
+  // _isInReferenceBrakingZone). Ustawiane w _confirmDeparture.
+  DateTime? _currentLegStartedAt;
   String? _initializedForShiftId;
 
   StreamSubscription<List<LineSpeedRestriction>>? _restrictionsSub;
@@ -161,6 +179,21 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       activeClosuresForLine: _activeClosures,
       lineStations: stations,
     );
+  }
+
+  /// Czy bieżący czas jazdy na tym odcinku minął już spodziewany początek
+  /// strefy hamowania z profilu wzorcowego (patrz LineReferenceProfile,
+  /// _resolveCooldown) — czysto informacyjne, nie steruje żadną logiką
+  /// wykrywania (to robi już armOnlyOnFreshQuiet w MotionDetectionService).
+  bool get _isInReferenceBrakingZone {
+    final profile = _activeReferenceProfile;
+    final legStart = _currentLegStartedAt;
+    if (_autoDetectMethod != AutoDetectMethod.referenceTrace ||
+        profile == null ||
+        legStart == null) {
+      return false;
+    }
+    return _now.difference(legStart).inSeconds >= profile.brakingZoneOnsetSeconds;
   }
 
   @override
@@ -378,7 +411,17 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   /// minimum/maksimum) zamiast standardowego ułamka cooldownu (patrz
   /// MotionSettingsService.minArmDelayFraction) — cały ten dłuższy postój ma
   /// być poza oknem, w którym cokolwiek może się uzbroić.
-  Future<({Duration cooldown, Duration? minArmDelay})> _resolveCooldown(
+  ///
+  /// [armOnlyOnFreshQuiet] mówi MotionDetectionService, czy [minArmDelay] ma
+  /// liczyć się od TERAZ (postój terminalowy — skład stoi już od dawna, ma
+  /// się uzbroić w chwili upłynięcia opóźnienia) czy dopiero od momentu
+  /// rozpoczęcia BIEŻĄCEJ ciszy (profil wzorcowy — nieplanowany postój w
+  /// tunelu, który zaczął się przed granicą strefy hamowania, nie powinien
+  /// dawać szansy na uzbrojenie, nawet jeśli trwa dłużej niż ta granica).
+  /// Domyślnie false, zgodnie z dotychczasowym zachowaniem.
+  static const _referenceSafetyMarginSeconds = 15;
+
+  Future<({Duration cooldown, Duration? minArmDelay, bool armOnlyOnFreshQuiet})> _resolveCooldown(
     MetroLine line,
     TrainRun run,
     StopTime stop,
@@ -390,6 +433,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         return (
           cooldown: MotionDetectionService.defaultCooldown,
           minArmDelay: null,
+          armOnlyOnFreshQuiet: false,
         );
       }
       final serviceNow = _nowSeconds < 3 * 3600
@@ -400,7 +444,33 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         _terminalMaxArmDelaySeconds,
       );
       final delay = Duration(seconds: remaining);
-      return (cooldown: delay, minArmDelay: delay);
+      return (cooldown: delay, minArmDelay: delay, armOnlyOnFreshQuiet: false);
+    }
+    if (_autoDetectMethod == AutoDetectMethod.referenceTrace) {
+      final key = LineReferenceProfile.docIdFor(line.name, previous.stationCode, stop.stationCode);
+      final profile = _referenceProfileCache.containsKey(key)
+          ? _referenceProfileCache[key]
+          : _referenceProfileCache[key] = await _referenceProfileSync.getEntry(
+              line: line.name,
+              fromStationCode: previous.stationCode,
+              toStationCode: stop.stationCode,
+            );
+      _activeReferenceProfile = profile;
+      if (profile != null) {
+        final minArmSeconds = (profile.brakingZoneOnsetSeconds - _referenceSafetyMarginSeconds).clamp(
+          0,
+          profile.legDurationSeconds,
+        );
+        return (
+          cooldown: Duration(seconds: profile.legDurationSeconds),
+          minArmDelay: Duration(seconds: minArmSeconds),
+          armOnlyOnFreshQuiet: true,
+        );
+      }
+      // Brak opublikowanego profilu dla tego konkretnego odcinka — spadamy
+      // do zwykłego szlaku administratora poniżej, dokładnie tak jak metoda
+      // akcelerometru już robi, gdy nikt jeszcze nie skonfigurował czasu
+      // przejazdu.
     }
     var times = _szlakCache[line.name];
     if (times == null) {
@@ -418,6 +488,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
           ? Duration(seconds: seconds)
           : MotionDetectionService.defaultCooldown,
       minArmDelay: null,
+      armOnlyOnFreshQuiet: false,
     );
   }
 
@@ -463,8 +534,12 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     _motionService.stop();
     _beaconService.stop();
     if (!mounted) return;
-    if (_beaconStatusMessage != null) {
-      setState(() => _beaconStatusMessage = null);
+    if (_beaconStatusMessage != null || _referenceTraceStatusMessage != null || _activeReferenceProfile != null) {
+      setState(() {
+        _beaconStatusMessage = null;
+        _referenceTraceStatusMessage = null;
+        _activeReferenceProfile = null;
+      });
     }
 
     // W trakcie kalibracji CELOWO nie uruchamiamy żywego auto-wykrywania na
@@ -485,18 +560,27 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     final matchingLines = schedule.lines.where((l) => l.id == run.lineId);
     final line = matchingLines.isEmpty ? null : matchingLines.first;
 
-    if (_autoDetectMethod == AutoDetectMethod.accelerometer) {
-      final ({Duration cooldown, Duration? minArmDelay}) resolved;
+    if (_autoDetectMethod == AutoDetectMethod.accelerometer ||
+        _autoDetectMethod == AutoDetectMethod.referenceTrace) {
+      final ({Duration cooldown, Duration? minArmDelay, bool armOnlyOnFreshQuiet}) resolved;
       if (line == null) {
         resolved = (
           cooldown: MotionDetectionService.defaultCooldown,
           minArmDelay: null,
+          armOnlyOnFreshQuiet: false,
         );
       } else {
         resolved = await _resolveCooldown(line, run, stop);
       }
       if (!mounted) return;
       final cooldown = resolved.cooldown;
+      if (_autoDetectMethod == AutoDetectMethod.referenceTrace) {
+        setState(() {
+          _referenceTraceStatusMessage = _activeReferenceProfile == null
+              ? 'Brak profilu wzorcowego dla tego odcinka — użyte zostaną ustawienia ręczne'
+              : null;
+        });
+      }
 
       // Nauczony per model taboru profil (patrz AdaptiveMotionProfile) —
       // nadpisuje globalną czułość/tolerancję TYLKO gdy ma już wystarczająco
@@ -550,6 +634,13 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         minSustainedMotion: Duration(
           milliseconds: (_autoDetectMinSustainedMotionSeconds * 1000).round(),
         ),
+        // Tylko dla profilu wzorcowego: [minArmDelay] wyliczony z realnego
+        // przejazdu ma znaczyć "dopiero cisza, która zaczyna się PO tej
+        // granicy" — patrz doc-comment armOnlyOnFreshQuiet w
+        // MotionDetectionService. Dla zwykłego akcelerometru zachowanie
+        // zostaje bez zmian (postój terminalowy musi uzbroić się "teraz",
+        // niezależnie kiedy zaczęła się cisza).
+        armOnlyOnFreshQuiet: resolved.armOnlyOnFreshQuiet,
         onDepartureDetected: _onAutoDepartureDetected,
       );
       return;
@@ -683,6 +774,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       _confirmations = {};
       _pendingAutoEventDocId = {};
       _notifiedRestrictionKeys.clear();
+      _currentLegStartedAt = null;
     });
     unawaited(_recomputeSelectedRun());
     if (autoRun != null) {
@@ -703,7 +795,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       _confirmations,
     );
     if (resumeStop != null) {
-      setState(() => _selectedStop = resumeStop);
+      setState(() {
+        _selectedStop = resumeStop;
+        _currentLegStartedAt = DateTime.now();
+      });
       _syncMotionDetection();
       _checkUpcomingRestriction();
     }
@@ -847,17 +942,26 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
         deltaSeconds: delta,
         reporterId: appUser.uid,
         reporterName: appUser.displayName,
-        params: _autoDetectMethod == AutoDetectMethod.accelerometer
-            ? {
-                'sensitivity': _autoDetectSensitivity,
-                'axis': _autoDetectAxis.name,
-                'axisInverted': _autoDetectAxisInverted,
-                'quietTolerance': _autoDetectQuietTolerance,
-                'quietDurationSeconds': _autoDetectQuietDurationSeconds,
-                'minSustainedMotionSeconds':
-                    _autoDetectMinSustainedMotionSeconds,
-              }
-            : const {},
+        params: switch (_autoDetectMethod) {
+          AutoDetectMethod.accelerometer => {
+              'sensitivity': _autoDetectSensitivity,
+              'axis': _autoDetectAxis.name,
+              'axisInverted': _autoDetectAxisInverted,
+              'quietTolerance': _autoDetectQuietTolerance,
+              'quietDurationSeconds': _autoDetectQuietDurationSeconds,
+              'minSustainedMotionSeconds':
+                  _autoDetectMinSustainedMotionSeconds,
+            },
+          AutoDetectMethod.referenceTrace => {
+              'axis': _autoDetectAxis.name,
+              'axisInverted': _autoDetectAxisInverted,
+              if (_activeReferenceProfile != null) ...{
+                'legDurationSeconds': _activeReferenceProfile!.legDurationSeconds,
+                'brakingZoneOnsetSeconds': _activeReferenceProfile!.brakingZoneOnsetSeconds,
+              },
+            },
+          AutoDetectMethod.ble => const {},
+        },
       );
       _pendingAutoEventDocId[stop.sequence] = event.docId;
       final runKey = _runKeyFor(line, run);
@@ -887,6 +991,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
       setState(() {
         _confirmations = {..._confirmations, stop.sequence: confirmed};
         _selectedStop = nextStop;
+        _currentLegStartedAt = DateTime.now();
       });
     } else {
       final runs = schedule.runsForObieg;
@@ -906,9 +1011,11 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
           _confirmations = {};
           _pendingAutoEventDocId = {};
           _notifiedRestrictionKeys.clear();
+          _currentLegStartedAt = DateTime.now();
         } else {
           _confirmations = {..._confirmations, stop.sequence: confirmed};
           _selectedStop = null;
+          _currentLegStartedAt = null;
         }
       });
       if (nextRun != null) {
@@ -1034,7 +1141,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             if (_isHeldByClosure)
               _buildHeldByClosureNotice()
             else if (_isRouteTruncated)
-              _buildRouteTruncatedNotice(schedule),
+              _buildRouteTruncatedNotice(schedule)
+            else if (_isInReferenceBrakingZone)
+              _buildBrakingZoneNotice(),
             const Divider(height: 1),
             if (_selectedRun == null)
               const Padding(
@@ -1083,6 +1192,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                             _confirmations = {};
                             _pendingAutoEventDocId = {};
                             _notifiedRestrictionKeys.clear();
+                            _currentLegStartedAt = null;
                           });
                           _syncMotionDetection();
                         },
@@ -1117,6 +1227,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                             _confirmations = {};
                             _pendingAutoEventDocId = {};
                             _notifiedRestrictionKeys.clear();
+                            _currentLegStartedAt = null;
                           });
                           _syncMotionDetection();
                         },
@@ -1190,6 +1301,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                   _confirmations = {};
                   _pendingAutoEventDocId = {};
                   _notifiedRestrictionKeys.clear();
+                  _currentLegStartedAt = null;
                 });
                 unawaited(_recomputeSelectedRun());
                 _syncMotionDetection();
@@ -1288,6 +1400,11 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                     icon: const Icon(Icons.bluetooth, size: 16),
                     enabled: !kIsWeb,
                   ),
+                  const ButtonSegment(
+                    value: AutoDetectMethod.referenceTrace,
+                    label: Text('Profil wzorcowy'),
+                    icon: Icon(Icons.route, size: 16),
+                  ),
                 ],
                 selected: {_autoDetectMethod},
                 onSelectionChanged: (selection) async {
@@ -1328,6 +1445,22 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                 ),
               ),
             ] else ...[
+              if (_autoDetectMethod == AutoDetectMethod.referenceTrace)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: Text(
+                    _referenceTraceStatusMessage ??
+                        (_activeReferenceProfile != null
+                            ? 'Profil aktywny: ${_activeReferenceProfile!.fromStationCode}→'
+                                '${_activeReferenceProfile!.toStationCode}, ~'
+                                '${_activeReferenceProfile!.legDurationSeconds}s'
+                            : 'Wybierz przystanek, żeby sprawdzić dostępny profil.'),
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: _referenceTraceStatusMessage != null ? Colors.orange : Colors.grey,
+                    ),
+                  ),
+                ),
               ListTile(
                 dense: true,
                 title: Text(
@@ -1845,6 +1978,35 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
             child: Text(
               'Kurs skrócony do $lastStopName — zamknięty odcinek $closuresLabel',
               style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Informacyjny baner, gdy [_isInReferenceBrakingZone] — czysto orientacyjny
+  /// (nie blokuje niczego, w przeciwieństwie do _buildHeldByClosureNotice),
+  /// pokazuje że wg profilu wzorcowego dla tego odcinka spodziewane jest już
+  /// hamowanie/zbliżanie się do następnej stacji.
+  Widget _buildBrakingZoneNotice() {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.amber.withValues(alpha: 0.15),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.amber),
+      ),
+      child: const Row(
+        children: [
+          Icon(Icons.speed, color: Colors.amber, size: 18),
+          SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Strefa hamowania — wg profilu wzorcowego zbliżasz się do następnej stacji',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
             ),
           ),
         ],

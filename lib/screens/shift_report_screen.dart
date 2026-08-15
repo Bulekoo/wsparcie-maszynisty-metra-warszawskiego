@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
 
 import '../models/shift.dart';
+import '../models/user_role.dart';
+import '../providers/auth_provider.dart';
+import 'reference_profile_promotion_screen.dart';
 import 'shift_smoothness_screen.dart';
 
 class ShiftReportScreen extends StatelessWidget {
@@ -32,6 +36,9 @@ class ShiftReportScreen extends StatelessWidget {
     final onTime = shift.departures.where((d) => d.deltaSeconds.abs() <= 30).length;
     final late = shift.departures.where((d) => d.deltaSeconds > 30).length;
     final early = shift.departures.where((d) => d.deltaSeconds < -30).length;
+    final appUser = context.watch<AuthProvider>().appUser;
+    final isAdmin = appUser?.role == UserRole.administrator;
+    final isOwnShift = appUser != null && appUser.uid == shift.uid;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Raport ze zmiany')),
@@ -122,6 +129,17 @@ class ShiftReportScreen extends StatelessWidget {
                     icon: const Icon(Icons.show_chart),
                     label: const Text('Płynność jazdy'),
                   ),
+                  if (isAdmin && isOwnShift) ...[
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => ReferenceProfilePromotionScreen(shift: shift)),
+                      ),
+                      icon: const Icon(Icons.route),
+                      label: const Text('Zapisz jako profil wzorcowy'),
+                    ),
+                  ],
                 ],
               ),
             ),

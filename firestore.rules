@@ -152,6 +152,16 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    // Profile wzorcowe odcinków (patrz LineReferenceProfileSyncService) —
+    // czyta każdy zatwierdzony użytkownik (3. metoda auto-wykrywania w
+    // czasie jazdy), zapisuje wyłącznie administrator: to on faktycznie
+    // jeździ i nagrywa przejazdy referencyjne (instruktor nadzoruje z
+    // pokoju, nie prowadzi składu).
+    match /line_reference_profiles/{docId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+
     // Ręczne zamiany kolejności dwóch kursów na "Sytuacji ruchowej" (np. gdy
     // uszkodzony skład zostaje wyprzedzony na stacji końcowej) — czyta każdy
     // zatwierdzony użytkownik, ale zapisuje/kasuje wyłącznie instruktor lub

@@ -1,9 +1,14 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Którą metodą urządzenie próbuje auto-wykrywać odjazd — tylko jedna naraz
-/// (obie sterują tym samym callbackiem onDepartureDetected, więc uruchamianie
-/// obu równolegle podwajałoby wykrycia). [ble] ma sens tylko natywnie.
-enum AutoDetectMethod { accelerometer, ble }
+/// (wszystkie sterują tym samym callbackiem onDepartureDetected, więc
+/// uruchamianie kilku równolegle podwajałoby wykrycia). [ble] ma sens tylko
+/// natywnie. [referenceTrace] to akcelerometr sterowany profilem wzorcowym
+/// nagranym raz przez administratora (patrz LineReferenceProfile,
+/// PunctualityClockScreen._resolveCooldown) zamiast ręcznie skonfigurowanych
+/// suwaków — dokładniejszy czas uzbrojenia per odcinek i ochrona przed
+/// pomyleniem nieplanowanego postoju w tunelu z prawdziwym przyjazdem.
+enum AutoDetectMethod { accelerometer, ble, referenceTrace }
 
 /// Lokalne (per-urządzenie) ustawienie wyboru metody — tak samo jak reszta
 /// ustawień auto-wykrywania w MotionSettingsService, celowo bez synchronizacji

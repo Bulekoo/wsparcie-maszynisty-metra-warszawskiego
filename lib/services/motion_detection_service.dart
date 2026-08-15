@@ -24,6 +24,7 @@ class MotionDetectionService {
   bool _armedForStreak = false;
   Duration _cooldown = defaultCooldown;
   Duration _minArmDelay = Duration.zero;
+  bool _armOnlyOnFreshQuiet = false;
 
   // Krótki bufor szczytu — ta sama technika/okno co
   // MotionCalibrationService._buffer — do ciągłej nauki progów per model
@@ -123,6 +124,7 @@ class MotionDetectionService {
     double quietTolerance = defaultQuietTolerance,
     Duration minArmDelay = Duration.zero,
     Duration minSustainedMotion = defaultMinSustainedMotion,
+    bool armOnlyOnFreshQuiet = false,
   }) {
     if (_sub != null) return;
     _aboveThresholdSince = null;
@@ -131,6 +133,7 @@ class MotionDetectionService {
     _armedForStreak = false;
     _cooldown = cooldown;
     _minArmDelay = minArmDelay;
+    _armOnlyOnFreshQuiet = armOnlyOnFreshQuiet;
     _startedAt = DateTime.now();
     _peakBuffer.clear();
     _currentQuietRunPeak = null;
@@ -168,13 +171,26 @@ class MotionDetectionService {
           // oczekiwanego czasu przejazdu szlaku — zbyt wczesny postój (np.
           // nieplanowany postój sygnałowy w tunelu, tuż po odjeździe) fizycznie
           // nie może być jeszcze dotarciem do kolejnej stacji.
+          //
+          // Domyślnie ten warunek liczy się względem TERAZ, nie względem
+          // początku BIEŻĄCEJ ciszy — celowo: przy terminalowym postoju na
+          // pętli skład STOI już od dawna, więc uzbrojenie ma się włączyć w
+          // chwili upłynięcia opóźnienia, niezależnie kiedy zaczęła się cisza.
+          // [_armOnlyOnFreshQuiet] odwraca to dla 3. metody auto-wykrywania
+          // (profil wzorcowy, patrz PunctualityClockScreen._resolveCooldown):
+          // tam [_minArmDelay] to policzony z realnego przejazdu początek
+          // strefy hamowania, więc nieplanowany postój w tunelu, który
+          // ZACZĄŁ się PRZED tą granicą i trwa jeszcze po jej przekroczeniu,
+          // NIE powinien uzbrajać wykrywania — dopiero cisza, która zaczyna
+          // się JUŻ PO granicy, może być prawdziwym przyjazdem.
           _currentQuietRunPeak = _currentQuietRunPeak == null
               ? value.abs()
               : max(_currentQuietRunPeak!, value.abs());
           _quietSince ??= now;
-          if (!_armedForStreak &&
-              now.difference(_quietSince!) >= quietPeriod &&
-              now.difference(_startedAt!) >= _minArmDelay) {
+          final delayElapsed = _armOnlyOnFreshQuiet
+              ? _quietSince!.difference(_startedAt!) >= _minArmDelay
+              : now.difference(_startedAt!) >= _minArmDelay;
+          if (!_armedForStreak && now.difference(_quietSince!) >= quietPeriod && delayElapsed) {
             _armedForStreak = true;
             _lastQuietFloorPeak = _currentQuietRunPeak;
           }
