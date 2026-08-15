@@ -19,6 +19,7 @@ class MotionDetectionService {
   DateTime? _aboveThresholdSince;
   DateTime? _lastTrigger;
   DateTime? _quietSince;
+  DateTime? _notQuietSince;
   DateTime? _startedAt;
   bool _armedForStreak = false;
   Duration _cooldown = defaultCooldown;
@@ -126,6 +127,7 @@ class MotionDetectionService {
     if (_sub != null) return;
     _aboveThresholdSince = null;
     _quietSince = null;
+    _notQuietSince = null;
     _armedForStreak = false;
     _cooldown = cooldown;
     _minArmDelay = minArmDelay;
@@ -177,10 +179,24 @@ class MotionDetectionService {
             _lastQuietFloorPeak = _currentQuietRunPeak;
           }
           _aboveThresholdSince = null;
+          _notQuietSince = null;
           return;
         }
-        _quietSince = null;
-        _currentQuietRunPeak = null;
+        // Nie-cisza — ale to może być tylko chwilowe szarpnięcie (np.
+        // zamknięcie drzwi w Alstomach), a nie prawdziwe przerwanie postoju.
+        // Tak samo jak [minSustainedMotion] chroni próg wykrycia odjazdu
+        // przed pojedynczym mechanicznym wstrząsem, tak samo musi chronić
+        // [_quietSince]/[_currentQuietRunPeak] — inaczej krótkie szarpnięcie
+        // tuż przed prawdziwym odjazdem zerowało odliczany czas ciszy i
+        // [_armedForStreak] nigdy nie zdążyło się uzbroić, zanim zaczął się
+        // faktyczny, trwały ruch — realny odjazd przechodził niewykryty.
+        // Dopiero NIEPRZERWANE utrzymywanie się poza pasmem ciszy przez
+        // [minSustainedMotion] liczy się jako prawdziwe przerwanie postoju.
+        _notQuietSince ??= now;
+        if (now.difference(_notQuietSince!) >= minSustainedMotion) {
+          _quietSince = null;
+          _currentQuietRunPeak = null;
+        }
 
         if (!_armedForStreak) return;
         if (value < sensitivity) {
@@ -218,6 +234,7 @@ class MotionDetectionService {
     _sub = null;
     _aboveThresholdSince = null;
     _quietSince = null;
+    _notQuietSince = null;
     _armedForStreak = false;
     _peakBuffer.clear();
     _currentQuietRunPeak = null;
