@@ -5,6 +5,7 @@ import 'package:sensors_plus/sensors_plus.dart';
 
 import '../data/repositories/shift_motion_sample_repository.dart';
 import '../models/shift_motion_sample.dart';
+import 'motion_settings_service.dart';
 
 /// Nagrywa przyspieszenie w tle podczas trwającej służby, niezależnie od
 /// eksperymentalnego auto-wykrywania odjazdu (strumień akcelerometru jest
@@ -13,8 +14,14 @@ import '../models/shift_motion_sample.dart';
 /// usługi w tle), więc wykres będzie miał luki, gdy telefon jest zablokowany
 /// w trakcie służby — akceptowalne, patrz ShiftProvider.
 ///
-/// Agreguje surowe próbki w 2-sekundowe koszyki (avg/min/max magnitude) — bez
-/// tego kilkugodzinna służba dawałaby dziesiątki tysięcy wierszy w SQLite bez
+/// Próbkuje tę samą oś (i ewentualne odwrócenie znaku), którą maszynista ma
+/// akurat skonfigurowaną do auto-wykrywania odjazdu (patrz
+/// MotionSettingsService) — przy konkretnej osi wartości są ZE ZNAKIEM, więc
+/// wykres płynności odróżnia przyspieszanie od hamowania, czego samo
+/// [MotionAxis.magnitude] (zawsze nieujemne) nie potrafi.
+///
+/// Agreguje surowe próbki w 2-sekundowe koszyki (avg/min/max) — bez tego
+/// kilkugodzinna służba dawałaby dziesiątki tysięcy wierszy w SQLite bez
 /// żadnej dodatkowej czytelności na wykresie.
 class ShiftMotionSamplingService {
   final _repository = ShiftMotionSampleRepository();
@@ -27,21 +34,35 @@ class ShiftMotionSamplingService {
 
   bool get isActive => _sub != null;
 
-  void start(String shiftId) {
+  double _sampleValue(UserAccelerometerEvent event, MotionAxis axis) {
+    switch (axis) {
+      case MotionAxis.magnitude:
+        return sqrt(event.x * event.x + event.y * event.y + event.z * event.z);
+      case MotionAxis.x:
+        return event.x;
+      case MotionAxis.y:
+        return event.y;
+      case MotionAxis.z:
+        return event.z;
+    }
+  }
+
+  void start(String shiftId, {required MotionAxis axis, required bool axisInverted}) {
     if (_sub != null) return;
     _shiftId = shiftId;
     _bucketStart = null;
     _bucketValues.clear();
     _sub = userAccelerometerEventStream(samplingPeriod: SensorInterval.normalInterval).listen(
       (event) {
-        final magnitude = sqrt(event.x * event.x + event.y * event.y + event.z * event.z);
+        var value = _sampleValue(event, axis);
+        if (axisInverted && axis != MotionAxis.magnitude) value = -value;
         final now = DateTime.now();
         _bucketStart ??= now;
         if (now.difference(_bucketStart!) >= _bucketDuration) {
           _flushBucket();
           _bucketStart = now;
         }
-        _bucketValues.add(magnitude);
+        _bucketValues.add(value);
       },
       onError: (_) => stop(),
       cancelOnError: true,

@@ -12,6 +12,7 @@ import '../models/shift.dart';
 import '../models/user_role.dart';
 import '../services/crew_roster_sync_service.dart';
 import '../services/motion_permission_service.dart';
+import '../services/motion_settings_service.dart';
 import '../services/shift_motion_sample_sync_service.dart';
 import '../services/shift_motion_sampling_service.dart';
 import '../utils/crew_roster_matching.dart';
@@ -24,6 +25,7 @@ class ShiftProvider extends ChangeNotifier {
   final _crewRosterSync = CrewRosterSyncService();
   final _motionSampling = ShiftMotionSamplingService();
   final _motionPermission = MotionPermissionService();
+  final _motionSettings = MotionSettingsService();
   final _motionSampleSync = ShiftMotionSampleSyncService();
   static final _timeFormat = DateFormat('HH:mm:ss');
   static final _dateFormat = DateFormat('yyyy-MM-dd');
@@ -42,7 +44,9 @@ class ShiftProvider extends ChangeNotifier {
   Future<void> _startMotionSampling(Shift shift) async {
     final granted = await _motionPermission.requestIfNeeded();
     if (!granted) return;
-    _motionSampling.start(shift.id);
+    final axis = await _motionSettings.getAxis();
+    final axisInverted = await _motionSettings.getAxisInverted();
+    _motionSampling.start(shift.id, axis: axis, axisInverted: axisInverted);
     _motionSyncTimer?.cancel();
     _motionSyncTimer = Timer.periodic(
       const Duration(minutes: 5),

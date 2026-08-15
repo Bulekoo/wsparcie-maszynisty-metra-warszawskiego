@@ -1,7 +1,10 @@
 /// Jedna zagregowana próbka (2-sekundowy koszyk) przyspieszenia z trwającej
 /// służby — surowe dane lokalne pod wykres płynności jazdy (patrz
-/// ShiftMotionSamplingService). Magnitude = `sqrt(x²+y²+z²)`, bez znaku
-/// (tu interesuje nas SIŁA szarpnięcia/przyspieszenia, nie kierunek).
+/// ShiftMotionSamplingService). Wartości pochodzą z osi skonfigurowanej w tym
+/// momencie do auto-wykrywania odjazdu: przy [MotionAxis.magnitude]
+/// (domyślnej) to `sqrt(x²+y²+z²)`, zawsze nieujemne; przy konkretnej osi —
+/// wartość ZE ZNAKIEM, więc hamowanie i przyspieszanie wypadają w
+/// przeciwnych kierunkach na wykresie.
 class ShiftMotionSample {
   final String shiftId;
   final int timestampMs;

@@ -122,6 +122,25 @@ class _SmoothnessChartPainter extends CustomPainter {
 
   _SmoothnessChartPainter({required this.points});
 
+  // Okno ruchomej średniej (w koszykach, po 2s) dla linii trendu — patrz
+  // _smoothedAvg. Pasmo min/max zostaje surowe (nie wygładzone), żeby nie
+  // zgubić realnych szarpnięć, tylko linia trendu ma być "łagodna".
+  static const _smoothingWindow = 5;
+
+  List<double> _smoothedAvg() {
+    final result = <double>[];
+    for (var i = 0; i < points.length; i++) {
+      final lo = (i - _smoothingWindow ~/ 2).clamp(0, points.length - 1);
+      final hi = (i + _smoothingWindow ~/ 2).clamp(0, points.length - 1);
+      var sum = 0.0;
+      for (var j = lo; j <= hi; j++) {
+        sum += points[j].avg;
+      }
+      result.add(sum / (hi - lo + 1));
+    }
+    return result;
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     final bg = Paint()..color = Colors.white.withValues(alpha: 0.03);
@@ -129,14 +148,22 @@ class _SmoothnessChartPainter extends CustomPainter {
     if (points.length < 2) return;
 
     final totalSeconds = points.last.t.clamp(1, 1 << 30);
+    // minValue startuje od 0, nie od pierwszej próbki — przy osi magnitude
+    // (zawsze nieujemnej) zostaje na 0, dokładnie jak dawniej. Schodzi
+    // poniżej zera tylko przy konkretnej osi ZE ZNAKIEM, gdzie hamowanie
+    // daje realnie ujemne wartości.
     var maxValue = 0.1;
+    var minValue = 0.0;
     for (final p in points) {
       maxValue = [maxValue, p.max].reduce((a, b) => a > b ? a : b);
+      minValue = [minValue, p.min].reduce((a, b) => a < b ? a : b);
     }
-    final range = maxValue * 1.2;
+    final topBound = maxValue * 1.2;
+    final bottomBound = minValue == 0 ? 0.0 : minValue * 1.2;
+    final span = topBound - bottomBound;
 
     double xFor(int t) => size.width * (t / totalSeconds);
-    double yFor(double v) => size.height - (v / range) * size.height;
+    double yFor(double v) => size.height - ((v - bottomBound) / span) * size.height;
 
     // Siatka pozioma co 30 minut.
     final gridPaint = Paint()
@@ -158,6 +185,19 @@ class _SmoothnessChartPainter extends CustomPainter {
       painter.paint(canvas, Offset(x + 2, size.height - 14));
     }
 
+    // Linia zera — tylko gdy dane realnie schodzą poniżej zera (konkretna
+    // oś ZE ZNAKIEM), żeby odróżnić przyspieszanie od hamowania na wykresie.
+    if (bottomBound < 0) {
+      final zeroY = yFor(0);
+      canvas.drawLine(
+        Offset(0, zeroY),
+        Offset(size.width, zeroY),
+        Paint()
+          ..color = Colors.white.withValues(alpha: 0.25)
+          ..strokeWidth = 1,
+      );
+    }
+
     // Pasmo min/max.
     final bandPath = Path();
     for (var i = 0; i < points.length; i++) {
@@ -174,16 +214,19 @@ class _SmoothnessChartPainter extends CustomPainter {
     bandPath.close();
     canvas.drawPath(bandPath, Paint()..color = Colors.deepPurpleAccent.withValues(alpha: 0.15));
 
-    // Linia średniej.
-    final avgPath = Path();
-    for (var i = 0; i < points.length; i++) {
-      final point = Offset(xFor(points[i].t), yFor(points[i].avg));
-      if (i == 0) {
-        avgPath.moveTo(point.dx, point.dy);
-      } else {
-        avgPath.lineTo(point.dx, point.dy);
-      }
+    // Linia średniej — łagodzona ruchomą średnią i rysowana krzywymi
+    // Béziera przez punkty pośrednie (a nie prostymi odcinkami), żeby dać
+    // czytelny, "łagodny" trend zamiast poszarpanego surowego szumu.
+    final smoothed = _smoothedAvg();
+    final xs = [for (final p in points) xFor(p.t)];
+    final ys = [for (final v in smoothed) yFor(v)];
+    final avgPath = Path()..moveTo(xs[0], ys[0]);
+    for (var i = 0; i < xs.length - 1; i++) {
+      final midX = (xs[i] + xs[i + 1]) / 2;
+      final midY = (ys[i] + ys[i + 1]) / 2;
+      avgPath.quadraticBezierTo(xs[i], ys[i], midX, midY);
     }
+    avgPath.lineTo(xs.last, ys.last);
     canvas.drawPath(
       avgPath,
       Paint()
