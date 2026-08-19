@@ -17,7 +17,20 @@ const anthropicApiKey = defineSecret("ANTHROPIC_API_KEY");
 // "claude-sonnet-5" (dokładniejszy, droższy).
 const CLAUDE_MODEL = "claude-haiku-4-5-20251001";
 const CLAUDE_API_URL = "https://api.anthropic.com/v1/messages";
-const CLAUDE_MAX_TOKENS = 8192;
+
+// Limit tokenów wyjścia narzędzia (patrz callVisionModel/tool_choice) — musi
+// pomieścić CAŁĄ strukturę odpowiedzi w jednym kawałku, bo ucięcie w
+// połowie generowania JSON-a nie daje częściowego wyniku, tylko pusty obiekt
+// (potwierdzone w praktyce: płachta drużyn z ok. 36 drużyn x 3 zmiany
+// ucinała się na starym limicie 8192 ze stopReason "max_tokens" i pustym
+// odczytem). Grafik miesięczny generuje wielokrotnie więcej JSON-a niż
+// płachta dnia (komórka na każdy dzień x każdą osobę), stąd osobny, dużo
+// wyższy limit.
+const CLAUDE_MAX_TOKENS_BY_TYPE = {
+  crew: 16000,
+  relief: 16000,
+  grafik: 32000,
+};
 
 const SHIFT_ASSIGNMENT_SCHEMA = {
   type: "object",
@@ -233,7 +246,7 @@ kolumn, nawet jeśli komórka jest pusta (wtedy text to pusty string).`;
  * przeciwieństwie do Gemini) osobnego przerabiania schematu, bo Claude
  * przyjmuje standardowy JSON Schema wprost.
  */
-async function callVisionModel({images, prompt, schema, apiKey}) {
+async function callVisionModel({images, prompt, schema, apiKey, maxTokens}) {
   const content = [
     ...images.map((img) => ({
       type: "image",
@@ -243,7 +256,7 @@ async function callVisionModel({images, prompt, schema, apiKey}) {
   ];
   const body = JSON.stringify({
     model: CLAUDE_MODEL,
-    max_tokens: CLAUDE_MAX_TOKENS,
+    max_tokens: maxTokens,
     messages: [{role: "user", content}],
     tools: [{name: "extract_roster_data", description: "Zwraca odczytane dane w ustalonej strukturze.", input_schema: schema}],
     tool_choice: {type: "tool", name: "extract_roster_data"},
@@ -277,6 +290,14 @@ async function callVisionModel({images, prompt, schema, apiKey}) {
 
   const data = await response.json();
   const toolUse = Array.isArray(data.content) && data.content.find((block) => block.type === "tool_use");
+  if (data.stop_reason === "max_tokens") {
+    // Odpowiedź ucięta w połowie generowania JSON-a nie daje częściowego
+    // wyniku, tylko pusty/niekompletny obiekt (patrz komentarz przy
+    // CLAUDE_MAX_TOKENS_BY_TYPE) — logujemy to jawnie, bo inaczej wygląda
+    // dokładnie jak "brak błędu, ale pusty odczyt", co jest mylące.
+    logger.error("Claude response truncated by max_tokens", {usage: data.usage});
+    throw new HttpsError("internal", "Model wizyjny nie zmieścił odpowiedzi w limicie — zgłoś to, żeby podnieść limit");
+  }
   if (!toolUse || typeof toolUse.input !== "object") {
     logger.error("Claude response missing tool_use block", {data});
     throw new HttpsError("internal", "Model nie zwrócił oczekiwanej struktury danych");
@@ -331,6 +352,7 @@ exports.parseRosterPhoto = onCall(
         prompt: promptByType[docType],
         schema: schemaByType[docType],
         apiKey: anthropicApiKey.value(),
+        maxTokens: CLAUDE_MAX_TOKENS_BY_TYPE[docType],
       });
 
       logger.info("parseRosterPhoto ok", {
