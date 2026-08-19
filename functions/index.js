@@ -7,18 +7,17 @@ const logger = require("firebase-functions/logger");
 
 initializeApp();
 
-const geminiApiKey = defineSecret("GEMINI_API_KEY");
+const anthropicApiKey = defineSecret("ANTHROPIC_API_KEY");
 
-// Model wizyjny użyty do odczytu zdjęcia płachty — alias "latest" zamiast
-// konkretnej wersji (np. gemini-2.5-flash), bo te bywają wycofywane dla
-// nowych kluczy API bez ostrzeżenia (tak było przy pierwszym wdrożeniu) —
-// alias sam wskazuje na aktualnie zalecany model Flash. To darmowy poziom
-// Gemini API (limit zapytań/minutę, bez karty płatniczej). Jeśli jakość
-// odczytu okaże się za słaba na tę bałaganiarską tabelę, warto spróbować
-// "gemini-pro-latest" albo wrócić do Anthropic (patrz git historia tego
-// pliku — poprzednia wersja wołała Claude Sonnet 5).
-const GEMINI_MODEL = "gemini-flash-latest";
-const GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models";
+// Model wizyjny użyty do odczytu zdjęcia płachty. Przeszliśmy tu z Gemini
+// (darmowy poziom) na Claude, bo Gemini zbyt często odpowiadał błędem 503
+// (model przeciążony) — Claude jest płatny za zapytanie, ale bez tego
+// problemu. Haiku wybrany jako najtańszy/najszybszy wariant; jeśli jakość
+// odczytu tej bałaganiarskiej tabeli okaże się za słaba, warto spróbować
+// "claude-sonnet-5" (dokładniejszy, droższy).
+const CLAUDE_MODEL = "claude-haiku-4-5-20251001";
+const CLAUDE_API_URL = "https://api.anthropic.com/v1/messages";
+const CLAUDE_MAX_TOKENS = 8192;
 
 const SHIFT_ASSIGNMENT_SCHEMA = {
   type: "object",
@@ -227,76 +226,68 @@ Przepisz WSZYSTKIE sekcje, WSZYSTKIE osoby i WSZYSTKIE dni widoczne na zdjęciu 
 kolumn, nawet jeśli komórka jest pusta (wtedy text to pusty string).`;
 
 /**
- * Gemini opisuje typy schematu wielkimi literami (OBJECT/STRING/ARRAY...),
- * w odróżnieniu od standardowego JSON Schema używanego gdzie indziej — ta
- * funkcja rekurencyjnie przerabia jeden wspólny schemat na ten wariant,
- * żeby nie trzymać dwóch kopii tej samej struktury.
- */
-function toGeminiSchema(schema) {
-  if (Array.isArray(schema)) return schema.map(toGeminiSchema);
-  if (schema && typeof schema === "object") {
-    const result = {};
-    for (const [key, value] of Object.entries(schema)) {
-      result[key] = key === "type" && typeof value === "string" ? value.toUpperCase() : toGeminiSchema(value);
-    }
-    return result;
-  }
-  return schema;
-}
-
-/**
- * Wywołuje Gemini generateContent z jednym lub kilkoma zdjęciami i wymusza
- * odpowiedź w postaci JSON zgodnego z podanym schematem
- * (responseMimeType + responseSchema) — dużo pewniejsze niż proszenie o
- * "czysty JSON" w tekście.
+ * Wywołuje Claude Messages API z jednym lub kilkoma zdjęciami i wymusza
+ * strukturalną odpowiedź przez narzędzie (tool_choice wskazujące na jedyne
+ * dostępne narzędzie, którego input_schema to podany schemat) — dużo
+ * pewniejsze niż proszenie o "czysty JSON" w tekście, i nie wymaga (w
+ * przeciwieństwie do Gemini) osobnego przerabiania schematu, bo Claude
+ * przyjmuje standardowy JSON Schema wprost.
  */
 async function callVisionModel({images, prompt, schema, apiKey}) {
-  const parts = [
-    ...images.map((img) => ({inlineData: {mimeType: img.contentType, data: img.data}})),
-    {text: prompt},
+  const content = [
+    ...images.map((img) => ({
+      type: "image",
+      source: {type: "base64", media_type: img.contentType, data: img.data},
+    })),
+    {type: "text", text: prompt},
   ];
-
-  const response = await fetch(`${GEMINI_API_URL}/${GEMINI_MODEL}:generateContent`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-goog-api-key": apiKey,
-    },
-    body: JSON.stringify({
-      contents: [{parts}],
-      generationConfig: {
-        responseMimeType: "application/json",
-        responseSchema: toGeminiSchema(schema),
-      },
-    }),
+  const body = JSON.stringify({
+    model: CLAUDE_MODEL,
+    max_tokens: CLAUDE_MAX_TOKENS,
+    messages: [{role: "user", content}],
+    tools: [{name: "extract_roster_data", description: "Zwraca odczytane dane w ustalonej strukturze.", input_schema: schema}],
+    tool_choice: {type: "tool", name: "extract_roster_data"},
   });
 
-  if (!response.ok) {
+  // Claude bywa chwilowo przeciążony (529) albo ogranicza liczbę zapytań na
+  // minutę (429) — oba znikają same po kilku sekundach, więc krótko
+  // ponawiamy z narastającym odstępem zamiast od razu poddawać się
+  // użytkownikowi jednym nieudanym zapytaniem.
+  const maxAttempts = 3;
+  const retryableStatuses = new Set([429, 500, 502, 503, 529]);
+  let response;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    response = await fetch(CLAUDE_API_URL, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      body,
+    });
+    if (response.ok) break;
     const text = await response.text().catch(() => "");
-    logger.error("Gemini API error", {status: response.status, text});
-    throw new HttpsError("internal", `Model wizyjny odpowiedział błędem (${response.status})`);
+    logger.error("Claude API error", {status: response.status, text, attempt});
+    if (!retryableStatuses.has(response.status) || attempt === maxAttempts) {
+      throw new HttpsError("internal", `Model wizyjny odpowiedział błędem (${response.status})`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
   }
 
   const data = await response.json();
-  const text = data.candidates && data.candidates[0] && data.candidates[0].content &&
-    data.candidates[0].content.parts && data.candidates[0].content.parts[0] &&
-    data.candidates[0].content.parts[0].text;
-  if (!text) {
-    logger.error("Gemini response missing text part", {data});
+  const toolUse = Array.isArray(data.content) && data.content.find((block) => block.type === "tool_use");
+  if (!toolUse || typeof toolUse.input !== "object") {
+    logger.error("Claude response missing tool_use block", {data});
     throw new HttpsError("internal", "Model nie zwrócił oczekiwanej struktury danych");
   }
-  try {
-    return JSON.parse(text);
-  } catch (e) {
-    logger.error("Failed to parse Gemini JSON response", {text});
-    throw new HttpsError("internal", "Nie udało się przetworzyć odpowiedzi modelu");
-  }
+  return toolUse.input;
 }
 
 /**
  * Odczytuje strukturę płachty (drużyny albo stacje manewrowe) ze zdjęć,
- * wysyłając je do modelu wizyjnego Gemini. Dostępne tylko dla
- * instruktora/administratora — wywołanie kosztuje limit/pieniądze, więc
+ * wysyłając je do modelu wizyjnego Claude. Dostępne tylko dla
+ * instruktora/administratora — wywołanie kosztuje pieniądze, więc
  * sprawdzamy rolę po stronie serwera, nie ufając samemu faktowi zalogowania.
  */
 exports.parseRosterPhoto = onCall(
@@ -304,7 +295,7 @@ exports.parseRosterPhoto = onCall(
     // JSON-a na zdjęcie (komórka na każdy dzień x każdą osobę) niż płachta
     // dnia, więc potrzebuje więcej czasu; płachcie to nie szkodzi, ta i tak
     // kończy się dużo szybciej.
-    {secrets: [geminiApiKey], region: "europe-west1", timeoutSeconds: 180, memory: "512MiB"},
+    {secrets: [anthropicApiKey], region: "europe-west1", timeoutSeconds: 180, memory: "512MiB"},
     async (request) => {
       const uid = request.auth && request.auth.uid;
       if (!uid) {
@@ -339,7 +330,7 @@ exports.parseRosterPhoto = onCall(
         images,
         prompt: promptByType[docType],
         schema: schemaByType[docType],
-        apiKey: geminiApiKey.value(),
+        apiKey: anthropicApiKey.value(),
       });
 
       logger.info("parseRosterPhoto ok", {
