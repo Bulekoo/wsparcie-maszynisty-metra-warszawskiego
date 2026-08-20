@@ -18,8 +18,25 @@ class SpeedEstimationService {
   DateTime? _lastSampleAt;
   double _velocityMps = 0;
 
-  /// Szum czujnika poniżej tej wartości bezwzględnej jest ignorowany (nie
-  /// całkowany) — spowalnia narastanie dryfu w trakcie postoju.
+  /// Ciągle aktualizowany szacunek spoczynkowego przesunięcia zera czujnika
+  /// (montaż telefonu rzadko daje idealne 0 nawet w bezruchu) — bez tego
+  /// nawet niewielki, stały błąd odczytu w kierunku "hamowania" narasta w
+  /// całkowaniu bez końca i w kilka sekund zjada całą prędkość zdobytą przy
+  /// rozruchu (dokładnie zaobserwowany błąd: prędkość rosła przy
+  /// przyspieszaniu, po czym niemal od razu spadała do zera — [_velocityMps]
+  /// jest przycięte do >= 0, więc ciągły dryf w dół po prostu "utyka" na
+  /// zerze zamiast być widoczny jako narastający błąd). Aktualizowany WOLNO
+  /// (mała waga) i tylko z próbek bliskich ciszy (patrz [_biasQuietBand],
+  /// SZERSZE niż [_noiseDeadband] celowo — ma obejmować też drobny szum w
+  /// trakcie wybiegu), żeby nie "uczyć się" prawdziwego ruchu jako
+  /// przesunięcia zera.
+  double _biasEstimate = 0;
+  static const double _biasQuietBand = 0.15;
+  static const double _biasLearnRate = 0.01;
+
+  /// Szum czujnika poniżej tej wartości bezwzględnej (PO odjęciu
+  /// [_biasEstimate]) jest ignorowany (nie całkowany) — spowalnia narastanie
+  /// dryfu w trakcie postoju.
   static const double _noiseDeadband = 0.05;
 
   /// Czysto sanitarny sufit na wynik całkowania — nie ma fizycznego
@@ -38,15 +55,21 @@ class SpeedEstimationService {
   void start({required MotionAxis axis, required bool axisInverted}) {
     if (_sub != null || axis == MotionAxis.magnitude) return;
     _lastSampleAt = null;
+    _biasEstimate = 0;
     _sub = userAccelerometerEventStream(samplingPeriod: SensorInterval.gameInterval).listen(
       (event) {
-        var value = switch (axis) {
+        var raw = switch (axis) {
           MotionAxis.x => event.x,
           MotionAxis.y => event.y,
           MotionAxis.z => event.z,
           MotionAxis.magnitude => 0.0,
         };
-        if (axisInverted) value = -value;
+        if (axisInverted) raw = -raw;
+
+        if (raw.abs() < _biasQuietBand) {
+          _biasEstimate = _biasEstimate * (1 - _biasLearnRate) + raw * _biasLearnRate;
+        }
+        final value = raw - _biasEstimate;
 
         final now = DateTime.now();
         final lastSampleAt = _lastSampleAt;
@@ -75,6 +98,10 @@ class SpeedEstimationService {
 
   /// Woła ekran wywołujący w chwili, gdy prędkość NA PEWNO wynosi 0 —
   /// jedyny sposób trzymania dryfu w ryzach bez GPS/koła jako korekty.
+  /// CELOWO nie zeruje [_biasEstimate] — to osobny, wolno aktualizowany
+  /// szacunek przesunięcia zera czujnika (montaż telefonu), nie prędkości;
+  /// wyzerowanie go razem z prędkością zgubiłoby dopiero co nauczoną korektę
+  /// tuż przed kolejnym ruszeniem, kiedy jest najbardziej aktualna.
   void resetVelocity() {
     _velocityMps = 0;
     velocityMps.value = 0;

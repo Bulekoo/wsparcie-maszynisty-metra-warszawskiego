@@ -508,13 +508,16 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   /// Niezależne od [_applyAutoDetectMethod] (nie wymaga wybranego
   /// przystanku/kursu ani "jeszcze niepotwierdzonego" stanu — to ciągły
   /// odczyt, nie jednorazowe wykrycie) — jedyny warunek to włączone
-  /// auto-wykrywanie metodą akcelerometru na konkretnej osi ze znakiem
-  /// (patrz SpeedEstimationService.start). Dwa niezależne nasłuchy tego
-  /// samego strumienia akcelerometru (ten i _motionService) są bezpieczne —
-  /// to strumień rozgłoszeniowy.
+  /// auto-wykrywanie na konkretnej osi ze znakiem (patrz
+  /// SpeedEstimationService.start), NIEZALEŻNIE od tego, która metoda
+  /// (akcelerometr czy profil wzorcowy — obie w końcu i tak nasłuchują tego
+  /// samego akcelerometru) — BLE nie ma tu zastosowania, bo nie czyta
+  /// żadnej osi. Dwa niezależne nasłuchy tego samego strumienia akcelerometru
+  /// (ten i _motionService) są bezpieczne — to strumień rozgłoszeniowy.
   void _syncSpeedEstimation() {
     if (_autoDetectEnabled &&
-        _autoDetectMethod == AutoDetectMethod.accelerometer &&
+        (_autoDetectMethod == AutoDetectMethod.accelerometer ||
+            _autoDetectMethod == AutoDetectMethod.referenceTrace) &&
         _autoDetectAxis != MotionAxis.magnitude) {
       _speedService.start(
         axis: _autoDetectAxis,
