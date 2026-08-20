@@ -128,6 +128,46 @@ void main() {
     expect(candidates.first.brakingZoneOnsetSeconds, 150);
   });
 
+  test('na danych ZE ZNAKIEM przypadkowy szarpnięcia w kierunku przyspieszania nie mylony jest z hamowaniem', () {
+    // Regresja na uwagę: nie wolno zakładać z góry, że przyspieszanie jest
+    // "na plusie" (bywa na minusie, zależnie od montażu telefonu) — znak
+    // przyspieszania trzeba wyznaczyć z samego nagrania. Tu przyspieszanie
+    // jest UJEMNE. Scenariusz: prawdziwe hamowanie (dodatnie, przeciwny
+    // znak) kończy się dużo wcześniej niż koniec odcinka, a tuż przed
+    // przyjazdem jest jeszcze przypadkowe szarpnięcie W TYM SAMYM kierunku
+    // co przyspieszanie (ujemne) — np. drobna korekta. Samo progowanie po
+    // energii (bez znaku) złapałoby TO szarpnięcie jako "koniec strefy
+    // hamowania", bo jest bliżej przyjazdu; ze znakiem — poprawnie je pomija
+    // (zły kierunek) i znajduje prawdziwy początek hamowania wcześniej.
+    final resolved = [
+      _point(actualSeconds: 72000, stationCode: 'A1'),
+      _point(actualSeconds: 72200, stationCode: 'A4'),
+    ];
+    final samples = <ShiftMotionSample>[];
+    void addRange(int fromT, int toT, double value) {
+      for (var t = fromT; t <= toT; t += 2) {
+        samples.add(_sample(baseMs, t, value));
+      }
+    }
+
+    addRange(0, 14, -1.0); // przyspieszenie — UJEMNE
+    addRange(16, 100, 0.02); // wybieg
+    addRange(102, 130, 0.7); // prawdziwe hamowanie — DODATNIE (przeciwny znak)
+    addRange(132, 160, 0.02); // cisza między hamowaniem a przypadkowym szarpnięciem
+    addRange(162, 180, -0.6); // przypadkowe szarpnięcie w kierunku PRZYSPIESZANIA (ujemne)
+    addRange(182, 200, 0.02); // postój
+
+    final candidates = extractCandidateLegsFromResolved(
+      resolved: resolved,
+      samples: samples,
+      referenceStart: referenceStart,
+      stationName: _stationName,
+    );
+
+    expect(candidates, hasLength(1));
+    expect(candidates.first.brakingZoneOnsetSeconds, 102);
+  });
+
   test('odcinek z opóźnieniem/wyprzedzeniem >= 120s zostaje wykluczony', () {
     final resolved = [
       _point(actualSeconds: 72000, stationCode: 'A1', deltaSeconds: 10),

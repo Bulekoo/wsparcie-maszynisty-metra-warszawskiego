@@ -65,7 +65,93 @@ const _belowStreakToStop = 2;
 /// ostatnie 15% odcinka.
 const _fallbackBrakingZoneFraction = 0.85;
 
+/// Fragment odcinka (od odjazdu) użyty do empirycznego ustalenia, który znak
+/// odpowiada przyspieszaniu — patrz [_findBrakingOnset]. Pierwsze 30%
+/// odcinka z pewnością obejmuje cały wybieg przyspieszenia, nawet na
+/// krótszych szlakach.
+const _accelDetectionFraction = 0.3;
+
 double _maxAbs(({int t, double avg, double min, double max}) s) => [s.avg.abs(), s.min.abs(), s.max.abs()].reduce(max);
+
+/// Szuka wstecz od końca odcinka momentu, w którym zaczyna się hamowanie —
+/// najpierw pomija ciszę postoju na stacji docelowej (dwell), potem śledzi
+/// poprzedzającą ją elevated wartość (prawdziwe hamowanie) aż do jej
+/// początku. Zwraca null, gdy się nie uda (wtedy wywołujący spada do
+/// [_fallbackBrakingZoneFraction]).
+///
+/// Gdy próbki mają ZNAK (konkretna oś, nie magnitude — sqrt(x²+y²+z²) nigdy
+/// nie jest ujemne), hamowanie odróżniamy wprost po kierunku, nie tylko po
+/// samej energii — dokładniejsze, bo np. boczne szarpnięcie na łuku ma
+/// wysoką magnitude, ale nie ma spójnego znaku hamowania. Kierunku "do
+/// przodu" NIE zakładamy z góry jako dodatniego: telefon bywa zamontowany
+/// różnie, a nawet po kalibracji axisInverted potrafi się zdarzyć, że
+/// przyspieszanie wychodzi na minusie — więc znak przyspieszania ustalamy
+/// EMPIRYCZNIE z samego nagrania (szczyt w pierwszej jego części, patrz
+/// [_accelDetectionFraction]), a hamowanie to po prostu przeciwny znak.
+int? _findBrakingOnset({
+  required List<({int t, double avg, double min, double max})> legSamples,
+  required int legStart,
+  required int legDuration,
+}) {
+  final searchFloor = legStart + (legDuration * _searchWindowFraction).round();
+  final windowSamples = legSamples.where((s) => s.t >= searchFloor).toList();
+  if (windowSamples.isEmpty) return null;
+
+  var windowPeak = 0.0;
+  for (final s in windowSamples) {
+    windowPeak = max(windowPeak, _maxAbs(s));
+  }
+  if (windowPeak <= 0) return null;
+  final elevatedThreshold = windowPeak * _elevatedFraction;
+
+  final isSigned = legSamples.any((s) => s.min < -0.01 || s.avg < -0.01);
+  int? accelSign;
+  if (isSigned) {
+    final accelWindowEnd = legStart + (legDuration * _accelDetectionFraction).round();
+    var bestAbs = 0.0;
+    for (final s in legSamples) {
+      if (s.t > accelWindowEnd) break;
+      final abs = _maxAbs(s);
+      if (abs > bestAbs) {
+        bestAbs = abs;
+        accelSign = s.avg >= 0 ? 1 : -1;
+      }
+    }
+    // Brak wyraźnego kierunku w fazie przyspieszania (np. bardzo łagodny
+    // rozruch) — nie ufamy znakowi, spadamy do samej energii.
+    if (bestAbs < elevatedThreshold) accelSign = null;
+  }
+
+  bool isBraking(({int t, double avg, double min, double max}) s) {
+    if (accelSign == null) return _maxAbs(s) >= elevatedThreshold;
+    final sampleSign = s.avg >= 0 ? 1 : -1;
+    return sampleSign != accelSign && _maxAbs(s) >= elevatedThreshold;
+  }
+
+  var skippingDwell = true;
+  int? onsetT;
+  var belowStreak = 0;
+  for (final s in legSamples.reversed) {
+    if (s.t < searchFloor) break;
+    final braking = isBraking(s);
+    if (skippingDwell) {
+      if (braking) {
+        skippingDwell = false;
+        onsetT = s.t;
+        belowStreak = 0;
+      }
+      continue;
+    }
+    if (braking) {
+      onsetT = s.t;
+      belowStreak = 0;
+    } else {
+      belowStreak++;
+      if (belowStreak >= _belowStreakToStop) break;
+    }
+  }
+  return onsetT;
+}
 
 /// Wersja asynchroniczna — dociąga brakujące kody stacji z lokalnego
 /// rozkładu (patrz ScheduleRepository.getRunWithStops) i deleguje do czystej,
@@ -175,40 +261,7 @@ List<CandidateLeg> extractCandidateLegsFromResolved({
     final legSamples = sampleTs.where((s) => s.t >= a.t && s.t <= b.t).toList();
     if (legSamples.isEmpty) continue;
 
-    final searchFloor = a.t + (legDuration * _searchWindowFraction).round();
-    final windowSamples = legSamples.where((s) => s.t >= searchFloor).toList();
-    if (windowSamples.isEmpty) continue;
-
-    var windowPeak = 0.0;
-    for (final s in windowSamples) {
-      windowPeak = max(windowPeak, _maxAbs(s));
-    }
-    if (windowPeak <= 0) continue;
-    final elevatedThreshold = windowPeak * _elevatedFraction;
-
-    var skippingDwell = true;
-    int? onsetT;
-    var belowStreak = 0;
-    for (final s in legSamples.reversed) {
-      if (s.t < searchFloor) break;
-      final isElevated = _maxAbs(s) >= elevatedThreshold;
-      if (skippingDwell) {
-        if (isElevated) {
-          skippingDwell = false;
-          onsetT = s.t;
-          belowStreak = 0;
-        }
-        continue;
-      }
-      if (isElevated) {
-        onsetT = s.t;
-        belowStreak = 0;
-      } else {
-        belowStreak++;
-        if (belowStreak >= _belowStreakToStop) break;
-      }
-    }
-
+    final onsetT = _findBrakingOnset(legSamples: legSamples, legStart: a.t, legDuration: legDuration);
     final brakingZoneOnsetSeconds =
         (onsetT != null ? onsetT - a.t : (legDuration * _fallbackBrakingZoneFraction).round())
             .clamp(0, legDuration);
