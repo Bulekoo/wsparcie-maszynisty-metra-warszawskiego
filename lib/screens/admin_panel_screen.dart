@@ -6,6 +6,7 @@ import '../services/app_settings_service.dart';
 import 'admin_beacon_registration_screen.dart';
 import 'admin_motion_monitoring_screen.dart';
 import 'admin_provision_accounts_screen.dart';
+import 'admin_reference_profiles_screen.dart';
 import 'admin_szlak_travel_times_screen.dart';
 import 'admin_team_shift_hours_screen.dart';
 import 'admin_users_screen.dart';
@@ -270,6 +271,22 @@ class AdminPanelScreen extends StatelessWidget {
                 ),
               ),
             ),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.route),
+              title: const Text('Profile wzorcowe odcinków'),
+              subtitle: const Text(
+                'Przegląd/edycja/kasowanie nagranych profili dla 3. metody auto-wykrywania (eksperymentalne)',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const AdminReferenceProfilesScreen(),
+                ),
+              ),
+            ),
+          ),
           Card(
             child: ListTile(
               leading: const Icon(Icons.schedule),

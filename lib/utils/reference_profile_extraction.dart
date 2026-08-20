@@ -37,9 +37,16 @@ const _maxDeltaSecondsForCleanLeg = 120;
 /// sparowanie dwóch niesąsiadujących potwierdzeń, nie prawdziwy szlak M1/M2.
 const _maxLegDurationSeconds = 1200;
 
-/// Próg "podwyższonej" wartości względem szczytu CAŁEGO odcinka — względny,
-/// nie bezwzględny, bo działa niezależnie od tego, jaka oś/czułość była
-/// akurat skonfigurowana podczas nagrywania.
+/// Próg "podwyższonej" wartości względem szczytu OKNA PRZESZUKIWANIA (patrz
+/// [_searchWindowFraction]), NIE całego odcinka — względny, nie bezwzględny,
+/// bo działa niezależnie od tego, jaka oś/czułość była akurat skonfigurowana
+/// podczas nagrywania. Celowo NIE liczymy tego od szczytu całego odcinka:
+/// ten niemal zawsze wypada na przyspieszeniu zaraz po odjeździe (mocniejsze
+/// niż hamowanie na tym torze, zwłaszcza przy hamowaniu odzyskowym), więc
+/// próg policzony od niego byłby dla hamowania nieosiągalny — wsteczne
+/// skanowanie nigdy nie znalazłoby "podwyższonej" próbki i zawsze spadałoby
+/// do awaryjnego [_fallbackBrakingZoneFraction] (potwierdzone w praktyce:
+/// strefa hamowania pokazywała się dopiero tuż przed samym przyjazdem).
 const _elevatedFraction = 0.4;
 
 /// Wsteczne skanowanie (patrz niżej) nie schodzi głębiej niż do połowy
@@ -168,14 +175,17 @@ List<CandidateLeg> extractCandidateLegsFromResolved({
     final legSamples = sampleTs.where((s) => s.t >= a.t && s.t <= b.t).toList();
     if (legSamples.isEmpty) continue;
 
-    var peak = 0.0;
-    for (final s in legSamples) {
-      peak = max(peak, _maxAbs(s));
-    }
-    if (peak <= 0) continue;
-    final elevatedThreshold = peak * _elevatedFraction;
-
     final searchFloor = a.t + (legDuration * _searchWindowFraction).round();
+    final windowSamples = legSamples.where((s) => s.t >= searchFloor).toList();
+    if (windowSamples.isEmpty) continue;
+
+    var windowPeak = 0.0;
+    for (final s in windowSamples) {
+      windowPeak = max(windowPeak, _maxAbs(s));
+    }
+    if (windowPeak <= 0) continue;
+    final elevatedThreshold = windowPeak * _elevatedFraction;
+
     var skippingDwell = true;
     int? onsetT;
     var belowStreak = 0;

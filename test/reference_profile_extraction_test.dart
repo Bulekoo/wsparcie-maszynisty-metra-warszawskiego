@@ -94,6 +94,40 @@ void main() {
     expect(candidates[1].brakingZoneOnsetSeconds, 170);
   });
 
+  test('hamowanie SŁABSZE niż przyspieszenie wciąż zostaje wykryte (próg liczony od szczytu okna, nie całego odcinka)', () {
+    // Regresja na realny zgłoszony błąd: gdy próg liczono od szczytu CAŁEGO
+    // odcinka (zdominowanego przez mocniejsze przyspieszenie), słabsze
+    // hamowanie nigdy go nie przekraczało i algorytm zawsze spadał do
+    // awaryjnych 85% odcinka — czyli praktycznie tuż przed przyjazdem.
+    final resolved = [
+      _point(actualSeconds: 72000, stationCode: 'A1'),
+      _point(actualSeconds: 72200, stationCode: 'A4'),
+    ];
+    final samples = <ShiftMotionSample>[];
+    void addRange(int fromT, int toT, double value) {
+      for (var t = fromT; t <= toT; t += 2) {
+        samples.add(_sample(baseMs, t, value));
+      }
+    }
+
+    addRange(0, 14, 1.5); // mocne przyspieszenie
+    addRange(16, 148, 0.08); // wybieg
+    addRange(150, 194, 0.5); // wyraźnie słabsze hamowanie
+    addRange(196, 200, 0.05); // postój
+
+    final candidates = extractCandidateLegsFromResolved(
+      resolved: resolved,
+      samples: samples,
+      referenceStart: referenceStart,
+      stationName: _stationName,
+    );
+
+    expect(candidates, hasLength(1));
+    // Prawdziwy początek hamowania to 150; stary błąd dawałby awaryjne 170
+    // (0.85 * 200) — te dwie wartości muszą się różnić, żeby test miał sens.
+    expect(candidates.first.brakingZoneOnsetSeconds, 150);
+  });
+
   test('odcinek z opóźnieniem/wyprzedzeniem >= 120s zostaje wykluczony', () {
     final resolved = [
       _point(actualSeconds: 72000, stationCode: 'A1', deltaSeconds: 10),
