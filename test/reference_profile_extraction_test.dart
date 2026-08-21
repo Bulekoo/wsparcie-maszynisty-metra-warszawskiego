@@ -168,6 +168,38 @@ void main() {
     expect(candidates.first.brakingZoneOnsetSeconds, 102);
   });
 
+  test('strefa hamowania nie może być krótsza niż 30s, nawet jeśli skan znajdzie krótszą', () {
+    // Regresja na realnie zgłoszony błąd: wykryty (albo awaryjny) początek
+    // hamowania tuż przed samym końcem odcinka (np. 8s) nie odpowiada
+    // realnemu czasowi hamowania do przystanku — twardy dolny limit
+    // wymusza co najmniej 30s, niezależnie od tego co wyszło ze skanu.
+    final resolved = [
+      _point(actualSeconds: 72000, stationCode: 'A1'),
+      _point(actualSeconds: 72100, stationCode: 'A4'), // legDuration = 100
+    ];
+    final samples = <ShiftMotionSample>[];
+    void addRange(int fromT, int toT, double value) {
+      for (var t = fromT; t <= toT; t += 2) {
+        samples.add(_sample(baseMs, t, value));
+      }
+    }
+
+    addRange(0, 14, 1.0); // przyspieszenie
+    addRange(16, 90, 0.05); // wybieg — cichy aż do samego końca
+    addRange(92, 100, 1.0); // "hamowanie" wykryte dopiero na ostatnie 8s
+
+    final candidates = extractCandidateLegsFromResolved(
+      resolved: resolved,
+      samples: samples,
+      referenceStart: referenceStart,
+      stationName: _stationName,
+    );
+
+    expect(candidates, hasLength(1));
+    // Skan znalazłby 92 (8s przed końcem) — limit ścina to do 100-30=70.
+    expect(candidates.first.brakingZoneOnsetSeconds, 70);
+  });
+
   test('odcinek z opóźnieniem/wyprzedzeniem >= 120s zostaje wykluczony', () {
     final resolved = [
       _point(actualSeconds: 72000, stationCode: 'A1', deltaSeconds: 10),

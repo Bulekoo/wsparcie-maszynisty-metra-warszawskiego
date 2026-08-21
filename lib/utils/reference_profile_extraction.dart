@@ -65,6 +65,16 @@ const _belowStreakToStop = 2;
 /// ostatnie 15% odcinka.
 const _fallbackBrakingZoneFraction = 0.85;
 
+/// Twardy dolny limit długości strefy hamowania (w sekundach) — niezależnie
+/// od tego, co wykryje skan wsteczny ANI fallback powyżej. W praktyce
+/// (doświadczenie maszynisty) realne hamowanie do przystanku, od jego
+/// początku do faktycznego odjazdu, trwa co najmniej tyle. Chroni przed zbyt
+/// późno wyznaczoną strefą — a przez to i za późnym [minArmDelay] w
+/// PunctualityClockScreen._resolveCooldown, które w skrajnym przypadku może
+/// nawet przyciąć się do 0 i pozbawić metodę "profil wzorcowy" ochrony przed
+/// pomyleniem postoju w tunelu z przyjazdem.
+const _minBrakingZoneSeconds = 30;
+
 /// Fragment odcinka (od odjazdu) użyty do empirycznego ustalenia, który znak
 /// odpowiada przyspieszaniu — patrz [_findBrakingOnset]. Pierwsze 30%
 /// odcinka z pewnością obejmuje cały wybieg przyspieszenia, nawet na
@@ -262,9 +272,13 @@ List<CandidateLeg> extractCandidateLegsFromResolved({
     if (legSamples.isEmpty) continue;
 
     final onsetT = _findBrakingOnset(legSamples: legSamples, legStart: a.t, legDuration: legDuration);
-    final brakingZoneOnsetSeconds =
-        (onsetT != null ? onsetT - a.t : (legDuration * _fallbackBrakingZoneFraction).round())
-            .clamp(0, legDuration);
+    final rawOnsetSeconds =
+        onsetT != null ? onsetT - a.t : (legDuration * _fallbackBrakingZoneFraction).round();
+    // Strefa hamowania musi trwać co najmniej _minBrakingZoneSeconds — patrz
+    // doc-comment tej stałej — więc jej początek nie może być bliżej końca
+    // odcinka niż na tyle sekund, niezależnie co wykrył skan powyżej.
+    final maxOnsetForMinimumZone = (legDuration - _minBrakingZoneSeconds).clamp(0, legDuration);
+    final brakingZoneOnsetSeconds = rawOnsetSeconds.clamp(0, maxOnsetForMinimumZone);
 
     candidates.add(
       CandidateLeg(

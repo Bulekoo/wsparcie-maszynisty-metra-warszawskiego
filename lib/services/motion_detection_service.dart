@@ -128,6 +128,15 @@ class MotionDetectionService {
   }) {
     if (_sub != null) return;
     _aboveThresholdSince = null;
+    // Bez tego resetu cooldown nowego odcinka liczył się od WYZWOLENIA
+    // POPRZEDNIEGO odcinka (ten sam obiekt serwisu żyje przez cały kurs;
+    // _confirmDeparture zawsze robi stop() tuż przed start() dla kolejnego
+    // przystanku) — a nie od startu bieżącego nasłuchu. Dla metody "profil
+    // wzorcowy", gdzie cooldown to CAŁY czas przejazdu odcinka, to
+    // praktycznie blokowało wykrycie na większości/całym nowym odcinku,
+    // dopóki nie minął cooldown liczony od poprzedniego (już nieaktualnego)
+    // zdarzenia — stąd "czasem nie zalicza odjazdu".
+    _lastTrigger = null;
     _quietSince = null;
     _notQuietSince = null;
     _armedForStreak = false;

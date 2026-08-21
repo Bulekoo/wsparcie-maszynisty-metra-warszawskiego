@@ -39,6 +39,23 @@ class SpeedEstimationService {
   /// dryfu w trakcie postoju.
   static const double _noiseDeadband = 0.05;
 
+  /// Kierunek "do przodu" na skalibrowanej osi — celowo NIE zakładany z góry
+  /// jako stała konwencja (np. "dodatnie = przyspieszanie"): to, czy
+  /// przyspieszanie wychodzi na plus czy minus, zależy od zamontowania
+  /// telefonu i bywa różne nawet po kalibracji axisInverted (potwierdzone w
+  /// praktyce błędem: prędkość ROSŁA przy hamowaniu, malała przy
+  /// przyspieszaniu — dokładnie odwrotny znak od tego, co zakładał
+  /// wcześniejszy, sztywno wpisany komentarz w tym pliku). Ustalany
+  /// EMPIRYCZNIE z pierwszych [_signCalibrationWindow] po każdym
+  /// [resetVelocity] — to jedyny moment, kiedy wiadomo na pewno, że
+  /// odczytywany ruch to przyspieszanie (skład właśnie odjeżdża ze stacji,
+  /// gdzie przed chwilą stał). W tym oknie próbki są zbierane, ale NIE
+  /// całkowane — dopiero po ustaleniu znaku.
+  double? _forwardSign;
+  DateTime? _signCalibrationStartedAt;
+  double _signCalibrationSum = 0;
+  static const Duration _signCalibrationWindow = Duration(seconds: 2);
+
   /// Czysto sanitarny sufit na wynik całkowania — nie ma fizycznego
   /// znaczenia (żaden pociąg metra tyle nie jedzie), chroni tylko przed
   /// absurdalnym odczytem po długim czasie bez resetu.
@@ -56,6 +73,9 @@ class SpeedEstimationService {
     if (_sub != null || axis == MotionAxis.magnitude) return;
     _lastSampleAt = null;
     _biasEstimate = 0;
+    _forwardSign = null;
+    _signCalibrationStartedAt = DateTime.now();
+    _signCalibrationSum = 0;
     _sub = userAccelerometerEventStream(samplingPeriod: SensorInterval.gameInterval).listen(
       (event) {
         var raw = switch (axis) {
@@ -72,17 +92,28 @@ class SpeedEstimationService {
         final value = raw - _biasEstimate;
 
         final now = DateTime.now();
+
+        if (_forwardSign == null) {
+          final calibrationStart = _signCalibrationStartedAt!;
+          if (now.difference(calibrationStart) < _signCalibrationWindow) {
+            if (value.abs() >= _noiseDeadband) _signCalibrationSum += value;
+            _lastSampleAt = now;
+            return;
+          }
+          // Okno minęło — ustal znak z tego, co zebraliśmy. Brak wyraźnego
+          // sygnału w ogóle (np. bardzo łagodny rozruch) — bezpieczny
+          // domyślny wybór to dodatnie, zgodnie z konwencją już
+          // ugruntowaną w MotionDetectionService (value >= sensitivity).
+          _forwardSign = _signCalibrationSum < 0 ? -1.0 : 1.0;
+        }
+
         final lastSampleAt = _lastSampleAt;
         _lastSampleAt = now;
         if (lastSampleAt == null) return; // brak dt dla pierwszej próbki
 
         if (value.abs() < _noiseDeadband) return;
         final dtSeconds = now.difference(lastSampleAt).inMicroseconds / 1e6;
-        // Zweryfikowane w ruchu: dla osi/inwersji skalibrowanej pod próg
-        // MotionDetectionService dodatnia wartość odpowiada tu HAMOWANIU, nie
-        // przyspieszaniu (0 przy rozruchu, rosnąco przy hamowaniu) — stąd
-        // znak przeciwny względem [value] tylko w tym całkowaniu.
-        _velocityMps = (_velocityMps - value * dtSeconds).clamp(
+        _velocityMps = (_velocityMps + _forwardSign! * value * dtSeconds).clamp(
           0,
           _maxPlausibleMps,
         );
@@ -102,9 +133,15 @@ class SpeedEstimationService {
   /// szacunek przesunięcia zera czujnika (montaż telefonu), nie prędkości;
   /// wyzerowanie go razem z prędkością zgubiłoby dopiero co nauczoną korektę
   /// tuż przed kolejnym ruszeniem, kiedy jest najbardziej aktualna.
+  /// [_forwardSign] za to CELOWO jest zerowany — moment tuż po odjeździe to
+  /// właśnie ta jedna pewna chwila przyspieszania, z której najlepiej go na
+  /// nowo potwierdzić/wyznaczyć (patrz doc-comment [_forwardSign]).
   void resetVelocity() {
     _velocityMps = 0;
     velocityMps.value = 0;
+    _forwardSign = null;
+    _signCalibrationStartedAt = DateTime.now();
+    _signCalibrationSum = 0;
   }
 
   void stop() {
