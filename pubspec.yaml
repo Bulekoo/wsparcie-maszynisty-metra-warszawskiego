@@ -92,6 +92,7 @@ flutter:
     - assets/exam_questions/images/
     - assets/exam_questions/images/sop/
     - assets/exam_questions/images/wskazniki/
+    - assets/metro_geometry/line_geometry.json
     - assets/exam_questions/images/ikony-hmi-ddu/
 
   # An image asset can refer to one or more resolution-specific "variants", see

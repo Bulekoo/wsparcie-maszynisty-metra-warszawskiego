@@ -38,6 +38,7 @@ import 'incident_list_screen.dart';
 import 'instructor_reports_screen.dart';
 import 'line_closures_screen.dart';
 import 'line_speed_restrictions_screen.dart';
+import 'metro_geometry_map_screen.dart';
 import 'my_authorizations_screen.dart';
 import 'my_shifts_screen.dart';
 import 'profile_screen.dart';
@@ -755,6 +756,17 @@ class _HomeScreenState extends State<HomeScreen> {
                     context,
                     MaterialPageRoute(
                       builder: (_) => const LineClosuresScreen(),
+                    ),
+                  ),
+                ),
+                _HomeTile(
+                  icon: Icons.polyline,
+                  label: 'Geometria linii',
+                  color: Colors.blueGrey,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const MetroGeometryMapScreen(),
                     ),
                   ),
                 ),
