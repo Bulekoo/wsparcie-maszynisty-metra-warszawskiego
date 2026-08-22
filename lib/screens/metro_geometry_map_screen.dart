@@ -26,6 +26,8 @@ class _ProjectedLine {
 
 class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
   final _repository = MetroGeometryRepository();
+  final _transformController = TransformationController();
+  bool _fittedToView = false;
 
   bool _loading = true;
   _ProjectedLine? _m1;
@@ -35,6 +37,31 @@ class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
   Size _canvasSize = const Size(1200, 1800);
 
   ({String line, String name, double distKm})? _selectedStation;
+
+  @override
+  void dispose() {
+    _transformController.dispose();
+    super.dispose();
+  }
+
+  /// Domyślny widok InteractiveViewer pokazuje płótno 1:1 od lewego górnego
+  /// rogu — bez tego maszynista widziałby tylko wąski fragment mapy przy
+  /// otwarciu ekranu i musiałby ręcznie oddalać, żeby zobaczyć całość.
+  /// Woła się raz, dopiero gdy znamy realny rozmiar widocznego obszaru
+  /// (LayoutBuilder) i rozmiar płótna (po wczytaniu geometrii).
+  void _fitToView(Size viewportSize) {
+    if (_fittedToView || _loading) return;
+    _fittedToView = true;
+    final scale = min(
+      viewportSize.width / _canvasSize.width,
+      viewportSize.height / _canvasSize.height,
+    ).clamp(0.2, 1.0);
+    final dx = (viewportSize.width - _canvasSize.width * scale) / 2;
+    final dy = (viewportSize.height - _canvasSize.height * scale) / 2;
+    _transformController.value = Matrix4.identity()
+      ..translateByDouble(dx, dy, 0, 1)
+      ..scaleByDouble(scale, scale, scale, 1);
+  }
 
   @override
   void initState() {
@@ -157,31 +184,43 @@ class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
                     borderRadius: BorderRadius.circular(12),
                   ),
                   clipBehavior: Clip.antiAlias,
-                  child: InteractiveViewer(
-                    minScale: 0.2,
-                    maxScale: 6,
-                    boundaryMargin: const EdgeInsets.all(200),
-                    child: SizedBox(
-                      width: _canvasSize.width,
-                      height: _canvasSize.height,
-                      child: GestureDetector(
-                        onTapUp: (details) => _handleTap(details.localPosition),
-                        child: CustomPaint(
-                          size: _canvasSize,
-                          painter: _MetroGeometryPainter(
-                            m1: _m1!,
-                            m2: _m2!,
-                            z1From: _z1From!,
-                            z1To: _z1To!,
-                            m1Color: m1Color,
-                            m2Color: m2Color,
-                            mutedColor: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.55),
-                            backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-                            textColor: Theme.of(context).colorScheme.onSurface,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      WidgetsBinding.instance.addPostFrameCallback(
+                        (_) => _fitToView(constraints.biggest),
+                      );
+                      return InteractiveViewer(
+                        transformationController: _transformController,
+                        // Bez tego InteractiveViewer wymusza rozmiar dziecka
+                        // do rozmiaru widocznego obszaru i przesuwanie w
+                        // ogóle nie działa — patrz doc-comment [_fitToView].
+                        constrained: false,
+                        minScale: 0.2,
+                        maxScale: 6,
+                        boundaryMargin: const EdgeInsets.all(200),
+                        child: SizedBox(
+                          width: _canvasSize.width,
+                          height: _canvasSize.height,
+                          child: GestureDetector(
+                            onTapUp: (details) => _handleTap(details.localPosition),
+                            child: CustomPaint(
+                              size: _canvasSize,
+                              painter: _MetroGeometryPainter(
+                                m1: _m1!,
+                                m2: _m2!,
+                                z1From: _z1From!,
+                                z1To: _z1To!,
+                                m1Color: m1Color,
+                                m2Color: m2Color,
+                                mutedColor: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.55),
+                                backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+                                textColor: Theme.of(context).colorScheme.onSurface,
+                              ),
+                            ),
                           ),
                         ),
-                      ),
-                    ),
+                      );
+                    },
                   ),
                 ),
                 const SizedBox(height: 6),
