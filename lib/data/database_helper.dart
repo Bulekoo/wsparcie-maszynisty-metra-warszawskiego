@@ -36,7 +36,7 @@ class DatabaseHelper {
       databaseFactory = databaseFactoryFfiWeb;
       return openDatabase(
         'maszynista_metra.db',
-        version: 10,
+        version: 11,
         onCreate: _onCreate,
         onUpgrade: (db, oldVersion, newVersion) async {
           await _dropAll(db);
@@ -50,7 +50,7 @@ class DatabaseHelper {
 
     return openDatabase(
       path,
-      version: 9,
+      version: 10,
       onCreate: _onCreate,
       onUpgrade: (db, oldVersion, newVersion) async {
         await _dropAll(db);

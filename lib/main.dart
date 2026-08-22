@@ -23,7 +23,17 @@ import 'services/sync_outbox_service.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-  await SeedData.seedIfEmpty();
+  try {
+    await SeedData.seedIfEmpty();
+  } catch (e, st) {
+    // Zasiewanie lokalnej bazy (rozkłady, checklisty) może się nie udać z
+    // przyczyn poza kontrolą appki (np. przeglądarka bez wsparcia dla
+    // service workera, którego wymaga sqflite-web, albo uszkodzony
+    // lokalny storage) — bez tego catch, niezłapany wyjątek tutaj zabijał
+    // CAŁY start appki (runApp nigdy się nie wykonywał, sam ekran logowania
+    // się nie pokazywał), zamiast tylko funkcji zależnych od rozkładu.
+    debugPrint('SeedData.seedIfEmpty nie powiodło się: $e\n$st');
+  }
   unawaited(WakelockPlus.enable());
   unawaited(AppNotificationService.init());
   runApp(const MaszynistaApp());

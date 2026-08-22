@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../data/repositories/schedule_repository.dart';
+import '../models/driving_stats_result.dart';
+import '../models/fleet_train.dart';
 import '../models/metro_line.dart';
 import '../models/station.dart';
 import '../providers/auth_provider.dart';
+import '../services/driving_stats_service.dart';
 import 'change_password_screen.dart';
 
 /// Dane tożsamości (imię, nazwisko, numer służbowy, numer maszynisty)
@@ -28,6 +31,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   int? _homeLineId;
   List<Station> _homeStations = [];
   String? _homeStationCode;
+  DrivingStatsResult? _stats;
 
   @override
   void initState() {
@@ -36,6 +40,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _phoneNumberController = TextEditingController(text: appUser.phoneNumber);
     _secondaryPhoneController = TextEditingController(text: appUser.secondaryPhone);
     _loadLines(appUser.homeStationLine, appUser.homeStationCode);
+    _loadStats(appUser.uid);
+  }
+
+  Future<void> _loadStats(String uid) async {
+    final stats = await DrivingStatsService().getStatsForUser(uid);
+    if (mounted) setState(() => _stats = stats);
   }
 
   Future<void> _loadLines(String savedLineName, String savedStationCode) async {
@@ -171,6 +181,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
               icon: const Icon(Icons.lock_reset),
               label: const Text('Zmień hasło'),
             ),
+            const Divider(height: 32),
+            Text('Statystyki jazdy', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 12),
+            _buildStats(),
             if (auth.errorMessage != null) ...[
               const SizedBox(height: 16),
               Text(
@@ -208,6 +222,48 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ],
           onChanged: (code) => setState(() => _homeStationCode = code),
         ),
+      ],
+    );
+  }
+
+  Widget _buildStats() {
+    final stats = _stats;
+    if (stats == null) return const LinearProgressIndicator();
+    if (stats.totalShifts == 0) {
+      return Text(
+        'Brak jeszcze zakończonych służb.',
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.grey),
+      );
+    }
+    final km1 = stats.kmByLine['M1'];
+    final km2 = stats.kmByLine['M2'];
+    final splitParts = [
+      if (km1 != null) 'M1: ${km1.round()} km',
+      if (km2 != null) 'M2: ${km2.round()} km',
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _ReadOnlyField(
+          label: 'Przejechane km',
+          value: '${stats.totalKm.round()} km'
+              '${splitParts.isNotEmpty ? ' (${splitParts.join(', ')})' : ''}',
+        ),
+        const SizedBox(height: 12),
+        _ReadOnlyField(label: 'Zakończone służby', value: '${stats.totalShifts}'),
+        const SizedBox(height: 12),
+        _ReadOnlyField(
+          label: 'Punktualność',
+          value: '${stats.onTimePercentage.round()}%',
+        ),
+        if (stats.mostDrivenModelGroup != null) ...[
+          const SizedBox(height: 12),
+          _ReadOnlyField(
+            label: 'Najczęściej prowadzony',
+            value: '${FleetModelGroup.knownLabels[stats.mostDrivenModelGroup] ?? stats.mostDrivenModelGroup} '
+                '(${stats.mostDrivenModelGroupCount} służb)',
+          ),
+        ],
       ],
     );
   }
