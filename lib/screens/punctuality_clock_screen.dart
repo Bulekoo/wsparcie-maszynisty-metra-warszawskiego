@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -56,7 +57,8 @@ class PunctualityClockScreen extends StatefulWidget {
   State<PunctualityClockScreen> createState() => _PunctualityClockScreenState();
 }
 
-class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
+class _PunctualityClockScreenState extends State<PunctualityClockScreen>
+    with SingleTickerProviderStateMixin {
   final _confirmationRepo = DepartureConfirmationRepository();
   final _runConfirmationSync = RunConfirmationSyncService();
   final _motionEventSync = MotionDetectionEventSyncService();
@@ -93,6 +95,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
 
   Timer? _timer;
   DateTime _now = DateTime.now();
+  // Napędza "płynące" strzałki w _doorSideChangeBar — jeden wspólny,
+  // bezustannie powtarzający się kontroler (nie ma znaczenia, że animuje
+  // się nawet gdy pasek akurat nie jest widoczny, koszt pomijalny).
+  late final AnimationController _doorChangeAnimController;
   // Prawdziwie wybrany kurs (z rozkładu, nigdy skracany bezpośrednio) —
   // wszystkie miejsca wybierające kurs (auto-wybór, przejście do kolejnego
   // kursu, ręczny wybór) przypisują TUTAJ, nigdy do [_selectedRun]. Dzięki
@@ -202,6 +208,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       setState(() => _now = DateTime.now());
     });
+    _doorChangeAnimController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    )..repeat();
     _loadMotionSettings();
     _loadAutoDetectMethod();
   }
@@ -241,6 +251,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
   @override
   void dispose() {
     _timer?.cancel();
+    _doorChangeAnimController.dispose();
     _motionService.dispose();
     _speedService.dispose();
     _calibrationService.dispose();
@@ -1059,8 +1070,24 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     }
     if (!mounted) return;
 
-    final obiegNumber = shift.obiegNumber;
-    if (obiegNumber != null && schedule.selectedObiegNumber != obiegNumber) {
+    // Gdy płachta nie określiła obiegu z góry (shift.obiegNumber == null),
+    // maszynista wybiera go sam ręcznie z pickera — ale to ustawia się w
+    // ScheduleProvider, który (w przeciwieństwie do [_rawSelectedRun]) jest
+    // globalny i PRZETRWAŁ z poprzedniej wizyty na tym ekranie. Dlatego jako
+    // obieg do wznowienia bierzemy [shift.obiegNumber], a w jego braku to,
+    // co zostało z ostatniej ręcznej selekcji.
+    final obiegNumber = shift.obiegNumber ?? schedule.selectedObiegNumber;
+    // Poza "obieg faktycznie inny niż w ScheduleProvider" trzeba to samo
+    // wywołanie odpalić także wtedy, gdy [_rawSelectedRun] jest jeszcze
+    // puste mimo że obieg już się zgadza — bo świeża instancja State (po
+    // powrocie na ekran) zawsze zaczyna z [_rawSelectedRun] == null, nawet
+    // gdy ScheduleProvider już ma poprawny obieg z poprzedniej wizyty. Bez
+    // tego warunku powrót na zegar po krótkim wyjściu (ten sam obieg, więc
+    // pierwszy warunek fałszywy) nigdy nie wywoływał [_onObiegSelected], a
+    // więc i jego logiki wznowienia (patrz komentarz tam) — maszynista
+    // musiał wybierać stację od nowa, mimo że kod do wznowienia istniał.
+    if (obiegNumber != null &&
+        (schedule.selectedObiegNumber != obiegNumber || _rawSelectedRun == null)) {
       _onObiegSelected(schedule, obiegNumber);
     }
   }
@@ -1128,35 +1155,44 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
 
     return Scaffold(
       appBar: AppBar(title: const Text('Zegar punktualności')),
-      // Całość w jednym SingleChildScrollView (zamiast Expanded na liście
-      // przystanków) — panel auto-wykrywania z kalibracją potrafi być wysoki
-      // po rozwinięciu, a przy sztywnym Column i braku przewijania jego dolna
-      // część (np. przycisk "Rozpocznij kalibrację") wychodziła poza widoczny
-      // obszar i była zasłaniana/niedostępna pod dolnym banerem zegara.
-      body: SingleChildScrollView(
-        child: Column(
-          children: [
-            if (!hasFullRosterContext) _buildPickers(schedule, locked: true),
-            if (schedule.runsForObieg.length > 1) _buildRunPicker(schedule),
-            if (canUseExperimental) _buildAutoDetectPanel(),
-            if (_selectedRun != null && _selectedStop != null)
-              _buildContextStrip(_selectedRun!.stopTimes, schedule),
-            if (_isHeldByClosure)
-              _buildHeldByClosureNotice()
-            else if (_isRouteTruncated)
-              _buildRouteTruncatedNotice(schedule)
-            else if (_isInReferenceBrakingZone)
-              _buildBrakingZoneNotice(),
-            const Divider(height: 1),
-            if (_selectedRun == null)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 48),
-                child: Center(child: Text('Wybierz linię, typ dnia i obieg')),
-              )
-            else
-              _buildStopList(_selectedRun!.stopTimes, schedule),
-          ],
-        ),
+      // Pasek kontekstu (5 kafelków stacji) i powiadomienia są NA STAŁE u
+      // góry, poza przewijanym obszarem — mają być widoczne cały czas, a nie
+      // znikać, gdy maszynista przewija w dół po liście przystanków. Reszta
+      // (pickery, wybór kursu, panel auto-wykrywania — ten potrafi być
+      // wysoki po rozwinięciu kalibracji — i sama lista przystanków) jest w
+      // jednym wspólnym SingleChildScrollView poniżej, żeby dolna część
+      // rozwiniętego panelu auto-wykrywania nigdy nie wychodziła poza
+      // widoczny obszar.
+      body: Column(
+        children: [
+          if (_selectedRun != null && _selectedStop != null)
+            _buildContextStrip(_selectedRun!.stopTimes, schedule),
+          if (_isHeldByClosure)
+            _buildHeldByClosureNotice()
+          else if (_isRouteTruncated)
+            _buildRouteTruncatedNotice(schedule)
+          else if (_isInReferenceBrakingZone)
+            _buildBrakingZoneNotice(),
+          const Divider(height: 1),
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(
+                children: [
+                  if (!hasFullRosterContext) _buildPickers(schedule, locked: true),
+                  if (schedule.runsForObieg.length > 1) _buildRunPicker(schedule),
+                  if (canUseExperimental) _buildAutoDetectPanel(),
+                  if (_selectedRun == null)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 48),
+                      child: Center(child: Text('Wybierz linię, typ dnia i obieg')),
+                    )
+                  else
+                    _buildStopList(_selectedRun!.stopTimes, schedule),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
       bottomNavigationBar: SafeArea(child: _buildClockPanel()),
     );
@@ -2088,24 +2124,28 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     return null;
   }
 
+  /// Zielony = strona, która się otworzy na tym przystanku — ten sam
+  /// kolor co "nowa strona" w [_doorSideChangeBar], żeby konwencja koloru
+  /// była spójna w całym panelu.
   Widget _doorSideIndicator(DoorSide side) {
+    final color = Colors.green.shade600;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Icon(Icons.sensor_door, size: 22, color: Colors.blueGrey),
+        Icon(Icons.sensor_door, size: 22, color: color),
         const SizedBox(height: 2),
         Text(
           side == DoorSide.left ? 'LEWA' : 'PRAWA',
           textAlign: TextAlign.center,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 10,
             fontWeight: FontWeight.bold,
-            color: Colors.blueGrey,
+            color: color,
           ),
         ),
-        const Text(
+        Text(
           'drzwi',
-          style: TextStyle(fontSize: 9, color: Colors.blueGrey),
+          style: TextStyle(fontSize: 9, color: color),
         ),
       ],
     );
@@ -2140,32 +2180,44 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     );
   }
 
-  Widget _doorSideChangeWarning() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: Colors.amber.withValues(alpha: 0.25),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: Colors.amber.shade700),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            Icons.warning_amber_rounded,
-            size: 16,
-            color: Colors.amber.shade900,
-          ),
-          const SizedBox(width: 4),
-          Text(
-            'Zmiana strony drzwi!',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.bold,
-              color: Colors.amber.shade900,
+  /// Cienki, animowany pasek: szary blok to strona drzwi na TEJ stacji
+  /// ([from]), zielony to strona na NASTĘPNEJ ([to]) — te same kolory co
+  /// [_doorSideIndicator], żeby konwencja "zielone = otwiera się" była
+  /// spójna. Strzałki między blokami "płyną" w stronę zielonego, czyli w
+  /// kierunku, w który drzwi się przesuwają.
+  Widget _doorSideChangeBar(DoorSide from, DoorSide to) {
+    final flowsRight = to == DoorSide.right;
+    final grayColor = Colors.grey.shade600;
+    final greenColor = Colors.green.shade600;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(6),
+      child: SizedBox(
+        height: 22,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Container(color: flowsRight ? grayColor : greenColor),
+                ),
+                Expanded(
+                  child: Container(color: flowsRight ? greenColor : grayColor),
+                ),
+              ],
             ),
-          ),
-        ],
+            AnimatedBuilder(
+              animation: _doorChangeAnimController,
+              builder: (context, _) => CustomPaint(
+                painter: _FlowingArrowsPainter(
+                  progress: _doorChangeAnimController.value,
+                  pointRight: flowsRight,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2256,7 +2308,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
                       ),
                       if (doorSideChanged) ...[
                         const SizedBox(height: 6),
-                        _doorSideChangeWarning(),
+                        _doorSideChangeBar(previousDoorSide, doorSide),
                       ],
                       const SizedBox(height: 12),
                       Row(
@@ -2346,4 +2398,60 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen> {
     final s = seconds % 60;
     return '${two(h)}:${two(m)}:${two(s)}';
   }
+}
+
+/// Kilka strzałek (">" albo "<") przesuwających się w poprzek paska w
+/// [_PunctualityClockScreenState._doorSideChangeBar], każda z przesuniętą
+/// fazą względem [progress] — daje wrażenie ciągłego "płynięcia" w stronę
+/// [pointRight] ? prawa : lewa, zamiast pojedynczej strzałki skaczącej od
+/// razu z powrotem na start.
+class _FlowingArrowsPainter extends CustomPainter {
+  final double progress;
+  final bool pointRight;
+  final Color color;
+
+  _FlowingArrowsPainter({
+    required this.progress,
+    required this.pointRight,
+    required this.color,
+  });
+
+  static const _arrowCount = 3;
+  static const _arrowHalfSize = 5.0;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.5
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    for (var i = 0; i < _arrowCount; i++) {
+      final phase = (progress + i / _arrowCount) % 1.0;
+      // Narasta i zanika w środku przebiegu zamiast pojawiać/znikać nagle
+      // na krawędziach paska.
+      final opacity = sin(phase * pi).clamp(0.0, 1.0);
+      if (opacity <= 0.02) continue;
+      final x = pointRight ? phase * size.width : (1 - phase) * size.width;
+      final y = size.height / 2;
+      final path = Path();
+      if (pointRight) {
+        path.moveTo(x - _arrowHalfSize, y - _arrowHalfSize);
+        path.lineTo(x, y);
+        path.lineTo(x - _arrowHalfSize, y + _arrowHalfSize);
+      } else {
+        path.moveTo(x + _arrowHalfSize, y - _arrowHalfSize);
+        path.lineTo(x, y);
+        path.lineTo(x + _arrowHalfSize, y + _arrowHalfSize);
+      }
+      canvas.drawPath(path, paint..color = color.withValues(alpha: opacity));
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _FlowingArrowsPainter oldDelegate) =>
+      oldDelegate.progress != progress ||
+      oldDelegate.pointRight != pointRight ||
+      oldDelegate.color != color;
 }
