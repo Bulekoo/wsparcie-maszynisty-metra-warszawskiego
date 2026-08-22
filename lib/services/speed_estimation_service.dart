@@ -18,6 +18,14 @@ class SpeedEstimationService {
   DateTime? _lastSampleAt;
   double _velocityMps = 0;
 
+  /// Całka prędkości po czasie — [_velocityMps] jest już przycięte do >= 0
+  /// (patrz komentarz przy nim), więc to zwykła, monotonicznie rosnąca suma,
+  /// bez dodatkowej obsługi znaku. Wyłącznie do zgrubnego, poglądowego
+  /// sprawdzenia "mniej więcej gdzie jest skład" (patrz ekran administratora
+  /// z testem pozycjonowania) — nie do żadnej logiki wykrywania.
+  double _distanceMeters = 0;
+  final ValueNotifier<double> distanceMeters = ValueNotifier<double>(0);
+
   /// Ciągle aktualizowany szacunek spoczynkowego przesunięcia zera czujnika
   /// (montaż telefonu rzadko daje idealne 0 nawet w bezruchu) — bez tego
   /// nawet niewielki, stały błąd odczytu w kierunku "hamowania" narasta w
@@ -118,6 +126,8 @@ class SpeedEstimationService {
           _maxPlausibleMps,
         );
         velocityMps.value = _velocityMps;
+        _distanceMeters += _velocityMps * dtSeconds;
+        distanceMeters.value = _distanceMeters;
       },
       onError: (_) {
         // Czujnik niedostępny na tej platformie (np. web/desktop) — po prostu nic nie rób.
@@ -139,6 +149,8 @@ class SpeedEstimationService {
   void resetVelocity() {
     _velocityMps = 0;
     velocityMps.value = 0;
+    _distanceMeters = 0;
+    distanceMeters.value = 0;
     _forwardSign = null;
     _signCalibrationStartedAt = DateTime.now();
     _signCalibrationSum = 0;
@@ -153,5 +165,6 @@ class SpeedEstimationService {
   void dispose() {
     stop();
     velocityMps.dispose();
+    distanceMeters.dispose();
   }
 }

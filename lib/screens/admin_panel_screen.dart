@@ -11,6 +11,7 @@ import 'admin_szlak_travel_times_screen.dart';
 import 'admin_team_shift_hours_screen.dart';
 import 'admin_users_screen.dart';
 import 'directory_screen.dart';
+import 'metro_geometry_map_screen.dart';
 import 'roster_automation_settings_screen.dart';
 import 'roster_screen.dart';
 
@@ -283,6 +284,22 @@ class AdminPanelScreen extends StatelessWidget {
                 context,
                 MaterialPageRoute(
                   builder: (_) => const AdminReferenceProfilesScreen(),
+                ),
+              ),
+            ),
+          ),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.my_location),
+              title: const Text('Test pozycjonowania (dead reckoning)'),
+              subtitle: const Text(
+                'Zgrubny test, czy samo całkowanie akcelerometru trafia mniej więcej na mapie (eksperymentalne)',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const MetroGeometryMapScreen(),
                 ),
               ),
             ),

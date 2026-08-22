@@ -1,9 +1,15 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../data/repositories/metro_geometry_repository.dart';
 import '../models/metro_line_geometry.dart';
+import '../models/user_role.dart';
+import '../providers/auth_provider.dart';
+import '../services/motion_settings_service.dart';
+import '../services/speed_estimation_service.dart';
 
 /// Referencyjna geometria tras M1/M2 (kształt trasy, nie linia prosta między
 /// stacjami) plus łącznik Z1 i poglądowy schemat STP Kabaty — wyprowadzone
@@ -38,9 +44,30 @@ class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
 
   ({String line, String name, double distKm})? _selectedStation;
 
+  // Test pozycjonowania "na oko" (dead reckoning) — wyłącznie dla admina,
+  // patrz _buildDeadReckoningTestPanel. Osobna instancja usługi, nie ta sama
+  // co realna jazda: ten ekran nie ma kontekstu służby, to samodzielne,
+  // doraźne narzędzie diagnostyczne, uruchamialne niezależnie od tego, czy
+  // trwa jakakolwiek zmiana.
+  final _testSpeedService = SpeedEstimationService();
+  final _motionSettings = MotionSettingsService();
+  String? _testLine;
+  ({String name, Offset pos, double distKm})? _testStartStation;
+  bool _testDirectionForward = true;
+  bool _testRunning = false;
+  DateTime? _testStartedAt;
+  // Odświeża sam wyświetlany czas trwania testu — ValueListenableBuilder na
+  // dystansie sam w sobie NIE wystarczy: gdy telefon leży bez ruchu (albo
+  // próbki spadają poniżej progu szumu), dystans się nie zmienia, notifier
+  // nie powiadamia, a licznik czasu zamarłby razem z nim, mimo że test wciąż
+  // trwa.
+  Timer? _testTicker;
+
   @override
   void dispose() {
     _transformController.dispose();
+    _testSpeedService.dispose();
+    _testTicker?.cancel();
     super.dispose();
   }
 
@@ -156,11 +183,60 @@ class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
     );
   }
 
+  Future<void> _startTest() async {
+    if (_testLine == null || _testStartStation == null) return;
+    final axis = await _motionSettings.getAxis();
+    final axisInverted = await _motionSettings.getAxisInverted();
+    if (!mounted) return;
+    _testSpeedService.start(axis: axis, axisInverted: axisInverted);
+    _testSpeedService.resetVelocity();
+    _testTicker?.cancel();
+    _testTicker = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+    setState(() {
+      _testRunning = true;
+      _testStartedAt = DateTime.now();
+    });
+  }
+
+  void _stopTest() {
+    _testSpeedService.stop();
+    _testTicker?.cancel();
+    _testTicker = null;
+    setState(() => _testRunning = false);
+  }
+
+  /// Miejsce na mapie, w które doprowadziłoby czyste całkowanie akcelerometru
+  /// od [_testStartStation] — liniowa interpolacja między dwiema
+  /// najbliższymi stacjami (nie pełny kształt toru), bo to narzędzie ma
+  /// dawać tylko zgrubną orientację "mniej więcej gdzie", a nie precyzyjną
+  /// pozycję. Null, dopóki test się nie zaczął albo brak wybranej linii/stacji.
+  Offset? _estimatedMarkerPosition(double distanceMeters) {
+    final line = _testLine == 'm1' ? _m1 : (_testLine == 'm2' ? _m2 : null);
+    final start = _testStartStation;
+    if (line == null || start == null) return null;
+
+    final maxKm = line.stations.last.distKm;
+    var targetKm = start.distKm + (_testDirectionForward ? distanceMeters : -distanceMeters) / 1000;
+    targetKm = targetKm.clamp(0.0, maxKm);
+
+    for (var i = 0; i < line.stations.length - 1; i++) {
+      final a = line.stations[i];
+      final b = line.stations[i + 1];
+      if (targetKm >= a.distKm && targetKm <= b.distKm) {
+        final span = b.distKm - a.distKm;
+        final t = span == 0 ? 0.0 : (targetKm - a.distKm) / span;
+        return Offset.lerp(a.pos, b.pos, t);
+      }
+    }
+    return targetKm <= line.stations.first.distKm ? line.stations.first.pos : line.stations.last.pos;
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final m1Color = isDark ? const Color(0xFF7897FF) : const Color(0xFF1C3FA0);
     final m2Color = isDark ? const Color(0xFFFF8C81) : const Color(0xFFA32620);
+    final isAdmin = context.watch<AuthProvider>().appUser?.role == UserRole.administrator;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Geometria linii')),
@@ -176,6 +252,10 @@ class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
                 ),
                 const SizedBox(height: 10),
                 _Legend(m1Color: m1Color, m2Color: m2Color),
+                if (isAdmin) ...[
+                  const SizedBox(height: 10),
+                  _buildDeadReckoningTestPanel(context),
+                ],
                 const SizedBox(height: 10),
                 Container(
                   height: 480,
@@ -203,18 +283,22 @@ class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
                           height: _canvasSize.height,
                           child: GestureDetector(
                             onTapUp: (details) => _handleTap(details.localPosition),
-                            child: CustomPaint(
-                              size: _canvasSize,
-                              painter: _MetroGeometryPainter(
-                                m1: _m1!,
-                                m2: _m2!,
-                                z1From: _z1From!,
-                                z1To: _z1To!,
-                                m1Color: m1Color,
-                                m2Color: m2Color,
-                                mutedColor: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.55),
-                                backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-                                textColor: Theme.of(context).colorScheme.onSurface,
+                            child: ValueListenableBuilder<double>(
+                              valueListenable: _testSpeedService.distanceMeters,
+                              builder: (context, distance, _) => CustomPaint(
+                                size: _canvasSize,
+                                painter: _MetroGeometryPainter(
+                                  m1: _m1!,
+                                  m2: _m2!,
+                                  z1From: _z1From!,
+                                  z1To: _z1To!,
+                                  m1Color: m1Color,
+                                  m2Color: m2Color,
+                                  mutedColor: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.55),
+                                  backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+                                  textColor: Theme.of(context).colorScheme.onSurface,
+                                  estimatePosition: _testStartStation == null ? null : _estimatedMarkerPosition(distance),
+                                ),
                               ),
                             ),
                           ),
@@ -325,6 +409,109 @@ class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
         }
       }
     }
+  }
+
+  /// Doraźne, zgrubne narzędzie diagnostyczne wyłącznie dla administratora —
+  /// patrz doc-comment przy polach _test*. Nigdzie nie zapisywane, nie
+  /// powiązane z żadną służbą/rozkładem.
+  Widget _buildDeadReckoningTestPanel(BuildContext context) {
+    final line = _testLine == 'm1' ? _m1 : (_testLine == 'm2' ? _m2 : null);
+    return Card(
+      color: Colors.amber.withValues(alpha: 0.08),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.my_location, size: 18, color: Colors.amber.shade800),
+                const SizedBox(width: 8),
+                Text('Test pozycjonowania (dead reckoning)', style: Theme.of(context).textTheme.titleSmall),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Tylko dla admina, zgrubne. Wybierz stację startową i kierunek, wciśnij start, '
+              'jedź/idź z telefonem — żółty znacznik na mapie pokaże, gdzie system myśli, że jesteś.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.grey),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    initialValue: _testLine,
+                    decoration: const InputDecoration(labelText: 'Linia', isDense: true),
+                    items: const [
+                      DropdownMenuItem(value: 'm1', child: Text('M1')),
+                      DropdownMenuItem(value: 'm2', child: Text('M2')),
+                    ],
+                    onChanged: _testRunning
+                        ? null
+                        : (v) => setState(() {
+                              _testLine = v;
+                              _testStartStation = null;
+                            }),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  flex: 2,
+                  child: DropdownButtonFormField<({String name, Offset pos, double distKm})>(
+                    initialValue: _testStartStation,
+                    decoration: const InputDecoration(labelText: 'Stacja startowa', isDense: true),
+                    items: line == null
+                        ? const []
+                        : line.stations
+                            .map((s) => DropdownMenuItem(value: s, child: Text(s.name, overflow: TextOverflow.ellipsis)))
+                            .toList(),
+                    onChanged: _testRunning || line == null ? null : (v) => setState(() => _testStartStation = v),
+                  ),
+                ),
+              ],
+            ),
+            if (line != null) ...[
+              const SizedBox(height: 10),
+              SegmentedButton<bool>(
+                segments: [
+                  ButtonSegment(value: true, label: Text('→ ${line.stations.last.name}')),
+                  ButtonSegment(value: false, label: Text('← ${line.stations.first.name}')),
+                ],
+                selected: {_testDirectionForward},
+                onSelectionChanged: _testRunning ? null : (s) => setState(() => _testDirectionForward = s.first),
+              ),
+            ],
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                FilledButton.icon(
+                  onPressed: _testLine == null || _testStartStation == null
+                      ? null
+                      : (_testRunning ? _stopTest : _startTest),
+                  icon: Icon(_testRunning ? Icons.stop : Icons.play_arrow),
+                  label: Text(_testRunning ? 'Zatrzymaj' : 'Start'),
+                ),
+                const SizedBox(width: 16),
+                if (_testStartedAt != null)
+                  Expanded(
+                    child: ValueListenableBuilder<double>(
+                      valueListenable: _testSpeedService.distanceMeters,
+                      builder: (context, distance, _) {
+                        final elapsed = DateTime.now().difference(_testStartedAt!);
+                        return Text(
+                          '${distance.round()} m · ${elapsed.inMinutes}m ${elapsed.inSeconds % 60}s',
+                          style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -447,6 +634,7 @@ class _MetroGeometryPainter extends CustomPainter {
   final Color mutedColor;
   final Color backgroundColor;
   final Color textColor;
+  final Offset? estimatePosition;
 
   _MetroGeometryPainter({
     required this.m1,
@@ -458,6 +646,7 @@ class _MetroGeometryPainter extends CustomPainter {
     required this.mutedColor,
     required this.backgroundColor,
     required this.textColor,
+    this.estimatePosition,
   });
 
   @override
@@ -483,6 +672,15 @@ class _MetroGeometryPainter extends CustomPainter {
     }
     for (final s in m2.stations) {
       _drawStation(canvas, s.pos, m2Color, s.name);
+    }
+
+    final estimate = estimatePosition;
+    if (estimate != null) {
+      const estimateColor = Color(0xFFFFC107);
+      canvas.drawCircle(estimate, 14, Paint()..color = estimateColor.withValues(alpha: 0.25));
+      canvas.drawCircle(estimate, 7, Paint()..color = backgroundColor);
+      canvas.drawCircle(estimate, 7, Paint()..color = estimateColor..style = PaintingStyle.stroke..strokeWidth = 3);
+      _drawText(canvas, 'szacunek', estimate + const Offset(0, -16), estimateColor, 11, bold: true, center: true);
     }
   }
 
@@ -541,7 +739,8 @@ class _MetroGeometryPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _MetroGeometryPainter oldDelegate) => false;
+  bool shouldRepaint(covariant _MetroGeometryPainter oldDelegate) =>
+      oldDelegate.estimatePosition != estimatePosition;
 }
 
 /// Poglądowy schemat układu torowego STP Kabaty na bazie publicznie
