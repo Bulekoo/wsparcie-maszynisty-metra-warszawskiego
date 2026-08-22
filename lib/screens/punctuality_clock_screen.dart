@@ -1391,7 +1391,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
             value: _autoDetectEnabled,
             onChanged: (value) async {
               if (value &&
-                  _autoDetectMethod == AutoDetectMethod.accelerometer) {
+                  (_autoDetectMethod == AutoDetectMethod.accelerometer ||
+                      _autoDetectMethod == AutoDetectMethod.referenceTrace)) {
                 final granted = await _motionPermission.requestIfNeeded();
                 if (!granted) {
                   if (mounted) {
@@ -2234,9 +2235,13 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
         doorSide != null &&
         previousDoorSide != null &&
         doorSide != previousDoorSide;
+    // Ta sama para metod co _syncSpeedEstimation (które faktycznie
+    // uruchamia SpeedEstimationService) — bez tego prędkość mogła się
+    // liczyć w tle, ale nigdy się nie wyświetlała dla profilu wzorcowego.
     final showSpeed =
         _autoDetectEnabled &&
-        _autoDetectMethod == AutoDetectMethod.accelerometer &&
+        (_autoDetectMethod == AutoDetectMethod.accelerometer ||
+            _autoDetectMethod == AutoDetectMethod.referenceTrace) &&
         _autoDetectAxis != MotionAxis.magnitude;
     // Prędkościomierz zawsze po PRZECIWNEJ stronie niż ikona drzwi — a gdy
     // linia nie ma jeszcze ustalonej strony drzwi (patrz doorSideForStation,
