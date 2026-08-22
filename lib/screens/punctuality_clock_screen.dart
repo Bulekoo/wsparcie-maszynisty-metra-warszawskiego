@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../data/repositories/departure_confirmation_repository.dart';
 import '../data/repositories/fleet_repository.dart';
+import '../data/repositories/metro_geometry_repository.dart';
 import '../data/repositories/schedule_repository.dart';
 import '../models/day_type.dart';
 import '../models/departure_confirmation.dart';
@@ -14,6 +15,7 @@ import '../models/line_closure.dart';
 import '../models/line_reference_profile.dart';
 import '../models/line_speed_restriction.dart';
 import '../models/metro_line.dart';
+import '../models/metro_line_geometry.dart';
 import '../models/motion_detection_event.dart';
 import '../models/obieg_type.dart';
 import '../models/run_confirmation.dart';
@@ -44,7 +46,10 @@ import '../services/pending_auto_event_store.dart';
 import '../services/run_confirmation_sync_service.dart';
 import '../services/speed_estimation_service.dart';
 import '../services/szlak_travel_time_service.dart';
+import '../utils/kinematic_leg_distance.dart';
+import '../utils/kinematic_leg_profile.dart';
 import '../utils/line_closure_truncation.dart';
+import '../utils/line_speed_restriction_matching.dart';
 import '../utils/station_direction.dart';
 import '../utils/train_run_stops.dart';
 import '../utils/turnback_stations.dart';
@@ -79,6 +84,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
   final _closureSync = LineClosureSyncService();
   final _referenceProfileSync = LineReferenceProfileSyncService();
   final _scheduleRepository = ScheduleRepository();
+  final _geometryRepository = MetroGeometryRepository();
   // Kanoniczna, pełna lista stacji per linia (wg Station.sequence) — do
   // wyliczania skrócenia kursu po zamknięciu odcinka (patrz
   // _recomputeSelectedRun/line_closure_truncation.dart). Odczytana raz,
@@ -92,6 +98,11 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
   // samo jak _szlakCache, odczytane raz z Firestore. Null = sprawdzono, brak
   // profilu dla tego odcinka (żeby nie odpytywać Firestore w kółko).
   final Map<String, LineReferenceProfile?> _referenceProfileCache = {};
+  // Sesyjny cache geometrii linii (assets/metro_geometry/line_geometry.json,
+  // patrz MetroGeometryRepository) — dane statyczne z pakietu appki, ale
+  // odczyt+dekodowanie JSON i tak lepiej zrobić raz niż przy każdej zmianie
+  // przystanku (patrz _resolveCooldown, model kinematyczny).
+  final Map<String, MetroLineGeometry> _geometryCache = {};
 
   Timer? _timer;
   DateTime _now = DateTime.now();
@@ -144,6 +155,16 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
   // Aktywny profil dla bieżącego odcinka (ustawiany przy okazji odczytu w
   // _resolveCooldown) — zasila wskaźnik strefy hamowania w UI.
   LineReferenceProfile? _activeReferenceProfile;
+  // Jak wyżej, ale dla poziomu pośredniego: obliczony model kinematyczny
+  // (patrz kinematic_leg_profile.dart) zamiast prawdziwego, nagranego
+  // przejazdu. CELOWO osobne pole, nigdy nie wpisywane do
+  // _activeReferenceProfile ani do kolekcji line_reference_profiles w
+  // Firestore — to ostatnie ma zostać zarezerwowane wyłącznie dla realnych,
+  // zweryfikowanych przez administratora nagrań, żeby błędne założenie
+  // fizyczne (np. nietypowe ograniczenie prędkości, którego nie znamy) nigdy
+  // nie mogło się podszyć pod prawdziwy pomiar. Wzajemnie wykluczające się z
+  // _activeReferenceProfile — patrz _resolveCooldown.
+  ({int legDurationSeconds, int brakingZoneOnsetSeconds})? _activeKinematicEstimate;
   // Kiedy zaczął się BIEŻĄCY odcinek (ostatnie potwierdzone odjechanie) — do
   // liczenia, czy jesteśmy już w spodziewanej strefie hamowania (patrz
   // _isInReferenceBrakingZone). Ustawiane w _confirmDeparture.
@@ -188,18 +209,22 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
   }
 
   /// Czy bieżący czas jazdy na tym odcinku minął już spodziewany początek
-  /// strefy hamowania z profilu wzorcowego (patrz LineReferenceProfile,
-  /// _resolveCooldown) — czysto informacyjne, nie steruje żadną logiką
-  /// wykrywania (to robi już armOnlyOnFreshQuiet w MotionDetectionService).
+  /// strefy hamowania — z prawdziwego, nagranego profilu wzorcowego
+  /// (LineReferenceProfile) albo, w jego braku, z obliczonego modelu
+  /// kinematycznego (_activeKinematicEstimate, patrz _resolveCooldown).
+  /// Banerowi w UI nie zależy, który z dwóch źródeł akurat trafił — czysto
+  /// informacyjne, nie steruje żadną logiką wykrywania (to robi już
+  /// armOnlyOnFreshQuiet w MotionDetectionService).
   bool get _isInReferenceBrakingZone {
-    final profile = _activeReferenceProfile;
+    final onsetSeconds =
+        _activeReferenceProfile?.brakingZoneOnsetSeconds ?? _activeKinematicEstimate?.brakingZoneOnsetSeconds;
     final legStart = _currentLegStartedAt;
     if (_autoDetectMethod != AutoDetectMethod.referenceTrace ||
-        profile == null ||
+        onsetSeconds == null ||
         legStart == null) {
       return false;
     }
-    return _now.difference(legStart).inSeconds >= profile.brakingZoneOnsetSeconds;
+    return _now.difference(legStart).inSeconds >= onsetSeconds;
   }
 
   @override
@@ -347,13 +372,14 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     final track = runDirectionAtStop(run, stop.sequence);
 
     for (final restriction in _activeRestrictions) {
-      final matchesSegment =
-          (restriction.fromStationCode == stop.stationCode &&
-              restriction.toStationCode == next.stationCode) ||
-          (restriction.fromStationCode == next.stationCode &&
-              restriction.toStationCode == stop.stationCode);
-      if (!matchesSegment) continue;
-      if (track != null && restriction.track != track) continue;
+      if (!restrictionMatchesLeg(
+        restriction: restriction,
+        fromStationCode: stop.stationCode,
+        toStationCode: next.stationCode,
+        track: track,
+      )) {
+        continue;
+      }
 
       final key = '${restriction.id}_${stop.sequence}';
       if (_notifiedRestrictionKeys.contains(key)) continue;
@@ -432,6 +458,79 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
   /// Domyślnie false, zgodnie z dotychczasowym zachowaniem.
   static const _referenceSafetyMarginSeconds = 15;
 
+  /// Stałe fizyczne modelu kinematycznego (patrz kinematic_leg_profile.dart)
+  /// — przyspieszenie potwierdzone jako identyczne dla wszystkich 4 typów
+  /// taboru metra warszawskiego (Typ81, Metropolis, Inspiro, Varsovia) z
+  /// oficjalnych/technicznych źródeł. Opóźnienie hamowania potwierdzone
+  /// wprost tylko dla Inspiro/Varsovia — dla pozostałych dwóch typów to
+  /// założenie, nie potwierdzony fakt (ten sam rząd wielkości jest bardzo
+  /// prawdopodobny, ale warto o tym pamiętać przy ewentualnym dostrajaniu).
+  /// Prędkość maksymalna w ruchu pasażerskim — 60 km/h zgodnie z domyślną
+  /// praktyką; NIE modeluje rzadkiego przypadku podwyższenia za pozwoleniem
+  /// (brak jakiegokolwiek źródła danych o tym, na których odcinkach i kiedy
+  /// to obowiązuje) — błąd w tę stronę jest bezpieczny: model przewidziałby
+  /// wtedy zbyt PÓŹNY początek hamowania względem realnego, czyli krótszy
+  /// margines, nigdy fałszywe uzbrojenie w środku przejazdu.
+  static const _kinematicAccelerationMps2 = 1.2;
+  static const _kinematicDecelerationMps2 = 1.3;
+  static const _kinematicDefaultCruiseSpeedKmh = 60.0;
+
+  /// Poziom pośredni dla metody "profil wzorcowy", gdy administrator jeszcze
+  /// nie nagrał prawdziwego przejazdu dla tego konkretnego odcinka — liczy
+  /// oczekiwany czas przejazdu i początek strefy hamowania z realnej
+  /// odległości (MetroGeometryRepository, dopasowanie po nazwie stacji —
+  /// patrz kinematic_leg_distance.dart) i znanej fizyki pociągu, ewentualnie
+  /// obniżając prędkość maksymalną, jeśli na tym odcinku akurat obowiązuje
+  /// zgłoszone ograniczenie (patrz line_speed_restriction_matching.dart).
+  /// Zwraca null, gdy odcinek nie da się rozwiązać (linia spoza M1/M2, albo
+  /// nazwa stacji nie występuje w danych geometrii) — wtedy _resolveCooldown
+  /// spada dalej, do zwykłego szlaku administratora.
+  Future<({int legDurationSeconds, int brakingZoneOnsetSeconds})?> _estimateKinematicProfile(
+    MetroLine line,
+    TrainRun run,
+    StopTime previous,
+    StopTime stop,
+  ) async {
+    final geometryKey = line.name.toLowerCase();
+    if (geometryKey != 'm1' && geometryKey != 'm2') return null;
+
+    // Odczytane PRZED jedynym await w tej metodzie — inaczej `context` byłby
+    // użyty po asynchronicznej przerwie, co linter słusznie oznacza jako
+    // potencjalnie niebezpieczne (widget mógłby się odmontować w międzyczasie).
+    final schedule = context.read<ScheduleProvider>();
+
+    var geometry = _geometryCache[geometryKey];
+    if (geometry == null) {
+      geometry = await _geometryRepository.getLine(geometryKey);
+      _geometryCache[geometryKey] = geometry;
+    }
+
+    final distanceMeters = legDistanceMeters(
+      geometry: geometry,
+      fromName: schedule.stationName(previous.stationCode),
+      toName: schedule.stationName(stop.stationCode),
+    );
+    if (distanceMeters == null) return null;
+
+    final track = runDirectionAtStop(run, stop.sequence);
+    final restrictedSpeedKmh = lowestRestrictedSpeedKmhForLeg(
+      restrictions: _activeRestrictions,
+      fromStationCode: previous.stationCode,
+      toStationCode: stop.stationCode,
+      track: track,
+    );
+    final cruiseSpeedKmh = restrictedSpeedKmh != null && restrictedSpeedKmh < _kinematicDefaultCruiseSpeedKmh
+        ? restrictedSpeedKmh.toDouble()
+        : _kinematicDefaultCruiseSpeedKmh;
+
+    return estimateKinematicLegProfile(
+      legDistanceMeters: distanceMeters,
+      accelerationMps2: _kinematicAccelerationMps2,
+      decelerationMps2: _kinematicDecelerationMps2,
+      cruiseSpeedMps: cruiseSpeedKmh / 3.6,
+    );
+  }
+
   Future<({Duration cooldown, Duration? minArmDelay, bool armOnlyOnFreshQuiet})> _resolveCooldown(
     MetroLine line,
     TrainRun run,
@@ -468,6 +567,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
             );
       _activeReferenceProfile = profile;
       if (profile != null) {
+        _activeKinematicEstimate = null;
         final minArmSeconds = (profile.brakingZoneOnsetSeconds - _referenceSafetyMarginSeconds).clamp(
           0,
           profile.legDurationSeconds,
@@ -478,7 +578,26 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
           armOnlyOnFreshQuiet: true,
         );
       }
-      // Brak opublikowanego profilu dla tego konkretnego odcinka — spadamy
+      // Brak opublikowanego, prawdziwego profilu dla tego konkretnego
+      // odcinka — próbujemy poziomu pośredniego: obliczony model
+      // kinematyczny z realnej odległości (patrz MetroGeometryRepository) i
+      // znanej fizyki pociągu, zanim spadniemy do najgrubszego poziomu
+      // (płaski szlak administratora, bez strefy hamowania w ogóle).
+      final estimate = await _estimateKinematicProfile(line, run, previous, stop);
+      _activeKinematicEstimate = estimate;
+      if (estimate != null) {
+        final minArmSeconds = (estimate.brakingZoneOnsetSeconds - _referenceSafetyMarginSeconds).clamp(
+          0,
+          estimate.legDurationSeconds,
+        );
+        return (
+          cooldown: Duration(seconds: estimate.legDurationSeconds),
+          minArmDelay: Duration(seconds: minArmSeconds),
+          armOnlyOnFreshQuiet: true,
+        );
+      }
+      // Ani prawdziwego profilu, ani policzalnego modelu (np. odcinek spoza
+      // M1/M2, albo nazwa stacji nie pasuje do danych geometrii) — spadamy
       // do zwykłego szlaku administratora poniżej, dokładnie tak jak metoda
       // akcelerometru już robi, gdy nikt jeszcze nie skonfigurował czasu
       // przejazdu.
@@ -548,11 +667,15 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     _motionService.stop();
     _beaconService.stop();
     if (!mounted) return;
-    if (_beaconStatusMessage != null || _referenceTraceStatusMessage != null || _activeReferenceProfile != null) {
+    if (_beaconStatusMessage != null ||
+        _referenceTraceStatusMessage != null ||
+        _activeReferenceProfile != null ||
+        _activeKinematicEstimate != null) {
       setState(() {
         _beaconStatusMessage = null;
         _referenceTraceStatusMessage = null;
         _activeReferenceProfile = null;
+        _activeKinematicEstimate = null;
       });
     }
 
@@ -590,9 +713,11 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
       final cooldown = resolved.cooldown;
       if (_autoDetectMethod == AutoDetectMethod.referenceTrace) {
         setState(() {
-          _referenceTraceStatusMessage = _activeReferenceProfile == null
-              ? 'Brak profilu wzorcowego dla tego odcinka — użyte zostaną ustawienia ręczne'
-              : null;
+          _referenceTraceStatusMessage = _activeReferenceProfile != null
+              ? null
+              : _activeKinematicEstimate != null
+                  ? 'Brak nagranego profilu — użyty obliczony model kinematyczny (niezweryfikowany rzeczywistym przejazdem)'
+                  : 'Brak profilu wzorcowego dla tego odcinka — użyte zostaną ustawienia ręczne';
         });
       }
 
@@ -970,8 +1095,13 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
               'axis': _autoDetectAxis.name,
               'axisInverted': _autoDetectAxisInverted,
               if (_activeReferenceProfile != null) ...{
+                'source': 'recorded_profile',
                 'legDurationSeconds': _activeReferenceProfile!.legDurationSeconds,
                 'brakingZoneOnsetSeconds': _activeReferenceProfile!.brakingZoneOnsetSeconds,
+              } else if (_activeKinematicEstimate != null) ...{
+                'source': 'kinematic_estimate',
+                'legDurationSeconds': _activeKinematicEstimate!.legDurationSeconds,
+                'brakingZoneOnsetSeconds': _activeKinematicEstimate!.brakingZoneOnsetSeconds,
               },
             },
           AutoDetectMethod.ble => const {},
