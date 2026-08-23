@@ -187,6 +187,13 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
   ActiveBreak? _activeBreak;
   bool _breakBusy = false;
   bool _breakReminderShownForWeb = false;
+  // Do wykrycia PRZEJŚCIA _isBlockedByActiveBreak z true na false w tickerze
+  // co sekundę (patrz initState) — samo _isBlockedByActiveBreak jest zawsze
+  // aktualne przy każdym buildzie (odblokowuje przycisk potwierdzenia od
+  // razu), ale auto-wykrywanie zbroi się tylko wtedy, gdy faktycznie wywołamy
+  // _syncMotionDetection — bez tego auto-wykrywanie zostałoby rozbrojone aż
+  // do następnej NIEZWIĄZANEJ zmiany stanu (np. zmiany przystanku).
+  bool _lastBreakConfirmBlocked = false;
 
   StreamSubscription<List<LineSpeedRestriction>>? _restrictionsSub;
   List<LineSpeedRestriction> _activeRestrictions = const [];
@@ -225,6 +232,23 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     );
   }
 
+  /// Czy trwająca zgłoszona przerwa (patrz [_activeBreak]) ma blokować
+  /// potwierdzenie odjazdu — maszynisty fizycznie nie ma przy składzie, więc
+  /// nie ma czego potwierdzać, dopóki nie zbliża się jego wyliczony powrót.
+  /// Odblokowuje się już 10 minut PRZED ETA (ten sam próg co przypomnienie —
+  /// patrz _scheduleBreakReminder/_checkWebBreakReminder), na wypadek gdyby
+  /// przerwa skończyła się szybciej niż przewidywano, a nie dopiero dokładnie
+  /// o czasie ETA. Gdy ETA jest nieznane (przejście na inny obieg po drodze
+  /// — patrz BreakResumeService), blokuje bezterminowo aż do ręcznego
+  /// anulowania przerwy, bo nie ma żadnego czasu, od którego mogłaby się
+  /// sama odblokować.
+  bool get _isBlockedByActiveBreak {
+    final eta = _activeBreak?.eta;
+    if (_activeBreak == null) return false;
+    if (eta == null) return true;
+    return _now.isBefore(eta.subtract(const Duration(minutes: 10)));
+  }
+
   /// Czy bieżący czas jazdy na tym odcinku minął już spodziewany początek
   /// strefy hamowania — z prawdziwego, nagranego profilu wzorcowego
   /// (LineReferenceProfile) albo, w jego braku, z obliczonego modelu
@@ -250,6 +274,11 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       setState(() => _now = DateTime.now());
       _checkWebBreakReminder();
+      final blocked = _isBlockedByActiveBreak;
+      if (blocked != _lastBreakConfirmBlocked) {
+        _lastBreakConfirmBlocked = blocked;
+        if (!blocked) _syncMotionDetection();
+      }
     });
     _doorChangeAnimController = AnimationController(
       vsync: this,
@@ -707,7 +736,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
         run == null ||
         alreadyConfirmed ||
         _calibrationModeActive ||
-        _isHeldByClosure) {
+        _isHeldByClosure ||
+        _isBlockedByActiveBreak) {
       return;
     }
 
@@ -2635,18 +2665,23 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     final eta = _activeBreak?.eta;
     String label;
     if (eta == null) {
-      label = 'Przerwa — dokładny czas powrotu nieznany (po drodze zmiana obiegu)';
+      label = 'Przerwa — dokładny czas powrotu nieznany (po drodze zmiana obiegu). '
+          'Potwierdzenie odjazdu zablokowane do ręcznego anulowania przerwy.';
     } else {
       final remaining = eta.difference(_now);
       final etaLabel =
           '${eta.hour.toString().padLeft(2, '0')}:${eta.minute.toString().padLeft(2, '0')}';
-      if (remaining.isNegative) {
-        label = 'Przerwa — pociąg powinien już tu być (ok. $etaLabel)';
-      } else {
+      if (_isBlockedByActiveBreak) {
         final h = remaining.inHours;
         final m = remaining.inMinutes % 60;
         final remainingLabel = h > 0 ? '${h}h ${m}min' : '${m}min';
-        label = 'Przerwa do ok. $etaLabel (jeszcze $remainingLabel)';
+        label = 'Przerwa do ok. $etaLabel (jeszcze $remainingLabel) — '
+            'potwierdzenie odjazdu odblokuje się 10 min wcześniej';
+      } else if (remaining.isNegative) {
+        label = 'Przerwa — pociąg powinien już tu być (ok. $etaLabel). Możesz potwierdzić odjazd.';
+      } else {
+        label = 'Przerwa — możesz już potwierdzić odjazd, jeśli wróciłeś wcześniej '
+            '(przewidywany powrót ok. $etaLabel)';
       }
     }
     return Container(
@@ -2878,7 +2913,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: _selectedStop != null && !_isHeldByClosure
+        onTap: _selectedStop != null && !_isHeldByClosure && !_isBlockedByActiveBreak
             ? _confirmDeparture
             : null,
         child: Container(
