@@ -36,7 +36,7 @@ class DatabaseHelper {
       databaseFactory = databaseFactoryFfiWeb;
       return openDatabase(
         'maszynista_metra.db',
-        version: 11,
+        version: 12,
         onCreate: _onCreate,
         onUpgrade: (db, oldVersion, newVersion) async {
           await _dropAll(db);
@@ -50,7 +50,7 @@ class DatabaseHelper {
 
     return openDatabase(
       path,
-      version: 10,
+      version: 11,
       onCreate: _onCreate,
       onUpgrade: (db, oldVersion, newVersion) async {
         await _dropAll(db);
@@ -134,6 +134,17 @@ class DatabaseHelper {
       CREATE UNIQUE INDEX IF NOT EXISTS idx_departure_confirmations_unique
         ON departure_confirmations (runId, stopSequence, confirmationDate)
     ''');
+    // departure_confirmations jest tabelą danych użytkownika (patrz komentarz
+    // wyżej) — CREATE TABLE IF NOT EXISTS nie doda nowej kolumny do już
+    // istniejącej tabeli na urządzeniach, które mają ją z wcześniejszej
+    // wersji, więc potrzebna jest prawdziwa migracja. _onCreate jest wołane
+    // przy KAŻDEJ aktualizacji, więc to ALTER TABLE też — stąd łapanie
+    // błędu "kolumna już istnieje" przy drugim i kolejnych uruchomieniach.
+    try {
+      await db.execute('ALTER TABLE departure_confirmations ADD COLUMN followingDeficitSeconds INTEGER');
+    } on DatabaseException catch (e) {
+      if (!e.isDuplicateColumnError()) rethrow;
+    }
 
     await db.execute('''
       CREATE TABLE IF NOT EXISTS incidents (

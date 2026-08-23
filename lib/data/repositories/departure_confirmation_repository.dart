@@ -16,6 +16,7 @@ class DepartureConfirmationRepository {
     required int deltaSeconds,
     required String stationName,
     String? shiftId,
+    int? followingDeficitSeconds,
   }) async {
     final db = await DatabaseHelper.instance.database;
     await db.insert(
@@ -28,6 +29,7 @@ class DepartureConfirmationRepository {
         deltaSeconds: deltaSeconds,
         shiftId: shiftId,
         stationName: stationName,
+        followingDeficitSeconds: followingDeficitSeconds,
       ).toMap(),
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
