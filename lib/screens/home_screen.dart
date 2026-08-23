@@ -104,9 +104,22 @@ class _HomeScreenState extends State<HomeScreen> {
     // Sam watchLine jest no-opem, gdy linia się nie zmieniła, więc częste
     // odpalanie tego (przy każdej zmianie ShiftProvider, nie tylko linii)
     // jest tanie.
+    //
+    // Odroczone do addPostFrameCallback — watchLine woła notifyListeners
+    // NATYCHMIAST (patrz LineSpeedRestrictionProvider/LineClosureProvider),
+    // a didChangeDependencies leci w trakcie fazy budowania. Gdy linia
+    // faktycznie się zmienia (np. null -> "M1" przy starcie służby, albo
+    // "M1" -> null przy jej ZAKOŃCZENIU), to natychmiastowe powiadomienie
+    // próbowało przebudować zależne widgety W TRAKCIE budowania HomeScreen,
+    // co Flutter zgłasza jako "setState() or markNeedsBuild() called during
+    // build" — realnie zaobserwowany efekt: kończenie służby urywało się w
+    // tym momencie, zanim doszło do właściwego zapisu zakończenia.
     final lineName = context.read<ShiftProvider>().activeShift?.lineName;
-    context.read<LineSpeedRestrictionProvider>().watchLine(lineName);
-    context.read<LineClosureProvider>().watchLine(lineName);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      context.read<LineSpeedRestrictionProvider>().watchLine(lineName);
+      context.read<LineClosureProvider>().watchLine(lineName);
+    });
   }
 
   /// Sprawdza WŁASNE autoryzacje względem progu ostrzeżenia ustawionego przez
