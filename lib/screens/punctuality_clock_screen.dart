@@ -9,6 +9,7 @@ import '../data/repositories/departure_confirmation_repository.dart';
 import '../data/repositories/fleet_repository.dart';
 import '../data/repositories/metro_geometry_repository.dart';
 import '../data/repositories/schedule_repository.dart';
+import '../models/break_option.dart';
 import '../models/day_type.dart';
 import '../models/departure_confirmation.dart';
 import '../models/line_closure.dart';
@@ -28,12 +29,14 @@ import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/schedule_provider.dart';
 import '../providers/shift_provider.dart';
+import '../services/active_break_store.dart';
 import '../services/adaptive_motion_profile_service.dart';
 import '../services/app_notification_service.dart';
 import '../services/auto_detect_method_service.dart';
 import '../services/beacon_detection_service.dart';
 import '../services/beacon_permission_service.dart';
 import '../services/beacon_registry_sync_service.dart';
+import '../services/break_resume_service.dart';
 import '../services/line_closure_sync_service.dart';
 import '../services/line_reference_profile_sync_service.dart';
 import '../services/line_speed_restriction_sync_service.dart';
@@ -46,6 +49,7 @@ import '../services/pending_auto_event_store.dart';
 import '../services/run_confirmation_sync_service.dart';
 import '../services/speed_estimation_service.dart';
 import '../services/szlak_travel_time_service.dart';
+import '../utils/break_stations.dart';
 import '../utils/kinematic_leg_distance.dart';
 import '../utils/kinematic_leg_profile.dart';
 import '../utils/line_closure_truncation.dart';
@@ -123,6 +127,13 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
   TrainRun? _selectedRun;
   StopTime? _selectedStop;
   Map<int, DepartureConfirmation> _confirmations = {};
+  // Surowy tekst z opcjonalnego pola "wg następstwa", widocznego tylko przy
+  // pierwszym przystanku kursu w dzień (patrz _buildClockPanel,
+  // _parseFollowingDeficitInput) — czytane dopiero w _confirmDeparture, nie
+  // trzeba czyścić przy każdej zmianie przystanku: pole samo znika, gdy
+  // przystanek przestaje być pierwszym, więc nieaktualna wartość nigdy nie
+  // jest widoczna ani odczytywana poza tym jednym momentem.
+  String _followingDeficitInput = '';
   // Które auto-wykrycia zostały później poprawione ręcznym potwierdzeniem —
   // patrz MotionDetectionEvent.wasLaterCorrected. Lekka wersja, wystarczająca
   // do orientacyjnego strojenia progów w kafelku administratora. Trwałość
@@ -170,6 +181,12 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
   // _isInReferenceBrakingZone). Ustawiane w _confirmDeparture.
   DateTime? _currentLegStartedAt;
   String? _initializedForShiftId;
+
+  final _breakResumeService = BreakResumeService();
+  final _activeBreakStore = ActiveBreakStore();
+  ActiveBreak? _activeBreak;
+  bool _breakBusy = false;
+  bool _breakReminderShownForWeb = false;
 
   StreamSubscription<List<LineSpeedRestriction>>? _restrictionsSub;
   List<LineSpeedRestriction> _activeRestrictions = const [];
@@ -232,6 +249,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     super.initState();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       setState(() => _now = DateTime.now());
+      _checkWebBreakReminder();
     });
     _doorChangeAnimController = AnimationController(
       vsync: this,
@@ -856,6 +874,77 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     return _circularDelta(stop.scheduledSeconds!);
   }
 
+  /// Dług/nadwyżka względem następstwa, zgłoszone RĘCZNIE przez maszynistę
+  /// przy odjeździe z pierwszego przystanku BIEŻĄCEGO kursu (patrz
+  /// DepartureConfirmation.followingDeficitSeconds — apka nie ma dostępu do
+  /// systemu sterowania ruchem, więc nie wyliczy tego sama, tylko z ekranu
+  /// stacyjnego, który maszynista czyta na Kabatach/Młocinach, analogicznie
+  /// M2). Wyprowadzone z [_confirmations], nie osobny stan — poprawnie
+  /// przetrwa powrót na ten ekran w trakcie tego samego kursu bez
+  /// duplikowania logiki resetowania, którą [_confirmations] i tak już ma.
+  int? get _legStartFollowingDeficit {
+    final run = _selectedRun;
+    if (run == null || run.isNight || run.stopTimes.isEmpty) return null;
+    return _confirmations[run.stopTimes.first.sequence]?.followingDeficitSeconds;
+  }
+
+  /// Opóźnienie względem rozkładu w chwili odjazdu z pierwszego przystanku
+  /// bieżącego kursu — punkt odniesienia do przeliczenia [_legStartFollowingDeficit]
+  /// na bieżąco (patrz [_followingDeltaSeconds]).
+  int? get _legStartScheduleDelta {
+    final run = _selectedRun;
+    if (run == null || run.stopTimes.isEmpty) return null;
+    return _confirmations[run.stopTimes.first.sequence]?.deltaSeconds;
+  }
+
+  /// Bieżący, projektowany dług względem następstwa — bez ponownego pytania
+  /// maszynisty o kolejne odczyty z ekranu stacyjnego. Działa, bo obie
+  /// wielkości poruszają się razem z tego samego powodu: każda minuta
+  /// odrobiona względem ROZKŁADU w trakcie tego odcinka to dokładnie minuta
+  /// odrobiona względem następstwa, z którym maszynista wystartował (patrz
+  /// kontekst w planie/rozmowie z użytkownikiem — zweryfikowane na
+  /// konkretnym przykładzie: cel 2:00, rzeczywisty 3:00 przy odjeździe).
+  /// Null zawsze w nocy i zawsze, dopóki nic nie zgłoszono na starcie
+  /// bieżącego kursu.
+  int? get _followingDeltaSeconds {
+    final legStartDeficit = _legStartFollowingDeficit;
+    final legStartDelta = _legStartScheduleDelta;
+    final currentDelta = _deltaSeconds;
+    if (legStartDeficit == null || legStartDelta == null || currentDelta == null) return null;
+    return legStartDeficit + (currentDelta - legStartDelta);
+  }
+
+  /// Czy [_selectedStop] to pierwszy prawdziwy przystanek [_selectedRun] w
+  /// dzień — jedyny moment, w którym pole "wg następstwa" ma sens (patrz
+  /// _buildFollowingDeficitInput, _confirmDeparture).
+  bool get _isAtTerminusDeparture {
+    final run = _selectedRun;
+    final stop = _selectedStop;
+    if (run == null || stop == null || run.isNight) return false;
+    return previousRealStop(run.stopTimes, stop.sequence) == null;
+  }
+
+  /// Parsuje ręczny wpis "wg następstwa" (np. "+1:00", "-0:30", "90") na
+  /// sekundy ze znakiem. Puste albo nieparsowalne pole = null — celowo bez
+  /// błędu blokującego potwierdzenie, to pole jest opcjonalne.
+  int? _parseFollowingDeficitInput(String raw) {
+    final text = raw.trim();
+    if (text.isEmpty) return null;
+    final negative = text.startsWith('-');
+    final body = (negative || text.startsWith('+')) ? text.substring(1) : text;
+    final parts = body.split(':');
+    int? seconds;
+    if (parts.length == 2) {
+      final m = int.tryParse(parts[0].trim());
+      final s = int.tryParse(parts[1].trim());
+      if (m != null && s != null) seconds = m * 60 + s;
+    } else if (parts.length == 1) {
+      seconds = int.tryParse(parts[0].trim());
+    }
+    if (seconds == null) return null;
+    return negative ? -seconds : seconds;
+  }
+
   String get _clockLabel {
     String two(int v) => v.toString().padLeft(2, '0');
     return '${two(_now.hour)}:${two(_now.minute)}:${two(_now.second)}';
@@ -904,7 +993,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     return nextRealStop(run.stopTimes, lastConfirmedSequence);
   }
 
-  void _onObiegSelected(ScheduleProvider schedule, String obiegNumber) async {
+  Future<void> _onObiegSelected(ScheduleProvider schedule, String obiegNumber) async {
     await schedule.selectObieg(obiegNumber);
     final autoRun = _autoSelectRun(schedule.runsForObieg);
     setState(() {
@@ -958,6 +1047,17 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     final delta = _deltaSeconds;
     if (run?.id == null || stop == null || delta == null) return;
 
+    // Dług/nadwyżka wg następstwa — tylko gdy TEN konkretny odjazd jest
+    // faktycznie z pierwszego przystanku kursu w dzień (patrz doc-comment
+    // przy _legStartFollowingDeficit); w przeciwnym razie pole i tak nie
+    // było widoczne w UI, ale i tak nie ufamy samej treści pola bez
+    // ponownego sprawdzenia tego warunku tutaj. Czyszczone od razu po
+    // odczytaniu, żeby nieaktualny wpis nie "przeciekł" do kolejnego kursu.
+    final followingDeficit = (!run!.isNight && previousRealStop(run.stopTimes, stop.sequence) == null)
+        ? _parseFollowingDeficitInput(_followingDeficitInput)
+        : null;
+    _followingDeficitInput = '';
+
     // Jedyny moment, gdy prędkość NA PEWNO wynosi 0 — patrz
     // SpeedEstimationService.resetVelocity. Zarówno ręczne, jak i
     // auto-wykryte potwierdzenie oznacza, że skład właśnie stał na stacji.
@@ -967,15 +1067,16 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     final stationName = schedule.stationName(stop.stationCode);
     final shiftId = context.read<ShiftProvider>().activeShift?.id;
     final appUser = context.read<AuthProvider>().appUser;
-    final line = schedule.lines.firstWhere((l) => l.id == run!.lineId);
+    final line = schedule.lines.firstWhere((l) => l.id == run.lineId);
 
     await _confirmationRepo.confirmDeparture(
-      runId: run!.id!,
+      runId: run.id!,
       stopSequence: stop.sequence,
       actualSeconds: _nowSeconds,
       deltaSeconds: delta,
       stationName: stationName,
       shiftId: shiftId,
+      followingDeficitSeconds: followingDeficit,
     );
     if (!mounted) return;
 
@@ -1123,6 +1224,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
       deltaSeconds: delta,
       stationName: stationName,
       shiftId: shiftId,
+      followingDeficitSeconds: followingDeficit,
     );
 
     // Automatyczny wybór kolejnego przystanku w tym samym kursie, żeby
@@ -1218,8 +1320,261 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     // musiał wybierać stację od nowa, mimo że kod do wznowienia istniał.
     if (obiegNumber != null &&
         (schedule.selectedObiegNumber != obiegNumber || _rawSelectedRun == null)) {
-      _onObiegSelected(schedule, obiegNumber);
+      await _onObiegSelected(schedule, obiegNumber);
     }
+    if (!mounted) return;
+    // Przerwa mogła przenieść maszynistę na obieg/kurs/przystanek inny niż
+    // nominalny z płachty ustalony wyżej — jeśli dla tej służby jest
+    // zapisana aktywna przerwa (patrz ActiveBreakStore — przetrwa restart
+    // appki w trakcie 30–90-minutowej przerwy), nadpisuje ona to, co
+    // wybrało standardowe wznowienie.
+    await _restoreActiveBreakIfAny(schedule, shift);
+  }
+
+  Future<void> _restoreActiveBreakIfAny(ScheduleProvider schedule, Shift shift) async {
+    final saved = await _activeBreakStore.load(shift.id);
+    if (saved == null || !mounted) return;
+    if (schedule.selectedLineId != saved.lineId) {
+      await schedule.selectLine(saved.lineId);
+    }
+    if (!mounted) return;
+    final savedDayType = DayTypeCode.fromCode(saved.dayType);
+    if (schedule.selectedDayType != savedDayType) {
+      await schedule.selectDayType(savedDayType);
+    }
+    if (!mounted) return;
+    if (schedule.selectedObiegNumber != saved.obiegNumber) {
+      await schedule.selectObieg(saved.obiegNumber);
+    }
+    if (!mounted) return;
+
+    TrainRun? targetRun;
+    for (final run in schedule.runsForObieg) {
+      if (run.id == saved.runId) {
+        targetRun = run;
+        break;
+      }
+    }
+    // Rozkład mógł się zmienić od czasu zapisania przerwy (reseed) i kurs
+    // zniknął — nie zgadujemy, maszynista wybierze ręcznie jak zwykle.
+    if (targetRun == null) return;
+    StopTime? targetStop;
+    for (final stop in targetRun.stopTimes) {
+      if (stop.sequence == saved.stopSequence) {
+        targetStop = stop;
+        break;
+      }
+    }
+    if (targetStop == null) return;
+
+    setState(() {
+      _rawSelectedRun = targetRun;
+      _selectedStop = targetStop;
+      _confirmations = {};
+      _pendingAutoEventDocId = {};
+      _notifiedRestrictionKeys.clear();
+      _currentLegStartedAt = null;
+      _activeBreak = saved;
+    });
+    unawaited(_recomputeSelectedRun());
+    _loadConfirmations(targetRun);
+    _syncMotionDetection();
+    final runLines = schedule.lines.where((l) => l.id == targetRun!.lineId);
+    if (runLines.isNotEmpty) {
+      unawaited(_restorePendingAutoEvents(runLines.first, targetRun));
+    }
+  }
+
+  List<BreakOption> _breakOptionsForCurrentStop(MetroLine line) {
+    final stop = _selectedStop;
+    if (stop == null) return const [];
+    return breakOptionsFor(line.name, stop.stationCode);
+  }
+
+  Future<void> _reportBreak(ScheduleProvider schedule, Shift shift, MetroLine line) async {
+    final stop = _selectedStop;
+    if (stop == null) return;
+    final options = _breakOptionsForCurrentStop(line);
+    if (options.isEmpty) return;
+    final rare = isRareBreakStation(line.name, stop.stationCode);
+
+    final chosen = await showModalBottomSheet<BreakOption>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text('Zgłoś przerwę', style: Theme.of(sheetContext).textTheme.titleMedium),
+            ),
+            if (rare)
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                child: Text(
+                  'Ta stacja rzadko bywa miejscem przerwy — upewnij się, że to na pewno tu.',
+                  style: TextStyle(color: Colors.orange, fontSize: 12),
+                ),
+              ),
+            for (final option in options)
+              ListTile(
+                title: Text(option.label),
+                onTap: () => Navigator.pop(sheetContext, option),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (chosen == null || !mounted) return;
+    await _resolveAndConfirmBreak(schedule, shift, chosen);
+  }
+
+  Future<void> _resolveAndConfirmBreak(
+    ScheduleProvider schedule,
+    Shift shift,
+    BreakOption option,
+  ) async {
+    final startRun = _rawSelectedRun;
+    final startStop = _selectedStop;
+    if (startRun == null || startStop == null || _breakBusy) return;
+    setState(() => _breakBusy = true);
+    final outcome = await _breakResumeService.resolve(
+      lineId: startRun.lineId,
+      dayType: schedule.selectedDayType.code,
+      startRun: startRun,
+      startStop: startStop,
+      option: option,
+      startedAt: DateTime.now(),
+    );
+    if (!mounted) return;
+    setState(() => _breakBusy = false);
+
+    switch (outcome) {
+      case BreakResumeFailed(:final reasonLabel):
+        await showDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Nie udało się wyliczyć powrotu'),
+            content: Text(reasonLabel),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
+        );
+      case BreakResumeFound(:final result):
+        if (!mounted) return;
+        final stationName = schedule.stationName(result.stop.stationCode);
+        final etaLabel = result.eta != null
+            ? '${result.eta!.hour.toString().padLeft(2, '0')}:${result.eta!.minute.toString().padLeft(2, '0')}'
+            : 'nieznany (po drodze zmiana obiegu)';
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Potwierdź przerwę'),
+            content: Text(
+              'Wracasz na $stationName o ok. $etaLabel, obieg ${result.run.obiegNumber}.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('Anuluj'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('Zgłoś'),
+              ),
+            ],
+          ),
+        );
+        if (confirmed == true && mounted) {
+          await _commitBreak(schedule, shift, result);
+        }
+    }
+  }
+
+  Future<void> _commitBreak(
+    ScheduleProvider schedule,
+    Shift shift,
+    BreakResumeResult result,
+  ) async {
+    if (schedule.selectedObiegNumber != result.run.obiegNumber) {
+      await schedule.selectObieg(result.run.obiegNumber);
+    }
+    if (!mounted) return;
+    final activeBreak = ActiveBreak(
+      shiftId: shift.id,
+      lineId: result.run.lineId,
+      dayType: schedule.selectedDayType.code,
+      obiegNumber: result.run.obiegNumber,
+      runId: result.run.id,
+      stopSequence: result.stop.sequence,
+      eta: result.eta,
+      involvedObiegHandoff: result.involvedObiegHandoff,
+    );
+    setState(() {
+      _rawSelectedRun = result.run;
+      _selectedStop = result.stop;
+      _confirmations = {};
+      _pendingAutoEventDocId = {};
+      _notifiedRestrictionKeys.clear();
+      _currentLegStartedAt = null;
+      _activeBreak = activeBreak;
+      _breakReminderShownForWeb = false;
+    });
+    unawaited(_activeBreakStore.save(activeBreak));
+    unawaited(_recomputeSelectedRun());
+    _loadConfirmations(result.run);
+    _syncMotionDetection();
+    final runLines = schedule.lines.where((l) => l.id == result.run.lineId);
+    if (runLines.isNotEmpty) {
+      unawaited(_restorePendingAutoEvents(runLines.first, result.run));
+    }
+    await _scheduleBreakReminder();
+  }
+
+  static const _breakReminderNotificationId = 9401;
+
+  Future<void> _cancelActiveBreak() async {
+    setState(() => _activeBreak = null);
+    await _activeBreakStore.clear();
+    await AppNotificationService().cancelScheduled(_breakReminderNotificationId);
+  }
+
+  /// Prawdziwe zaplanowane powiadomienie na natywnych platformach (patrz
+  /// AppNotificationService) — na webie no-op, tam sprawdzamy doraźnie w
+  /// istniejącym tickerze co sekundę (patrz _checkWebBreakReminder), tak
+  /// samo jak ShiftReminderScheduler radzi sobie z tym samym ograniczeniem.
+  Future<void> _scheduleBreakReminder() async {
+    final eta = _activeBreak?.eta;
+    if (eta == null || kIsWeb) return;
+    final remindAt = eta.subtract(const Duration(minutes: 10));
+    if (!remindAt.isAfter(DateTime.now())) return;
+    await AppNotificationService().scheduleAt(
+      id: _breakReminderNotificationId,
+      title: 'Zbliża się koniec przerwy',
+      body: 'Wracasz na pociąg o ok. '
+          '${eta.hour.toString().padLeft(2, '0')}:${eta.minute.toString().padLeft(2, '0')}',
+      at: remindAt,
+    );
+  }
+
+  void _checkWebBreakReminder() {
+    if (!kIsWeb) return;
+    final eta = _activeBreak?.eta;
+    if (eta == null || _breakReminderShownForWeb) return;
+    final remindAt = eta.subtract(const Duration(minutes: 10));
+    final diff = DateTime.now().difference(remindAt);
+    if (diff < Duration.zero || diff > const Duration(minutes: 3)) return;
+    _breakReminderShownForWeb = true;
+    unawaited(AppNotificationService().show(
+      title: 'Zbliża się koniec przerwy',
+      body: 'Wracasz na pociąg o ok. '
+          '${eta.hour.toString().padLeft(2, '0')}:${eta.minute.toString().padLeft(2, '0')}',
+    ));
   }
 
   @override
@@ -1283,8 +1638,58 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
         (activeShift.obiegNumber?.isNotEmpty ?? false) &&
         (activeShift.trainNumber?.isNotEmpty ?? false);
 
+    MetroLine? currentLine;
+    final currentLineId = _rawSelectedRun?.lineId ?? activeShift.lineId;
+    for (final l in schedule.lines) {
+      if (l.id == currentLineId) {
+        currentLine = l;
+        break;
+      }
+    }
+    final breakOptionsHere =
+        currentLine != null ? _breakOptionsForCurrentStop(currentLine) : const <BreakOption>[];
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Zegar punktualności')),
+      appBar: AppBar(
+        title: const Text('Zegar punktualności'),
+        actions: [
+          if (_activeBreak != null)
+            IconButton(
+              icon: const Icon(Icons.free_breakfast),
+              tooltip: 'Przerwa aktywna — dotknij, by anulować',
+              color: Colors.orange,
+              onPressed: () async {
+                final cancel = await showDialog<bool>(
+                  context: context,
+                  builder: (dialogContext) => AlertDialog(
+                    title: const Text('Anulować przerwę?'),
+                    content: const Text(
+                      'To tylko usunie przypomnienie i baner — kurs/przystanek, na który już '
+                      'przeskoczono, zostają bez zmian.',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(dialogContext, false),
+                        child: const Text('Nie'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(dialogContext, true),
+                        child: const Text('Anuluj przerwę'),
+                      ),
+                    ],
+                  ),
+                );
+                if (cancel == true) await _cancelActiveBreak();
+              },
+            )
+          else if (breakOptionsHere.isNotEmpty && currentLine != null)
+            IconButton(
+              icon: const Icon(Icons.free_breakfast_outlined),
+              tooltip: 'Zgłoś przerwę',
+              onPressed: () => _reportBreak(schedule, activeShift, currentLine!),
+            ),
+        ],
+      ),
       // Pasek kontekstu (5 kafelków stacji) i powiadomienia są NA STAŁE u
       // góry, poza przewijanym obszarem — mają być widoczne cały czas, a nie
       // znikać, gdy maszynista przewija w dół po liście przystanków. Reszta
@@ -1297,6 +1702,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
         children: [
           if (_selectedRun != null && _selectedStop != null)
             _buildContextStrip(_selectedRun!.stopTimes, schedule),
+          if (_activeBreak != null) _buildActiveBreakBanner(),
+          if (_isAtTerminusDeparture) _buildFollowingDeficitInput(),
           if (_isHeldByClosure)
             _buildHeldByClosureNotice()
           else if (_isRouteTruncated)
@@ -1961,6 +2368,41 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     );
   }
 
+  /// Opcjonalne pole widoczne wyłącznie przy odjeździe z pierwszego
+  /// przystanku kursu w dzień (patrz _isAtTerminusDeparture) — maszynista
+  /// wpisuje tu dług/nadwyżkę wg następstwa odczytaną z ekranu stacyjnego
+  /// (apka nie ma innego dostępu do tej informacji). Celowo NIE wewnątrz
+  /// _buildClockPanel: cały ten baner jest jednym wielkim InkWell
+  /// potwierdzającym odjazd po dotknięciu, więc pole tekstowe tam w środku
+  /// przechwytywałoby dotknięcia jako przedwczesne potwierdzenie.
+  Widget _buildFollowingDeficitInput() {
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        child: Row(
+          children: [
+            const Icon(Icons.timer_outlined, size: 20, color: Colors.grey),
+            const SizedBox(width: 10),
+            Expanded(
+              child: TextField(
+                key: ValueKey('following-deficit-${_selectedRun?.id}'),
+                onChanged: (v) => _followingDeficitInput = v,
+                decoration: const InputDecoration(
+                  labelText: 'Dług wg następstwa (opcjonalnie)',
+                  hintText: 'np. +1:00 lub -0:30, z ekranu stacyjnego',
+                  isDense: true,
+                  border: InputBorder.none,
+                ),
+                keyboardType: const TextInputType.numberWithOptions(signed: true),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   static const _contextLabels = [
     'Poprzednia stacja',
     'Aktualna stacja',
@@ -2177,6 +2619,53 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
             child: Text(
               'Strefa hamowania — wg profilu wzorcowego zbliżasz się do następnej stacji',
               style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Widoczny cały czas, gdy trwa przerwa — [_now] (ticker sekundowy
+  /// ekranu, patrz initState) sam odświeża odliczanie bez osobnego timera.
+  /// Główny kanał przypomnienia niezależny od platformy (patrz
+  /// _scheduleBreakReminder / _checkWebBreakReminder — prawdziwe
+  /// powiadomienie w tle działa tylko na natywnych platformach).
+  Widget _buildActiveBreakBanner() {
+    final eta = _activeBreak?.eta;
+    String label;
+    if (eta == null) {
+      label = 'Przerwa — dokładny czas powrotu nieznany (po drodze zmiana obiegu)';
+    } else {
+      final remaining = eta.difference(_now);
+      final etaLabel =
+          '${eta.hour.toString().padLeft(2, '0')}:${eta.minute.toString().padLeft(2, '0')}';
+      if (remaining.isNegative) {
+        label = 'Przerwa — pociąg powinien już tu być (ok. $etaLabel)';
+      } else {
+        final h = remaining.inHours;
+        final m = remaining.inMinutes % 60;
+        final remainingLabel = h > 0 ? '${h}h ${m}min' : '${m}min';
+        label = 'Przerwa do ok. $etaLabel (jeszcze $remainingLabel)';
+      }
+    }
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.orange.withValues(alpha: 0.15),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.orange),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.free_breakfast, color: Colors.orange, size: 18),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
             ),
           ),
         ],
@@ -2441,6 +2930,17 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
                           color: color,
                         ),
                       ),
+                      if (_followingDeltaSeconds != null) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          'Wg następstwa: ${_labelForDelta(_followingDeltaSeconds)}',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: _colorForDelta(_followingDeltaSeconds),
+                          ),
+                        ),
+                      ],
                       if (doorSideChanged) ...[
                         const SizedBox(height: 6),
                         _doorSideChangeBar(previousDoorSide, doorSide),
