@@ -9,10 +9,11 @@ import 'motion_settings_service.dart';
 /// z akcelerometru (bez GPS — pod ziemią i tak nie działa, patrz
 /// MotionDetectionService). To CELOWO nie jest dokładny pomiar: bez
 /// zewnętrznej korekty (GPS/koło) błąd narasta z czasem, więc jedynym
-/// realnym sposobem trzymania go w ryzach jest zerowanie w chwilach, gdy
-/// prędkość NA PEWNO wynosi 0 — patrz [resetVelocity], wołane przez ekran
-/// wywołujący przy każdym potwierdzonym odjeździe (skład stał na stacji
-/// tuż wcześniej).
+/// realnym sposobem trzymania go w ryzach jest korekta w chwilach, gdy
+/// prędkość jest znana w przybliżeniu — patrz [resetVelocity], wołane
+/// przez ekran wywołujący przy każdym potwierdzonym odjeździe (skład
+/// stał na stacji chwilę wcześniej, ale JUŻ jedzie w momencie samego
+/// potwierdzenia — patrz [_typicalSpeedAtConfirmMps]).
 class SpeedEstimationService {
   StreamSubscription<UserAccelerometerEvent>? _sub;
   DateTime? _lastSampleAt;
@@ -41,6 +42,21 @@ class SpeedEstimationService {
   double _biasEstimate = 0;
   static const double _biasQuietBand = 0.15;
   static const double _biasLearnRate = 0.01;
+
+  /// Ostatnia próbka z WYRAŹNYM sygnałem ruchu (`value` — a więc już PO
+  /// odjęciu [_biasEstimate] — powyżej [_clearMotionBand], znacznie szerzej
+  /// niż [_biasQuietBand]) — zaobserwowany błąd: pod koniec rozpędzania,
+  /// gdy przyspieszenie faktycznie zbiega do zera, próbki na chwilę wpadają
+  /// w [_biasQuietBand] jeszcze zanim skład naprawdę jedzie ustabilizowaną
+  /// prędkością — nauczenie się wtedy [_biasEstimate] "zjada" bieżącą
+  /// prędkość w kolejnych sekundach kolejnej, prawdziwie spokojnej jazdy
+  /// (obserwowany objaw: prędkość wraca do zera 10-20 s po zakończeniu
+  /// przyspieszania, mimo braku hamowania). [_biasCooldown] po takiej
+  /// próbce wstrzymuje uczenie się zera, żeby dać temu przejściu czas się
+  /// ustabilizować.
+  DateTime? _lastClearMotionAt;
+  static const double _clearMotionBand = 0.35;
+  static const Duration _biasCooldown = Duration(seconds: 4);
 
   /// Szum czujnika poniżej tej wartości bezwzględnej (PO odjęciu
   /// [_biasEstimate]) jest ignorowany (nie całkowany) — spowalnia narastanie
@@ -81,6 +97,7 @@ class SpeedEstimationService {
     if (_sub != null || axis == MotionAxis.magnitude) return;
     _lastSampleAt = null;
     _biasEstimate = 0;
+    _lastClearMotionAt = null;
     _forwardSign = null;
     _signCalibrationStartedAt = DateTime.now();
     _signCalibrationSum = 0;
@@ -94,12 +111,17 @@ class SpeedEstimationService {
         };
         if (axisInverted) raw = -raw;
 
-        if (raw.abs() < _biasQuietBand) {
+        final now = DateTime.now();
+
+        // Nie ucz się zera w [_biasCooldown] po ostatniej wyraźnej próbce
+        // ruchu — patrz doc-comment [_lastClearMotionAt].
+        final coolingDown =
+            _lastClearMotionAt != null && now.difference(_lastClearMotionAt!) < _biasCooldown;
+        if (raw.abs() < _biasQuietBand && !coolingDown) {
           _biasEstimate = _biasEstimate * (1 - _biasLearnRate) + raw * _biasLearnRate;
         }
         final value = raw - _biasEstimate;
-
-        final now = DateTime.now();
+        if (value.abs() >= _clearMotionBand) _lastClearMotionAt = now;
 
         if (_forwardSign == null) {
           final calibrationStart = _signCalibrationStartedAt!;
@@ -137,20 +159,30 @@ class SpeedEstimationService {
     );
   }
 
-  /// Woła ekran wywołujący w chwili, gdy prędkość NA PEWNO wynosi 0 —
-  /// jedyny sposób trzymania dryfu w ryzach bez GPS/koła jako korekty.
-  /// CELOWO nie zeruje [_biasEstimate] — to osobny, wolno aktualizowany
-  /// szacunek przesunięcia zera czujnika (montaż telefonu), nie prędkości;
-  /// wyzerowanie go razem z prędkością zgubiłoby dopiero co nauczoną korektę
-  /// tuż przed kolejnym ruszeniem, kiedy jest najbardziej aktualna.
-  /// [_forwardSign] za to CELOWO jest zerowany — moment tuż po odjeździe to
-  /// właśnie ta jedna pewna chwila przyspieszania, z której najlepiej go na
-  /// nowo potwierdzić/wyznaczyć (patrz doc-comment [_forwardSign]).
+  /// Skład NIE stoi w miejscu w chwili potwierdzenia odjazdu — zanim
+  /// maszynista zdąży dotknąć "Potwierdź odjazd", skład już jedzie
+  /// (zaobserwowane w praktyce: ok. 7-10 km/h). Zerowanie prędkości od
+  /// zera w tym momencie zostawiało trwały niedobór do końca odcinka
+  /// (np. rzeczywiste 60 km/h pokazywało się jako 20-30 km/h) — stąd
+  /// [_typicalSpeedAtConfirmMps] jako punkt startowy zamiast 0.
+  static const double _typicalSpeedAtConfirmMps = 2.36; // ~8,5 km/h
+
+  /// Woła ekran wywołujący w chwili, gdy pociąg PRZED CHWILĄ ruszył ze
+  /// stacji (patrz [_typicalSpeedAtConfirmMps]) — jedyny sposób trzymania
+  /// dryfu w ryzach bez GPS/koła jako korekty. CELOWO nie zeruje
+  /// [_biasEstimate] — to osobny, wolno aktualizowany szacunek przesunięcia
+  /// zera czujnika (montaż telefonu), nie prędkości; wyzerowanie go razem z
+  /// prędkością zgubiłoby dopiero co nauczoną korektę tuż przed kolejnym
+  /// ruszeniem, kiedy jest najbardziej aktualna. [_forwardSign] za to
+  /// CELOWO jest zerowany — moment tuż po odjeździe to właśnie ta jedna
+  /// pewna chwila przyspieszania, z której najlepiej go na nowo
+  /// potwierdzić/wyznaczyć (patrz doc-comment [_forwardSign]).
   void resetVelocity() {
-    _velocityMps = 0;
-    velocityMps.value = 0;
+    _velocityMps = _typicalSpeedAtConfirmMps;
+    velocityMps.value = _velocityMps;
     _distanceMeters = 0;
     distanceMeters.value = 0;
+    _lastClearMotionAt = null;
     _forwardSign = null;
     _signCalibrationStartedAt = DateTime.now();
     _signCalibrationSum = 0;
