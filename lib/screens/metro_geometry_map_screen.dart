@@ -8,8 +8,10 @@ import '../data/repositories/metro_geometry_repository.dart';
 import '../models/metro_line_geometry.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
+import '../services/compass_service.dart';
 import '../services/motion_settings_service.dart';
 import '../services/speed_estimation_service.dart';
+import '../utils/line_bearing_profile.dart';
 
 /// Referencyjna geometria tras M1/M2 (kształt trasy, nie linia prosta między
 /// stacjami) plus łącznik Z1 i poglądowy schemat STP Kabaty — wyprowadzone
@@ -63,10 +65,24 @@ class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
   // trwa.
   Timer? _testTicker;
 
+  // Korekta pozycji z dopasowania łuków kompasu (patrz _handleCurveDetected)
+  // — dodawana do surowego dystansu z akcelerometru przed wyznaczeniem
+  // pozycji na mapie. Osobna instancja usługi od reszty testu, tak samo jak
+  // _testSpeedService (patrz komentarz przy nim) — to samodzielne narzędzie
+  // diagnostyczne, nie prawdziwa jazda.
+  final _compassService = CompassService();
+  LineBearingProfile? _m1BearingProfile;
+  LineBearingProfile? _m2BearingProfile;
+  double _testCorrectionMeters = 0;
+  double? _lastCurveObservedDeg;
+  double? _lastCurveMatchedDistanceM;
+  bool _lastCurveMatched = false;
+
   @override
   void dispose() {
     _transformController.dispose();
     _testSpeedService.dispose();
+    _compassService.dispose();
     _testTicker?.cancel();
     super.dispose();
   }
@@ -100,6 +116,12 @@ class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
     final m1Geo = await _repository.getLine('m1');
     final m2Geo = await _repository.getLine('m2');
     final z1 = await _repository.getZ1Connector();
+
+    // Profil namiaru toru (dla dopasowania łuków kompasu, patrz
+    // _handleCurveDetected) — liczony raz tutaj z prawdziwych lat/lon, NIE z
+    // rzutu do rysowania mapy niżej (ten jest tylko poglądowy dla ekranu).
+    _m1BearingProfile = buildLineBearingProfile(m1Geo);
+    _m2BearingProfile = buildLineBearingProfile(m2Geo);
 
     // Rzut równoodległościowy skorygowany o cos(szer. geogr.) — Warszawa jest
     // na tyle mała, że nie potrzeba nic dokładniejszego. Skala dobierana
@@ -190,19 +212,79 @@ class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
     if (!mounted) return;
     _testSpeedService.start(axis: axis, axisInverted: axisInverted);
     _testSpeedService.resetVelocity();
+    _compassService.start(onCurveDetected: _handleCurveDetected);
     _testTicker?.cancel();
     _testTicker = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
     setState(() {
       _testRunning = true;
       _testStartedAt = DateTime.now();
+      _testCorrectionMeters = 0;
+      _lastCurveObservedDeg = null;
+      _lastCurveMatchedDistanceM = null;
+      _lastCurveMatched = false;
     });
   }
 
   void _stopTest() {
     _testSpeedService.stop();
+    _compassService.stop();
     _testTicker?.cancel();
     _testTicker = null;
     setState(() => _testRunning = false);
+  }
+
+  /// Wywoływane przez [CompassService] po wykryciu wyraźnego, sumarycznego
+  /// skrętu — próbuje dopasować go (map-matching) do konkretnego miejsca na
+  /// trasie w oknie wokół aktualnie szacowanej pozycji, i jeśli się uda,
+  /// koryguje [_testCorrectionMeters] tak, żeby znacznik na mapie "przeskoczył"
+  /// dokładnie tam, gdzie geometria mówi, że ten łuk się kończy.
+  ///
+  /// Znak [observedDeltaDeg] z kompasu NIE jest skalibrowany (podobnie jak
+  /// oś przyspieszenia w SpeedEstimationService — zależy od zamontowania
+  /// telefonu) — próbujemy dopasowania z obu znakami i bierzemy ten, który
+  /// się w ogóle zmieści w tolerancji, zamiast zakładać z góry, który jest
+  /// właściwy.
+  void _handleCurveDetected(double observedDeltaDeg) {
+    final profile = _testLine == 'm1' ? _m1BearingProfile : (_testLine == 'm2' ? _m2BearingProfile : null);
+    final start = _testStartStation;
+    if (profile == null || start == null) return;
+
+    // Zbieżność stacji.distKm z profilem namiaru z tego samego pliku
+    // geometrii zakłada, że oba wywodzą się z tego samego kształtu GTFS —
+    // prawdziwe dla obecnych danych, ale warte ponownego sprawdzenia, gdyby
+    // źródło geometrii kiedyś się zmieniło.
+    final startCumulativeM = start.distKm * 1000;
+    final rawDistance = _testSpeedService.distanceMeters.value + _testCorrectionMeters;
+    final believedProfileDistance = (startCumulativeM + (_testDirectionForward ? rawDistance : -rawDistance))
+        .clamp(0.0, profile.totalDistanceMeters);
+    final speed = _testSpeedService.velocityMps.value;
+    final segmentLength = (speed * CompassService.curveWindow.inSeconds).clamp(20.0, 400.0);
+
+    for (final signedDelta in [observedDeltaDeg, -observedDeltaDeg]) {
+      final matchedEnd = findBestMatchingSegmentEnd(
+        profile: profile,
+        aroundMeters: believedProfileDistance,
+        segmentLengthMeters: segmentLength,
+        observedDeltaDeg: signedDelta,
+        searchRadiusMeters: 200,
+      );
+      if (matchedEnd != null) {
+        final matchedRawDistance =
+            _testDirectionForward ? matchedEnd - startCumulativeM : startCumulativeM - matchedEnd;
+        setState(() {
+          _testCorrectionMeters = matchedRawDistance - _testSpeedService.distanceMeters.value;
+          _lastCurveObservedDeg = observedDeltaDeg;
+          _lastCurveMatchedDistanceM = matchedEnd;
+          _lastCurveMatched = true;
+        });
+        return;
+      }
+    }
+    setState(() {
+      _lastCurveObservedDeg = observedDeltaDeg;
+      _lastCurveMatchedDistanceM = null;
+      _lastCurveMatched = false;
+    });
   }
 
   /// Miejsce na mapie, w które doprowadziłoby czyste całkowanie akcelerometru
@@ -297,7 +379,9 @@ class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
                                   mutedColor: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.55),
                                   backgroundColor: Theme.of(context).scaffoldBackgroundColor,
                                   textColor: Theme.of(context).colorScheme.onSurface,
-                                  estimatePosition: _testStartStation == null ? null : _estimatedMarkerPosition(distance),
+                                  estimatePosition: _testStartStation == null
+                                      ? null
+                                      : _estimatedMarkerPosition(distance + _testCorrectionMeters),
                                 ),
                               ),
                             ),
@@ -433,7 +517,9 @@ class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
             const SizedBox(height: 4),
             Text(
               'Tylko dla admina, zgrubne. Wybierz stację startową i kierunek, wciśnij start, '
-              'jedź/idź z telefonem — żółty znacznik na mapie pokaże, gdzie system myśli, że jesteś.',
+              'jedź/idź z telefonem — żółty znacznik na mapie pokaże, gdzie system myśli, że jesteś. '
+              'Prędkość i kompas testują się tu razem: znacznik "skacze" do dokładnego miejsca na '
+              'trasie, gdy wykryty łuk kompasu dopasuje się do geometrii toru.',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.grey),
             ),
             const SizedBox(height: 10),
@@ -499,8 +585,9 @@ class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
                       valueListenable: _testSpeedService.distanceMeters,
                       builder: (context, distance, _) {
                         final elapsed = DateTime.now().difference(_testStartedAt!);
+                        final corrected = distance + _testCorrectionMeters;
                         return Text(
-                          '${distance.round()} m · ${elapsed.inMinutes}m ${elapsed.inSeconds % 60}s',
+                          '${corrected.round()} m · ${elapsed.inMinutes}m ${elapsed.inSeconds % 60}s',
                           style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
                         );
                       },
@@ -508,6 +595,41 @@ class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
                   ),
               ],
             ),
+            if (_testRunning) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  ValueListenableBuilder<double>(
+                    valueListenable: _testSpeedService.velocityMps,
+                    builder: (context, mps, _) => Text(
+                      'Prędkość: ${(mps * 3.6).round()} km/h',
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  ValueListenableBuilder<double?>(
+                    valueListenable: _compassService.headingDeg,
+                    builder: (context, heading, _) => Text(
+                      heading == null ? 'Kompas: brak odczytu' : 'Kompas: ${heading.round()}°',
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                  ),
+                ],
+              ),
+              if (_lastCurveObservedDeg != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  _lastCurveMatched
+                      ? 'Ostatni łuk: ${_lastCurveObservedDeg!.toStringAsFixed(0)}° — dopasowano '
+                          '(korekta ${_testCorrectionMeters.round()} m, ok. ${_lastCurveMatchedDistanceM!.round()} m od początku linii)'
+                      : 'Ostatni łuk: ${_lastCurveObservedDeg!.toStringAsFixed(0)}° — brak dopasowania w oknie wyszukiwania',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: _lastCurveMatched ? Colors.green.shade700 : Colors.orange.shade800,
+                  ),
+                ),
+              ],
+            ],
           ],
         ),
       ),
