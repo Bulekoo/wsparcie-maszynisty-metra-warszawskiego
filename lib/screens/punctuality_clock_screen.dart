@@ -24,6 +24,7 @@ import '../models/shift.dart';
 import '../models/station.dart';
 import '../models/stop_time.dart';
 import '../models/szlak_travel_times.dart';
+import '../models/terminus_change.dart';
 import '../models/train_run.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
@@ -46,6 +47,7 @@ import '../services/motion_detection_service.dart';
 import '../services/motion_permission_service.dart';
 import '../services/motion_settings_service.dart';
 import '../services/pending_auto_event_store.dart';
+import '../services/pending_terminus_change_store.dart';
 import '../services/run_confirmation_sync_service.dart';
 import '../services/szlak_travel_time_service.dart';
 import '../utils/break_stations.dart';
@@ -184,6 +186,13 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
   final _activeBreakStore = ActiveBreakStore();
   ActiveBreak? _activeBreak;
   bool _breakBusy = false;
+
+  // Zmiana kabiny na krańcu linii — patrz _isBlockedByTerminusChange i
+  // _confirmDeparture (miejsce, gdzie kurs kończy się i obieg przechodzi do
+  // kolejnego). Ten sam wzorzec trwałości co ActiveBreak (przetrwa restart
+  // appki), ale celowo bez ETA — patrz doc-comment PendingTerminusChange.
+  final _terminusChangeStore = PendingTerminusChangeStore();
+  PendingTerminusChange? _pendingTerminusChange;
   bool _breakReminderShownForWeb = false;
   // Do wykrycia PRZEJŚCIA _isBlockedByActiveBreak z true na false w tickerze
   // co sekundę (patrz initState) — samo _isBlockedByActiveBreak jest zawsze
@@ -246,6 +255,15 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     if (eta == null) return true;
     return _now.isBefore(eta.subtract(const Duration(minutes: 10)));
   }
+
+  /// Czy trwa zmiana kabiny na krańcu linii (patrz [_pendingTerminusChange])
+  /// — blokuje potwierdzenie odjazdu i CAŁE auto-wykrywanie (żadna metoda),
+  /// bo sam czas nie wystarcza, żeby wiedzieć, czy maszynista faktycznie już
+  /// jest gotowy w drugiej kabinie (ani, przy odstawieniu, czy wykryty ruch
+  /// to jeszcze manewr na tor odstawczy, czy już prawdziwy odjazd z peronu).
+  /// Odblokowuje się WYŁĄCZNIE ręcznie (patrz _confirmReadyAfterTerminusChange)
+  /// — celowo bez żadnego auto-odblokowania po czasie.
+  bool get _isBlockedByTerminusChange => _pendingTerminusChange != null;
 
   /// Czy bieżący czas jazdy na tym odcinku minął już spodziewany początek
   /// strefy hamowania — z prawdziwego, nagranego profilu wzorcowego
@@ -710,7 +728,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
         alreadyConfirmed ||
         _calibrationModeActive ||
         _isHeldByClosure ||
-        _isBlockedByActiveBreak) {
+        _isBlockedByActiveBreak ||
+        _isBlockedByTerminusChange) {
       return;
     }
 
@@ -1255,7 +1274,11 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
           _confirmations = {};
           _pendingAutoEventDocId = {};
           _notifiedRestrictionKeys.clear();
-          _currentLegStartedAt = DateTime.now();
+          // Zostaje null aż do ręcznego "Gotowy" (patrz
+          // _confirmReadyAfterTerminusChange) — licznik odcinka dla metody
+          // "profil wzorcowy" nie powinien liczyć czasu spędzonego na
+          // zmianie kabiny/odstawieniu jako część jazdy.
+          _currentLegStartedAt = null;
         } else {
           _confirmations = {..._confirmations, stop.sequence: confirmed};
           _selectedStop = null;
@@ -1266,6 +1289,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
         unawaited(_recomputeSelectedRun());
         _loadConfirmations(nextRun);
         unawaited(_restorePendingAutoEvents(line, nextRun));
+        if (shiftId != null) {
+          unawaited(_promptTerminusChange(shiftId: shiftId, run: nextRun));
+        }
       }
     }
     _syncMotionDetection();
@@ -1278,6 +1304,77 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
         ),
       ),
     );
+  }
+
+  /// Pyta o rodzaj zmiany kabiny na krańcu i blokuje potwierdzenie/
+  /// auto-wykrywanie do ręcznego "Gotowy" (patrz
+  /// _confirmReadyAfterTerminusChange, _isBlockedByTerminusChange) — wołane
+  /// z _confirmDeparture zaraz po przeskoczeniu na pierwszy przystanek
+  /// kolejnego kursu tego samego obiegu (czyli dokładnie w miejscu, gdzie
+  /// kurs kończy się na krańcu linii). Celowo `unawaited` w miejscu
+  /// wywołania — reszta potwierdzenia (SnackBar, pierwsze zbrojenie
+  /// auto-wykrywania) ma zadziałać od razu, nie czekać, aż maszynista
+  /// odpowie w tym dialogu; drugie wywołanie _syncMotionDetection tutaj
+  /// (po wybraniu opcji) rozbraja to, co ewentualnie zdążyło się zazbroić w
+  /// międzyczasie.
+  Future<void> _promptTerminusChange({
+    required String shiftId,
+    required TrainRun run,
+  }) async {
+    if (!mounted) return;
+    final option = await showDialog<TerminusChangeOption>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Zmiana kabiny na krańcu'),
+        content: const Text(
+          'Potwierdzenie odjazdu i auto-wykrywanie zostają zablokowane, dopóki sam nie '
+          'potwierdzisz gotowości w drugiej kabinie/na peronie.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, TerminusChangeOption.cabOnly),
+            child: const Text('Tylko zmiana kabiny'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, TerminusChangeOption.cabAndSiding),
+            child: const Text('+ wjazd na inny tor'),
+          ),
+        ],
+      ),
+    );
+    if (option == null || !mounted) return;
+
+    final firstStop = run.stopTimes.firstWhere(
+      (s) => s.scheduledSeconds != null,
+      orElse: () => run.stopTimes.first,
+    );
+    final pending = PendingTerminusChange(
+      shiftId: shiftId,
+      lineId: run.lineId,
+      dayType: run.dayType,
+      obiegNumber: run.obiegNumber,
+      runId: run.id,
+      stopSequence: firstStop.sequence,
+      option: option,
+      startedAt: DateTime.now(),
+    );
+    setState(() => _pendingTerminusChange = pending);
+    unawaited(_terminusChangeStore.save(pending));
+    _syncMotionDetection();
+  }
+
+  /// Maszynista sam potwierdza gotowość po zmianie kabiny — jedyny sposób
+  /// odblokowania (patrz doc-comment [_isBlockedByTerminusChange]). Dopiero
+  /// tu (nie w chwili przyjazdu na kraniec) zaczyna się liczyć czas odcinka
+  /// dla metody "profil wzorcowy".
+  Future<void> _confirmReadyAfterTerminusChange() async {
+    setState(() {
+      _pendingTerminusChange = null;
+      _currentLegStartedAt = DateTime.now();
+    });
+    await _terminusChangeStore.clear();
+    _syncMotionDetection();
   }
 
   /// Ustawia linię, typ dnia i (jeśli podany) obieg z aktywnej służby — raz na
@@ -1327,6 +1424,13 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     // appki w trakcie 30–90-minutowej przerwy), nadpisuje ona to, co
     // wybrało standardowe wznowienie.
     await _restoreActiveBreakIfAny(schedule, shift);
+    if (!mounted) return;
+    // Wzajemnie wykluczające się w praktyce (nie da się być jednocześnie na
+    // przerwie i w trakcie zmiany kabiny) — przerwa ma pierwszeństwo, jeśli
+    // jakoś obie okazałyby się zapisane naraz.
+    if (_activeBreak == null) {
+      await _restorePendingTerminusChangeIfAny(schedule, shift);
+    }
   }
 
   Future<void> _restoreActiveBreakIfAny(ScheduleProvider schedule, Shift shift) async {
@@ -1381,6 +1485,67 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     if (runLines.isNotEmpty) {
       unawaited(_restorePendingAutoEvents(runLines.first, targetRun));
     }
+  }
+
+  /// Ten sam wzorzec co [_restoreActiveBreakIfAny] — restart appki w trakcie
+  /// zmiany kabiny na krańcu (patrz PendingTerminusChangeStore) nie może
+  /// cofać blokady do nominalnego stanu z płachty, bo maszynista może wtedy
+  /// wciąż być w drugiej kabinie/na peronie.
+  Future<void> _restorePendingTerminusChangeIfAny(ScheduleProvider schedule, Shift shift) async {
+    final saved = await _terminusChangeStore.load(shift.id);
+    if (saved == null || !mounted) return;
+    if (schedule.selectedLineId != saved.lineId) {
+      await schedule.selectLine(saved.lineId);
+    }
+    if (!mounted) return;
+    final savedDayType = DayTypeCode.fromCode(saved.dayType);
+    if (schedule.selectedDayType != savedDayType) {
+      await schedule.selectDayType(savedDayType);
+    }
+    if (!mounted) return;
+    if (schedule.selectedObiegNumber != saved.obiegNumber) {
+      await schedule.selectObieg(saved.obiegNumber);
+    }
+    if (!mounted) return;
+
+    TrainRun? targetRun;
+    for (final run in schedule.runsForObieg) {
+      if (run.id == saved.runId) {
+        targetRun = run;
+        break;
+      }
+    }
+    // Rozkład mógł się zmienić od czasu zapisania (reseed) i kurs zniknął —
+    // nie zgadujemy, po prostu porzucamy blokadę (i tak nie da się jej już
+    // wiarygodnie do niczego przypiąć).
+    if (targetRun == null) {
+      await _terminusChangeStore.clear();
+      return;
+    }
+    StopTime? targetStop;
+    for (final stop in targetRun.stopTimes) {
+      if (stop.sequence == saved.stopSequence) {
+        targetStop = stop;
+        break;
+      }
+    }
+    if (targetStop == null) {
+      await _terminusChangeStore.clear();
+      return;
+    }
+
+    setState(() {
+      _rawSelectedRun = targetRun;
+      _selectedStop = targetStop;
+      _confirmations = {};
+      _pendingAutoEventDocId = {};
+      _notifiedRestrictionKeys.clear();
+      _currentLegStartedAt = null;
+      _pendingTerminusChange = saved;
+    });
+    unawaited(_recomputeSelectedRun());
+    _loadConfirmations(targetRun);
+    _syncMotionDetection();
   }
 
   List<BreakOption> _breakOptionsForCurrentStop(MetroLine line) {
@@ -1701,6 +1866,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
           if (_selectedRun != null && _selectedStop != null)
             _buildContextStrip(_selectedRun!.stopTimes, schedule),
           if (_activeBreak != null) _buildActiveBreakBanner(),
+          if (_pendingTerminusChange != null) _buildPendingTerminusChangeBanner(),
           if (_isAtTerminusDeparture) _buildFollowingDeficitInput(),
           if (_isHeldByClosure)
             _buildHeldByClosureNotice()
@@ -2676,6 +2842,47 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     );
   }
 
+  Widget _buildPendingTerminusChangeBanner() {
+    final pending = _pendingTerminusChange!;
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.orange.withValues(alpha: 0.15),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.orange),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.compare_arrows, color: Colors.orange, size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '${pending.option.label} — potwierdzenie odjazdu i auto-wykrywanie '
+                  'zablokowane, dopóki nie potwierdzisz gotowości',
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: _confirmReadyAfterTerminusChange,
+              icon: const Icon(Icons.check_circle_outline),
+              label: const Text('Gotowy — jestem w drugiej kabinie/na peronie'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildStopList(List<StopTime> stops, ScheduleProvider schedule) {
     return ListView.builder(
       shrinkWrap: true,
@@ -2835,7 +3042,11 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: _selectedStop != null && !_isHeldByClosure && !_isBlockedByActiveBreak
+        onTap:
+            _selectedStop != null &&
+                !_isHeldByClosure &&
+                !_isBlockedByActiveBreak &&
+                !_isBlockedByTerminusChange
             ? _confirmDeparture
             : null,
         child: Container(
