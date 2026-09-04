@@ -835,6 +835,7 @@ class _MetroGeometryPainter extends CustomPainter {
   void _drawStation(Canvas canvas, Offset pos, Color color, String name) {
     canvas.drawCircle(pos, 4.5, Paint()..color = backgroundColor);
     canvas.drawCircle(pos, 4.5, Paint()..color = color..style = PaintingStyle.stroke..strokeWidth = 2.2);
+    _drawText(canvas, name, pos + const Offset(7, -6), textColor, 10);
   }
 
   void _drawDashedLine(Canvas canvas, Offset a, Offset b, Paint paint) {

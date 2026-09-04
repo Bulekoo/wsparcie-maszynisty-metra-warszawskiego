@@ -47,7 +47,6 @@ import '../services/motion_permission_service.dart';
 import '../services/motion_settings_service.dart';
 import '../services/pending_auto_event_store.dart';
 import '../services/run_confirmation_sync_service.dart';
-import '../services/speed_estimation_service.dart';
 import '../services/szlak_travel_time_service.dart';
 import '../utils/break_stations.dart';
 import '../utils/kinematic_leg_distance.dart';
@@ -72,7 +71,6 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
   final _runConfirmationSync = RunConfirmationSyncService();
   final _motionEventSync = MotionDetectionEventSyncService();
   final _motionService = MotionDetectionService();
-  final _speedService = SpeedEstimationService();
   final _motionSettings = MotionSettingsService();
   final _motionPermission = MotionPermissionService();
   final _calibrationService = MotionCalibrationService();
@@ -325,7 +323,6 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     _timer?.cancel();
     _doorChangeAnimController.dispose();
     _motionService.dispose();
-    _speedService.dispose();
     _calibrationService.dispose();
     _beaconService.dispose();
     _restrictionsSub?.cancel();
@@ -679,30 +676,6 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
   /// jak wcześniej, gdy ta funkcja była w pełni synchroniczna).
   void _syncMotionDetection() {
     unawaited(_applyAutoDetectMethod());
-    _syncSpeedEstimation();
-  }
-
-  /// Niezależne od [_applyAutoDetectMethod] (nie wymaga wybranego
-  /// przystanku/kursu ani "jeszcze niepotwierdzonego" stanu — to ciągły
-  /// odczyt, nie jednorazowe wykrycie) — jedyny warunek to włączone
-  /// auto-wykrywanie na konkretnej osi ze znakiem (patrz
-  /// SpeedEstimationService.start), NIEZALEŻNIE od tego, która metoda
-  /// (akcelerometr czy profil wzorcowy — obie w końcu i tak nasłuchują tego
-  /// samego akcelerometru) — BLE nie ma tu zastosowania, bo nie czyta
-  /// żadnej osi. Dwa niezależne nasłuchy tego samego strumienia akcelerometru
-  /// (ten i _motionService) są bezpieczne — to strumień rozgłoszeniowy.
-  void _syncSpeedEstimation() {
-    if (_autoDetectEnabled &&
-        (_autoDetectMethod == AutoDetectMethod.accelerometer ||
-            _autoDetectMethod == AutoDetectMethod.referenceTrace) &&
-        _autoDetectAxis != MotionAxis.magnitude) {
-      _speedService.start(
-        axis: _autoDetectAxis,
-        axisInverted: _autoDetectAxisInverted,
-      );
-    } else {
-      _speedService.stop();
-    }
   }
 
   Future<void> _applyAutoDetectMethod() async {
@@ -1087,11 +1060,6 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
         ? _parseFollowingDeficitInput(_followingDeficitInput)
         : null;
     _followingDeficitInput = '';
-
-    // Jedyny moment, gdy prędkość NA PEWNO wynosi 0 — patrz
-    // SpeedEstimationService.resetVelocity. Zarówno ręczne, jak i
-    // auto-wykryte potwierdzenie oznacza, że skład właśnie stał na stacji.
-    _speedService.resetVelocity();
 
     final schedule = context.read<ScheduleProvider>();
     final stationName = schedule.stationName(stop.stationCode);
@@ -2806,35 +2774,6 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     );
   }
 
-  /// Prędkościomierz w tym samym miejscu/stylu co [_doorSideIndicator] — patrz
-  /// [_buildClockPanel], gdzie zajmuje ten z dwóch bocznych slotów, który NIE
-  /// pokazuje aktualnie strony drzwi (żeby nigdy nie kolidować z nią wizualnie).
-  Widget _speedIndicator() {
-    return ValueListenableBuilder<double>(
-      valueListenable: _speedService.velocityMps,
-      builder: (context, mps, _) => Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.speed, size: 22, color: Colors.blueGrey),
-          const SizedBox(height: 2),
-          Text(
-            (mps * 3.6).toStringAsFixed(0),
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.bold,
-              color: Colors.blueGrey,
-            ),
-          ),
-          const Text(
-            'km/h',
-            style: TextStyle(fontSize: 9, color: Colors.blueGrey),
-          ),
-        ],
-      ),
-    );
-  }
-
   /// Cienki, animowany pasek: szary blok to strona drzwi na TEJ stacji
   /// ([from]), zielony to strona na NASTĘPNEJ ([to]) — te same kolory co
   /// [_doorSideIndicator], żeby konwencja "zielone = otwiera się" była
@@ -2889,23 +2828,6 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
         doorSide != null &&
         previousDoorSide != null &&
         doorSide != previousDoorSide;
-    // Ta sama para metod co _syncSpeedEstimation (które faktycznie
-    // uruchamia SpeedEstimationService) — bez tego prędkość mogła się
-    // liczyć w tle, ale nigdy się nie wyświetlała dla profilu wzorcowego.
-    final showSpeed =
-        _autoDetectEnabled &&
-        (_autoDetectMethod == AutoDetectMethod.accelerometer ||
-            _autoDetectMethod == AutoDetectMethod.referenceTrace) &&
-        _autoDetectAxis != MotionAxis.magnitude;
-    // Prędkościomierz zawsze po PRZECIWNEJ stronie niż ikona drzwi — a gdy
-    // linia nie ma jeszcze ustalonej strony drzwi (patrz doorSideForStation,
-    // na razie tylko M1), domyślnie prawa, żeby zawsze był jeden, stały slot.
-    final speedSide = doorSide == DoorSide.left
-        ? DoorSide.right
-        : doorSide == DoorSide.right
-        ? DoorSide.left
-        : DoorSide.right;
-
     // Cały baner (nie tylko przycisk w środku) potwierdza odjazd po
     // dotknięciu — więcej powierzchni trafienia w ruszającej się kabinie niż
     // sam przycisk. Material+InkWell zamiast GestureDetector, żeby dotknięcie
@@ -2927,16 +2849,10 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
             children: [
               // Wykorzystujemy puste marginesy po bokach wyśrodkowanej treści
               // zegara, żeby pokazać stronę otwarcia drzwi na aktualnym
-              // przystanku (patrz doorSideForStation) — na razie tylko M1 —
-              // i, po przeciwnej stronie, orientacyjną prędkość (patrz
-              // showSpeed/speedSide wyżej).
+              // przystanku (patrz doorSideForStation) — na razie tylko M1.
               SizedBox(
                 width: 52,
-                child: doorSide == DoorSide.left
-                    ? _doorSideIndicator(DoorSide.left)
-                    : (showSpeed && speedSide == DoorSide.left
-                          ? _speedIndicator()
-                          : null),
+                child: doorSide == DoorSide.left ? _doorSideIndicator(DoorSide.left) : null,
               ),
               Expanded(
                 child: Column(
@@ -3015,11 +2931,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
               ),
               SizedBox(
                 width: 52,
-                child: doorSide == DoorSide.right
-                    ? _doorSideIndicator(DoorSide.right)
-                    : (showSpeed && speedSide == DoorSide.right
-                          ? _speedIndicator()
-                          : null),
+                child: doorSide == DoorSide.right ? _doorSideIndicator(DoorSide.right) : null,
               ),
             ],
           ),
