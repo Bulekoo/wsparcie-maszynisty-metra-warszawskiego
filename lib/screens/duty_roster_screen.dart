@@ -864,6 +864,10 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
             onPressed: () => Navigator.pop(context, 'relief'),
             child: const Text('Maszyniści manewrowi'),
           ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'combined'),
+            child: const Text('Razem (jedna kartka — np. weekend, M2)'),
+          ),
         ],
       ),
     );

@@ -305,7 +305,12 @@ class _RosterPhotoImportScreenState extends State<RosterPhotoImportScreen> {
   List<_TeamEntry>? _teams;
   List<_StationEntry>? _stations;
 
-  bool get _isCrew => widget.docType == 'crew';
+  // 'combined': weekendowa płachta M1 i wszystkie płachty M2 mieszczą
+  // drużyny i rezerwę manewrową na jednej kartce (patrz duty_roster_screen
+  // ._openPhotoImport) — wtedy chcemy OBIE struktury z jednego odczytu,
+  // zamiast robić dwa osobne przebiegi na tym samym zdjęciu.
+  bool get _wantsCrew => widget.docType == 'crew' || widget.docType == 'combined';
+  bool get _wantsRelief => widget.docType == 'relief' || widget.docType == 'combined';
 
   Future<void> _pickFiles() async {
     final result = await FilePicker.platform.pickFiles(
@@ -365,7 +370,7 @@ class _RosterPhotoImportScreenState extends State<RosterPhotoImportScreen> {
       };
       final crossCheckWarnings = <String>[];
 
-      if (_isCrew) {
+      if (_wantsCrew) {
         final rawTeams = ((data['teams'] as List?) ?? [])
             .map((t) => CrewTeam.fromMap(_asStringMap(t)))
             .where((t) => t.id.isNotEmpty);
@@ -394,7 +399,8 @@ class _RosterPhotoImportScreenState extends State<RosterPhotoImportScreen> {
         }).toList()
           ..sort((a, b) => compareTeamIds(a.team.id, b.team.id));
         setState(() => _teams = teams);
-      } else {
+      }
+      if (_wantsRelief) {
         final rawStations = ((data['stations'] as List?) ?? [])
             .map((s) => ReliefStation.fromMap(_asStringMap(s)))
             .where((s) => s.name.isNotEmpty);
@@ -447,7 +453,7 @@ class _RosterPhotoImportScreenState extends State<RosterPhotoImportScreen> {
   Future<void> _save() async {
     setState(() => _isSaving = true);
     try {
-      if (_isCrew) {
+      if (_teams != null) {
         final current = await _crewSync.get(line: widget.line, date: widget.date);
         final teams = List<CrewTeam>.from(current?.teams ?? []);
         for (final entry in _teams!) {
@@ -464,7 +470,8 @@ class _RosterPhotoImportScreenState extends State<RosterPhotoImportScreen> {
           }
         }
         await _crewSync.save(CrewRoster(line: widget.line, date: widget.date, teams: teams));
-      } else {
+      }
+      if (_stations != null) {
         final current = await _reliefSync.get(line: widget.line, date: widget.date);
         final stations = List<ReliefStation>.from(current?.stations ?? []);
         for (final entry in _stations!) {
@@ -491,7 +498,11 @@ class _RosterPhotoImportScreenState extends State<RosterPhotoImportScreen> {
     final hasResults = _teams != null || _stations != null;
     return Scaffold(
       appBar: AppBar(
-        title: Text(_isCrew ? 'Import płachty drużyn ze zdjęcia' : 'Import płachty rezerwy ze zdjęcia'),
+        title: Text(switch (widget.docType) {
+          'crew' => 'Import płachty drużyn ze zdjęcia',
+          'relief' => 'Import płachty rezerwy ze zdjęcia',
+          _ => 'Import płachty ze zdjęcia (drużyny + rezerwa)',
+        }),
       ),
       body: ListView(
         padding: const EdgeInsets.all(16),
@@ -569,7 +580,25 @@ class _RosterPhotoImportScreenState extends State<RosterPhotoImportScreen> {
               style: TextStyle(fontSize: 12, color: Colors.grey),
             ),
             const SizedBox(height: 8),
-            if (_isCrew) ..._teams!.map(_buildTeamTile) else ..._stations!.map(_buildStationTile),
+            // Nagłówki sekcji tylko gdy oba typy są naraz (docType 'combined')
+            // — przy pojedynczym typie byłyby zbędne, jedyny nagłówek to już
+            // tytuł ekranu.
+            if (_teams != null) ...[
+              if (_stations != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text('Drużyny', style: Theme.of(context).textTheme.titleSmall),
+                ),
+              ..._teams!.map(_buildTeamTile),
+            ],
+            if (_stations != null) ...[
+              if (_teams != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Text('Maszyniści manewrowi', style: Theme.of(context).textTheme.titleSmall),
+                ),
+              ..._stations!.map(_buildStationTile),
+            ],
             if (_errorMessage != null) ...[
               const SizedBox(height: 16),
               Text(_errorMessage!, style: TextStyle(color: Theme.of(context).colorScheme.error)),

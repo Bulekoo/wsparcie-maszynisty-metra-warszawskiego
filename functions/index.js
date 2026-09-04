@@ -29,6 +29,10 @@ const CLAUDE_API_URL = "https://api.anthropic.com/v1/messages";
 const CLAUDE_MAX_TOKENS_BY_TYPE = {
   crew: 16000,
   relief: 16000,
+  // Odczytuje obie struktury z jednego zdjęcia naraz (patrz COMBINED_PROMPT)
+  // — potrzebuje więcej niż pojedynczy typ, ale nie sumy obu (jedna kartka
+  // ma fizycznie mniej wierszy niż dwie osobne pełne płachty).
+  combined: 24000,
   grafik: 32000,
 };
 
@@ -112,6 +116,26 @@ const RELIEF_SCHEMA = {
   required: ["stations", "warnings"],
 };
 
+// Weekendowa płachta M1 i wszystkie płachty M2 mieszczą drużyny i rezerwę
+// manewrową na JEDNEJ kartce (w przeciwieństwie do zwykłej płachty M1 w
+// dzień powszedni, gdzie to dwie osobne kartki/zdjęcia) — bez tego trybu
+// instruktor musiałby przycinać zdjęcie albo tracić część wpisów przy
+// odczycie jako sam "crew" albo sam "relief". Współdzieli podschematy z
+// CREW_SCHEMA/RELIEF_SCHEMA zamiast je duplikować.
+const COMBINED_SCHEMA = {
+  type: "object",
+  properties: {
+    teams: CREW_SCHEMA.properties.teams,
+    stations: RELIEF_SCHEMA.properties.stations,
+    warnings: {
+      type: "array",
+      items: {type: "string"},
+      description: "Krótkie notatki o polach, których nie dało się jednoznacznie odczytać — po polsku.",
+    },
+  },
+  required: ["teams", "stations", "warnings"],
+};
+
 const CREW_PROMPT = `To zdjęcie "płachty" — tabeli z podziałem drużyn maszynistów metra na dany dzień.
 Kolumny: numer drużyny (cyframi rzymskimi I..XIII, potem D14..D25, S26..S36, czasem "M I" dla
 instruktorów), I ZMIANA, II ZMIANA, III ZMIANA. Każda komórka zmiany ma format
@@ -136,6 +160,28 @@ stacji/sekcji widoczną w tabeli (np. "A-7", "A-11") — jeśli kilka osób jest
 imieniem/nazwiskiem, numerem ewidencyjnym i zmianą: numer po ukośnikach, godziny przy wpisie, oraz
 dopiski typu "MORY", "SZKOL", "M2" jeśli występują przy danej osobie — krótko, jednym zdaniem/frazą.
 Przepisz WSZYSTKIE wpisy widoczne na zdjęciu.`;
+
+const COMBINED_PROMPT = `To zdjęcie "płachty" na dany dzień, na której drużyny maszynistów I rezerwa manewrowa są
+razem na JEDNEJ kartce (zamiast dwóch osobnych, jak to zwykle bywa) — typowe dla weekendu na linii M1 i dla
+linii M2. Musisz rozpoznać, do której z dwóch struktur należy każdy wiersz/sekcja, i zapisać je w
+odpowiednim polu wyjściowym.
+
+DRUŻYNY (pole teams) — wiersze/kolumny oznaczone numerem drużyny: cyframi rzymskimi (I..XIII), potem
+D14..D25, S26..S36, czasem "M I" dla instruktorów. Kolumny zmian: I ZMIANA, II ZMIANA, III ZMIANA. Format
+komórki: "NAZWISKO IMIĘ (numer w nawiasie) /numer po ukośnikach/" — numer w nawiasie to NR EWID
+(machinistEvidenceNumber), numer po ukośnikach to numer maszynisty (machinistDriverNumber). Drugie
+nazwisko pod maszynistą, mniejszą czcionką/kursywą, to kursant tej zmiany — traineeDriverNumber zawsze
+"000". Puste pole/zmianę zostaw jako puste stringi. Godziny pracy drużyny pomijamy całkowicie.
+
+REZERWA MANEWROWA (pole stations) — wiersze/sekcje oznaczone etykietą STACJI (np. "A-7", "A-11"), NIE
+numerem drużyny — to jest właśnie różnica względem drużyn. Też trzy kolumny zmian, ale pole shift (1/2/3)
+to numer kolumny fizycznie zawierającej wpis, niezależnie pod którą stacją jest wymieniony. Format wpisu
+jak wyżej, numer w nawiasie to evidenceNumber. Kilka osób pod jedną etykietą stacji (także w różnych
+zmianach) to jedna stacja z kilkoma entries. Wiersze bez żadnej etykiety stacji zbierz jako stację
+"Rezerwa". Do pola note wpisz wszystko poza imieniem/nazwiskiem/numerem/zmianą: numer po ukośnikach,
+godziny, dopiski typu "MORY"/"SZKOL"/"M2".
+
+Przepisz WSZYSTKIE drużyny i WSZYSTKIE wpisy rezerwy widoczne na zdjęciu, każde do właściwego pola.`;
 
 const GRAFIK_CELL_SCHEMA = {
   type: "object",
@@ -341,12 +387,12 @@ exports.parseRosterPhoto = onCall(
           throw new HttpsError("invalid-argument", "Nieprawidłowy format zdjęcia");
         }
       }
-      if (docType !== "crew" && docType !== "relief" && docType !== "grafik") {
-        throw new HttpsError("invalid-argument", "docType musi być 'crew', 'relief' albo 'grafik'");
+      if (docType !== "crew" && docType !== "relief" && docType !== "combined" && docType !== "grafik") {
+        throw new HttpsError("invalid-argument", "docType musi być 'crew', 'relief', 'combined' albo 'grafik'");
       }
 
-      const promptByType = {crew: CREW_PROMPT, relief: RELIEF_PROMPT, grafik: GRAFIK_PROMPT};
-      const schemaByType = {crew: CREW_SCHEMA, relief: RELIEF_SCHEMA, grafik: GRAFIK_SCHEMA};
+      const promptByType = {crew: CREW_PROMPT, relief: RELIEF_PROMPT, combined: COMBINED_PROMPT, grafik: GRAFIK_PROMPT};
+      const schemaByType = {crew: CREW_SCHEMA, relief: RELIEF_SCHEMA, combined: COMBINED_SCHEMA, grafik: GRAFIK_SCHEMA};
       const result = await callVisionModel({
         images,
         prompt: promptByType[docType],
@@ -359,8 +405,8 @@ exports.parseRosterPhoto = onCall(
         uid,
         docType,
         imageCount: images.length,
-        teamCount: docType === "crew" ? (result.teams || []).length : undefined,
-        stationCount: docType === "relief" ? (result.stations || []).length : undefined,
+        teamCount: docType === "crew" || docType === "combined" ? (result.teams || []).length : undefined,
+        stationCount: docType === "relief" || docType === "combined" ? (result.stations || []).length : undefined,
         sectionCount: docType === "grafik" ? (result.sections || []).length : undefined,
       });
 
