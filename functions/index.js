@@ -424,6 +424,32 @@ exports.parseRosterPhoto = onCall(
         maxTokens: CLAUDE_MAX_TOKENS_BY_TYPE[docType],
       });
 
+      // Zaobserwowany w praktyce błąd modelu: zamiast normalnie skończyć,
+      // wpada w pętlę powtórzeń i zwraca tysiące niemal identycznych wpisów
+      // (np. 12305 "drużyn" zamiast realnych ~16) — mimo poprawnego,
+      // nieuciętego JSON-a (stop_reason inny niż max_tokens), więc
+      // callVisionModel tego nie łapie. Bez tej zapory taka odpowiedź
+      // trafiłaby do klienta i zawiesiła/wywaliła aplikację przy próbie
+      // zbudowania tysięcy widoków. Limity dalece powyżej realnych wartości
+      // (płachta ma maks. ok. 40 drużyn, kilkanaście stacji) — to wyłącznie
+      // siatka bezpieczeństwa, nie prawdziwe ograniczenie funkcjonalne.
+      const MAX_PLAUSIBLE_TEAMS = 100;
+      const MAX_PLAUSIBLE_STATIONS = 60;
+      const MAX_PLAUSIBLE_SECTIONS = 200;
+      const teamCount = Array.isArray(result.teams) ? result.teams.length : 0;
+      const stationCount = Array.isArray(result.stations) ? result.stations.length : 0;
+      const sectionCount = Array.isArray(result.sections) ? result.sections.length : 0;
+      if (teamCount > MAX_PLAUSIBLE_TEAMS || stationCount > MAX_PLAUSIBLE_STATIONS || sectionCount > MAX_PLAUSIBLE_SECTIONS) {
+        logger.error("parseRosterPhoto returned implausible counts, rejecting", {
+          uid, docType, imageCount: images.length, teamCount, stationCount, sectionCount,
+        });
+        throw new HttpsError(
+            "internal",
+            "Model zwrócił nierealistycznie dużo wpisów (prawdopodobnie zapętlił się) — spróbuj ponownie, " +
+            "ewentualnie z mniejszą liczbą zdjęć naraz",
+        );
+      }
+
       logger.info("parseRosterPhoto ok", {
         uid,
         docType,
