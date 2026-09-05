@@ -12,10 +12,12 @@ const anthropicApiKey = defineSecret("ANTHROPIC_API_KEY");
 // Model wizyjny użyty do odczytu zdjęcia płachty. Przeszliśmy tu z Gemini
 // (darmowy poziom) na Claude, bo Gemini zbyt często odpowiadał błędem 503
 // (model przeciążony) — Claude jest płatny za zapytanie, ale bez tego
-// problemu. Haiku wybrany jako najtańszy/najszybszy wariant; jeśli jakość
-// odczytu tej bałaganiarskiej tabeli okaże się za słaba, warto spróbować
-// "claude-sonnet-5" (dokładniejszy, droższy).
-const CLAUDE_MODEL = "claude-haiku-4-5-20251001";
+// problemu. Zaczęliśmy od Haiku (najtańszy/najszybszy), ale na realnej,
+// gęstej płachcie (weekend M1) gubił całe drużyny i osoby w wieloosobowych
+// komórkach — potwierdzone porównaniem z ręcznym odczytem tego samego
+// zdjęcia. Sonnet jest droższy, ale to jedyny sposób na wiarygodny odczyt
+// tak bałaganiarskiej tabeli.
+const CLAUDE_MODEL = "claude-sonnet-5";
 const CLAUDE_API_URL = "https://api.anthropic.com/v1/messages";
 
 // Limit tokenów wyjścia narzędzia (patrz callVisionModel/tool_choice) — musi
@@ -89,7 +91,13 @@ const RELIEF_SCHEMA = {
       items: {
         type: "object",
         properties: {
-          name: {type: "string", description: "Oznaczenie stacji/sekcji dokładnie jak w tabeli, np. 'A-7', albo 'Rezerwa' dla osób bez etykiety stacji."},
+          name: {
+            type: "string",
+            description:
+              "Oznaczenie stacji ZNORMALIZOWANE do formatu litera+cyfry BEZ spacji i BEZ myślnika między nimi " +
+              "(np. 'A7', 'A11', 'C21') — na zdjęciu bywa zapisane z spacją ('A 7') albo z myślnikiem ('A-7'), " +
+              "zawsze zapisz to samo, znormalizowane 'A7'. Albo 'Rezerwa' dla osób bez żadnej etykiety stacji.",
+          },
           entries: {
             type: "array",
             items: {
@@ -138,7 +146,8 @@ const COMBINED_SCHEMA = {
 
 const CREW_PROMPT = `To zdjęcie "płachty" — tabeli z podziałem drużyn maszynistów metra na dany dzień.
 Kolumny: numer drużyny (cyframi rzymskimi I..XIII, potem D14..D25, S26..S36, czasem "M I" dla
-instruktorów), I ZMIANA, II ZMIANA, III ZMIANA. Każda komórka zmiany ma format
+instruktorów — to OSOBNA drużyna instruktorów, nie to samo co drużyna "I"; nie pomyl ich i nie zgub
+żadnej z nich), I ZMIANA, II ZMIANA, III ZMIANA. Każda komórka zmiany ma format
 "NAZWISKO IMIĘ (numer w nawiasie) /numer po ukośnikach/" — numer w nawiasie to NR EWID
 (machinistEvidenceNumber), numer po ukośnikach to numer maszynisty (machinistDriverNumber).
 Czasem pod nazwiskiem maszynisty, kursywą/mniejszą czcionką, jest drugie nazwisko — to kursant
@@ -154,34 +163,48 @@ dzień. Tabela ma, tak jak płachta drużyn, trzy kolumny zmian: I ZMIANA, II ZM
 shift (1, 2 albo 3) to numer kolumny, w której fizycznie znajduje się dany wpis, niezależnie od tego,
 pod którą stacją jest wymieniony. Format wpisu to zwykle "NAZWISKO IMIĘ (numer w nawiasie) /numer po
 ukośnikach/" — numer w nawiasie to numer ewidencyjny (evidenceNumber). Grupuj wpisy pod etykietą
-stacji/sekcji widoczną w tabeli (np. "A-7", "A-11") — jeśli kilka osób jest pod jedną etykietą
-(także w różnych zmianach), to jedna stacja z kilkoma entries. Wiersze bez żadnej etykiety stacji
-(np. na górze tabeli) zbierz razem jako stację o nazwie "Rezerwa". Do pola note wpisz wszystko poza
-imieniem/nazwiskiem, numerem ewidencyjnym i zmianą: numer po ukośnikach, godziny przy wpisie, oraz
-dopiski typu "MORY", "SZKOL", "M2" jeśli występują przy danej osobie — krótko, jednym zdaniem/frazą.
-Przepisz WSZYSTKIE wpisy widoczne na zdjęciu.`;
+stacji/sekcji widoczną w tabeli — zapisz etykietę ZNORMALIZOWANĄ, litera+cyfry BEZ spacji/myślnika
+między nimi (np. "A7", "A11", nawet gdy na zdjęciu jest "A 7" albo "A-7"). WAŻNE: gdy pod jedną
+etykietą stacji jest KILKA osób w tej samej komórce/kolumnie zmiany (kolejne wiersze BEZ powtórzonej
+etykiety obok każdego z nich — etykieta stoi tylko przy pierwszym z nich albo z boku całej grupy), to
+WSZYSTKIE należą do TEJ SAMEJ stacji, nie tylko pierwsza/pierwsze dwie osoby — nie twórz dla
+pozostałych osobnej "Rezerwy" tylko dlatego, że nie mają etykiety powtórzonej przy swoim wierszu.
+Wiersze faktycznie bez ŻADNEJ etykiety stacji w pobliżu (np. osobny blok na górze tabeli) zbierz razem
+jako stację o nazwie "Rezerwa". Do pola note wpisz wszystko poza imieniem/nazwiskiem, numerem
+ewidencyjnym i zmianą: numer po ukośnikach, godziny przy wpisie, oraz dopiski typu "MORY", "SZKOL",
+"M2", "PM", "PM/D22" i podobne jeśli występują przy danej osobie — krótko, jednym zdaniem/frazą.
+Przepisz WSZYSTKIE wpisy widoczne na zdjęciu, każdą osobę osobno, nawet gdy w jednej komórce jest ich
+więcej niż dwie.`;
 
 const COMBINED_PROMPT = `To zdjęcie "płachty" na dany dzień, na której drużyny maszynistów I rezerwa manewrowa są
 razem na JEDNEJ kartce (zamiast dwóch osobnych, jak to zwykle bywa) — typowe dla weekendu na linii M1 i dla
 linii M2. Musisz rozpoznać, do której z dwóch struktur należy każdy wiersz/sekcja, i zapisać je w
 odpowiednim polu wyjściowym.
 
-DRUŻYNY (pole teams) — wiersze/kolumny oznaczone numerem drużyny: cyframi rzymskimi (I..XIII), potem
-D14..D25, S26..S36, czasem "M I" dla instruktorów. Kolumny zmian: I ZMIANA, II ZMIANA, III ZMIANA. Format
-komórki: "NAZWISKO IMIĘ (numer w nawiasie) /numer po ukośnikach/" — numer w nawiasie to NR EWID
+DRUŻYNY (pole teams) — wiersze oznaczone numerem drużyny: cyframi rzymskimi (I..XIII), potem kodami
+LITERA+CYFRY typu D14..D25, S26..S36 (te są WCIĄŻ drużynami, nawet jeśli mają wypełnioną tylko jedną
+zmianę i wyglądają "ubogo" jak wpis rezerwy — liczy się to, że są w GÓRNEJ tabeli razem z drużynami
+rzymskimi, nie że mają etykietę stacji), czasem "M I" dla instruktorów — NIE gub tego wiersza, "M I" to
+osobna drużyna instruktorów, nie to samo co drużyna "I". Kolumny zmian: I ZMIANA, II ZMIANA, III ZMIANA.
+Format komórki: "NAZWISKO IMIĘ (numer w nawiasie) /numer po ukośnikach/" — numer w nawiasie to NR EWID
 (machinistEvidenceNumber), numer po ukośnikach to numer maszynisty (machinistDriverNumber). Drugie
 nazwisko pod maszynistą, mniejszą czcionką/kursywą, to kursant tej zmiany — traineeDriverNumber zawsze
 "000". Puste pole/zmianę zostaw jako puste stringi. Godziny pracy drużyny pomijamy całkowicie.
 
-REZERWA MANEWROWA (pole stations) — wiersze/sekcje oznaczone etykietą STACJI (np. "A-7", "A-11"), NIE
-numerem drużyny — to jest właśnie różnica względem drużyn. Też trzy kolumny zmian, ale pole shift (1/2/3)
-to numer kolumny fizycznie zawierającej wpis, niezależnie pod którą stacją jest wymieniony. Format wpisu
-jak wyżej, numer w nawiasie to evidenceNumber. Kilka osób pod jedną etykietą stacji (także w różnych
-zmianach) to jedna stacja z kilkoma entries. Wiersze bez żadnej etykiety stacji zbierz jako stację
-"Rezerwa". Do pola note wpisz wszystko poza imieniem/nazwiskiem/numerem/zmianą: numer po ukośnikach,
-godziny, dopiski typu "MORY"/"SZKOL"/"M2".
+REZERWA MANEWROWA (pole stations) — wiersze/sekcje z osobnej, DOLNEJ tabeli, oznaczone etykietą STACJI
+(litera+cyfry linii metra, np. "A7", "A11", "C21"), NIE numerem/kodem drużyny — to jest właśnie różnica
+względem drużyn powyżej. Zapisz etykietę ZNORMALIZOWANĄ, bez spacji/myślnika między literą a cyframi,
+nawet gdy na zdjęciu jest "A 7" albo "A-7". Też trzy kolumny zmian, ale pole shift (1/2/3) to numer
+kolumny fizycznie zawierającej wpis, niezależnie pod którą stacją jest wymieniony. Format wpisu jak
+wyżej, numer w nawiasie to evidenceNumber. WAŻNE: gdy pod jedną etykietą stacji jest KILKA osób w tej
+samej komórce/kolumnie zmiany (kolejne wiersze BEZ powtórzonej etykiety przy każdym z nich), to
+WSZYSTKIE należą do TEJ SAMEJ stacji — nie twórz dla pozostałych osobnej "Rezerwy" tylko dlatego, że
+etykieta nie jest powtórzona przy ich wierszu. Wiersze faktycznie bez żadnej etykiety stacji w pobliżu
+zbierz jako stację "Rezerwa". Do pola note wpisz wszystko poza imieniem/nazwiskiem/numerem/zmianą: numer
+po ukośnikach, godziny, dopiski typu "MORY"/"SZKOL"/"M2"/"PM"/"PM/D22" i podobne.
 
-Przepisz WSZYSTKIE drużyny i WSZYSTKIE wpisy rezerwy widoczne na zdjęciu, każde do właściwego pola.`;
+Przepisz WSZYSTKIE drużyny i WSZYSTKIE wpisy rezerwy widoczne na zdjęciu, każdą osobę osobno (nawet gdy
+w jednej komórce jest ich więcej niż dwie), każde do właściwego pola.`;
 
 const GRAFIK_CELL_SCHEMA = {
   type: "object",

@@ -51,6 +51,21 @@ String _normalizeName(String s) {
 Set<String> _nameTokens(String s) =>
     _normalizeName(s).split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toSet();
 
+/// Ujednolica etykietę stacji do formatu litera+cyfry bez separatora (np.
+/// "A 7" albo "A-7" -> "A7") — różne osoby piszą tę samą płachtę różnie
+/// (potwierdzone przez użytkownika), a modelowi wizyjnemu też się to zdarza
+/// mimo instrukcji w promptcie. Bez tego dokładne porównanie tekstu przy
+/// zapisie (_save) tworzyłoby duplikat zamiast scalić się z już istniejącą
+/// stacją na płachcie. "Rezerwa" i inne opisowe etykiety (bez wzorca
+/// litera+cyfry) zostają bez zmian.
+final _stationNamePattern = RegExp(r'^([A-Za-z]+)[\s-]+(\d+)$');
+String _normalizeStationName(String name) {
+  final trimmed = name.trim();
+  final match = _stationNamePattern.firstMatch(trimmed);
+  if (match == null) return trimmed;
+  return '${match.group(1)!.toUpperCase()}${match.group(2)}';
+}
+
 /// Odległość edycyjna (Levenshteina) — do wyłapania nazwisk różniących się
 /// jedną-dwiema literami, typowego błędu OCR (np. "Domoradzki" zamiast
 /// "Gomoradzki").
@@ -404,7 +419,13 @@ class _RosterPhotoImportScreenState extends State<RosterPhotoImportScreen> {
         final rawStations = ((data['stations'] as List?) ?? [])
             .map((s) => ReliefStation.fromMap(_asStringMap(s)))
             .where((s) => s.name.isNotEmpty);
-        final stations = rawStations.map((station) {
+        // Grupowanie po znormalizowanej nazwie (patrz _normalizeStationName)
+        // — dwie różne pisownie tej samej stacji w jednym odczycie scalają
+        // się w jedną kartę do zaznaczenia, zamiast dwóch osobnych.
+        final entriesByStation = <String, List<ReliefEntry>>{};
+        final stationOrder = <String>[];
+        for (final station in rawStations) {
+          final normalizedName = _normalizeStationName(station.name);
           final entries = station.entries
               .map((e) {
                 final r = _crossCheck(
@@ -413,7 +434,7 @@ class _RosterPhotoImportScreenState extends State<RosterPhotoImportScreen> {
                   driverNumber: '',
                   byNumber: byNumber,
                   allContacts: allContacts,
-                  label: 'Stacja ${station.name}',
+                  label: 'Stacja $normalizedName',
                   isTraineeSlot: false,
                   warnings: crossCheckWarnings,
                 );
@@ -421,8 +442,12 @@ class _RosterPhotoImportScreenState extends State<RosterPhotoImportScreen> {
               })
               .where((e) => e.name.isNotEmpty)
               .toList();
-          return _StationEntry(ReliefStation(name: station.name, entries: entries));
-        }).toList();
+          if (!entriesByStation.containsKey(normalizedName)) stationOrder.add(normalizedName);
+          (entriesByStation[normalizedName] ??= []).addAll(entries);
+        }
+        final stations = stationOrder
+            .map((name) => _StationEntry(ReliefStation(name: name, entries: entriesByStation[name]!)))
+            .toList();
         setState(() => _stations = stations);
       }
       setState(() => _warnings = [...modelWarnings, ...crossCheckWarnings]);
