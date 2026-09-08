@@ -24,6 +24,7 @@ class _ExamSetupScreenState extends State<ExamSetupScreen> {
   final _progressService = ExamProgressService();
 
   bool _loading = true;
+  String? _loadError;
   List<ExamQuestion> _allQuestions = [];
   Map<String, int> _categoryCounts = {};
   Set<String> _starredIds = {};
@@ -49,22 +50,57 @@ class _ExamSetupScreenState extends State<ExamSetupScreen> {
     super.dispose();
   }
 
+  Widget _buildLoadError() => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.cloud_off, size: 48, color: Colors.grey),
+              const SizedBox(height: 16),
+              Text(_loadError!, textAlign: TextAlign.center),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: _load,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Spróbuj ponownie'),
+              ),
+            ],
+          ),
+        ),
+      );
+
   Future<void> _load() async {
-    final questions = await _repository.getAll();
-    final counts = await _repository.categoryCounts();
-    final starred = await _progressService.getStarredIds();
-    final stats = await _progressService.getAllStats();
-    final paused = await _progressService.getPausedSession();
-    if (!mounted) return;
-    setState(() {
-      _allQuestions = questions;
-      _categoryCounts = counts;
-      _starredIds = starred;
-      _stats = stats;
-      _pausedSession = paused;
-      _loading = false;
-      _recomputeDefaultCount();
-    });
+    if (!_loading) setState(() => _loading = true);
+    try {
+      final questions = await _repository.getAll();
+      final counts = await _repository.categoryCounts();
+      final starred = await _progressService.getStarredIds();
+      final stats = await _progressService.getAllStats();
+      final paused = await _progressService.getPausedSession();
+      if (!mounted) return;
+      setState(() {
+        _allQuestions = questions;
+        _categoryCounts = counts;
+        _starredIds = starred;
+        _stats = stats;
+        _pausedSession = paused;
+        _loading = false;
+        _loadError = null;
+        _recomputeDefaultCount();
+      });
+    } catch (_) {
+      // Materiał egzaminu przychodzi teraz z sieci (patrz
+      // ExamMaterialService), a nie z assetu, więc pierwsze pobranie bez
+      // zasięgu potrafi się nie udać — bez tego ekran zostawał na zawsze na
+      // kręciołku, bez żadnego wyjaśnienia.
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _loadError = 'Nie udało się pobrać pytań. Sprawdź połączenie — '
+            'materiał zapisze się na urządzeniu i kolejnym razem zadziała też offline.';
+      });
+    }
   }
 
   int get _poolCount => _selection.contains('starred')
@@ -247,6 +283,8 @@ class _ExamSetupScreenState extends State<ExamSetupScreen> {
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
+          : _loadError != null
+          ? _buildLoadError()
           : ListView(
               padding: const EdgeInsets.all(16),
               children: [

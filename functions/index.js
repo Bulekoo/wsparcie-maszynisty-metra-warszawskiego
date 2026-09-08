@@ -4,6 +4,9 @@ const {defineSecret} = require("firebase-functions/params");
 const {initializeApp} = require("firebase-admin/app");
 const {getFirestore} = require("firebase-admin/firestore");
 const logger = require("firebase-functions/logger");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const {createHash} = require("node:crypto");
 
 initializeApp();
 
@@ -637,5 +640,61 @@ exports.extendAuthorizationOnShiftStart = onDocumentCreated(
       });
 
       logger.info("extendAuthorizationOnShiftStart ok", {uid: shift.uid, authCode});
+    },
+);
+
+/// Materiał egzaminu okresowego (pytania + grafiki z instrukcji HMI/DDU).
+///
+/// Leży w pakiecie funkcji, a NIE w assetach aplikacji, celowo: assety
+/// Fluttera trafiają do builda webowego i każdy, kto zna adres strony, mógł
+/// je pobrać bez logowania (potwierdzone: assets/assets/exam_questions/
+/// questions.json zwracało 200). Źródło funkcji nie jest publicznie
+/// pobieralne, a tu dodatkowo wymagamy zalogowanego i zatwierdzonego konta.
+///
+/// Wszystko idzie jedną odpowiedzią (~950 KB po base64), bo klient i tak
+/// zapisuje to w pamięci podręcznej na dysku — dzięki temu egzamin działa
+/// offline po pierwszym pobraniu, tak jak działał na assetach.
+exports.getExamMaterial = onCall(
+    {region: "europe-west1", memory: "512MiB"},
+    async (request) => {
+      const uid = request.auth && request.auth.uid;
+      if (!uid) {
+        throw new HttpsError("unauthenticated", "Wymagane logowanie");
+      }
+      const userDoc = await getFirestore().collection("users").doc(uid).get();
+      if (!userDoc.exists) {
+        throw new HttpsError("permission-denied", "Brak profilu użytkownika");
+      }
+      // Konta sprzed wprowadzenia flagi `approved` traktujemy jako
+      // zatwierdzone — ta sama zasada co w firestore.rules (isApproved).
+      if (userDoc.data().approved === false) {
+        throw new HttpsError("permission-denied", "Konto niezatwierdzone");
+      }
+
+      const dir = path.join(__dirname, "exam_data");
+      const questions = await fs.readFile(path.join(dir, "questions.json"), "utf8");
+
+      const imagesDir = path.join(dir, "images");
+      const images = {};
+      const walk = async (current, prefix) => {
+        for (const entry of await fs.readdir(current, {withFileTypes: true})) {
+          const full = path.join(current, entry.name);
+          const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+          if (entry.isDirectory()) {
+            await walk(full, rel);
+          } else {
+            images[rel] = (await fs.readFile(full)).toString("base64");
+          }
+        }
+      };
+      await walk(imagesDir, "");
+
+      return {
+        // Zmiana treści pytań zmienia wersję, więc klient wie, że ma odświeżyć
+        // pamięć podręczną, zamiast trzymać stary zestaw w nieskończoność.
+        version: createHash("sha1").update(questions).digest("hex").slice(0, 12),
+        questions: JSON.parse(questions),
+        images,
+      };
     },
 );

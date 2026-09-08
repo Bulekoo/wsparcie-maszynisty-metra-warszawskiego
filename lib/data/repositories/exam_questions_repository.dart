@@ -1,15 +1,18 @@
 import 'dart:convert';
-
-import 'package:flutter/services.dart' show rootBundle;
+import 'dart:typed_data';
 
 import '../../models/exam_question.dart';
+import '../../services/exam_material_service.dart';
 
-/// Baza pytań egzaminu okresowego wczytywana z assets/exam_questions/questions.json
-/// — dane statyczne (identyczne dla każdego użytkownika, nie zmieniają się w
-/// czasie działania appki), więc trzymane w pamięci po pierwszym wczytaniu,
-/// tak jak FleetRepository.
+/// Baza pytań egzaminu okresowego pobierana z funkcji chmurowej (patrz
+/// ExamMaterialService) — wcześniej był to asset aplikacji, ale assety
+/// Fluttera trafiają do builda webowego i dało się je pobrać bez logowania.
+/// Dane są statyczne w obrębie sesji, więc po pierwszym wczytaniu zostają w
+/// pamięci, tak jak w FleetRepository.
 class ExamQuestionsRepository {
+  static final _materialService = ExamMaterialService();
   static List<ExamQuestion>? _questions;
+  static Map<String, Uint8List> _images = const {};
 
   /// Kategoria wykluczona z puli "Wszystkie" i z trybów egzamin/trudne
   /// pytania — dostępna tylko jako osobno wybieralny kafelek w praktyce
@@ -50,12 +53,19 @@ class ExamQuestionsRepository {
     return counts;
   }
 
+  /// Grafika pytania (patrz [ExamQuestion.imageName]) — bajty pobrane razem z
+  /// pytaniami, bo obrazki też są materiałem wewnętrznym i nie mogą wisieć
+  /// publicznie w buildzie webowym. Null, gdy pytanie nie ma grafiki albo gdy
+  /// jej nie ma w pobranym zestawie.
+  static Uint8List? imageBytes(String? name) => name == null ? null : _images[name];
+
   static Future<void> _ensureLoaded() async {
     if (_questions != null) return;
-    final raw = await rootBundle.loadString('assets/exam_questions/questions.json');
-    final data = json.decode(raw) as Map<String, dynamic>;
+    final material = await _materialService.load();
+    final data = json.decode(material.questionsJson) as Map<String, dynamic>;
     _questions = (data['questions'] as List)
         .map((q) => ExamQuestion.fromMap(q as Map<String, dynamic>))
         .toList();
+    _images = material.images;
   }
 }

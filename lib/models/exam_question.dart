@@ -15,10 +15,11 @@ class ExamQuestion {
     required this.categories,
   });
 
-  /// Ścieżka do assetu obrazka — [imagePath] w JSON-ie jest już znormalizowany
-  /// (bez wiodącego `./` czy `images/`, patrz import z questions.json), ale
-  /// odcinamy je defensywnie na wypadek przyszłej ręcznej edycji pliku.
-  String? get assetImagePath {
+  /// Nazwa pliku grafiki w zestawie pobranym z funkcji chmurowej (patrz
+  /// ExamQuestionsRepository.imageBytes) — [imagePath] w JSON-ie jest już
+  /// znormalizowany (bez wiodącego `./` czy `images/`), ale odcinamy je
+  /// defensywnie na wypadek przyszłej ręcznej edycji pliku.
+  String? get imageName {
     final path = imagePath;
     if (path == null) return null;
     var normalized = path;
@@ -26,7 +27,7 @@ class ExamQuestion {
     if (normalized.startsWith('images/')) {
       normalized = normalized.substring('images/'.length);
     }
-    return 'assets/exam_questions/images/$normalized';
+    return normalized;
   }
 
   factory ExamQuestion.fromMap(Map<String, dynamic> map) => ExamQuestion(

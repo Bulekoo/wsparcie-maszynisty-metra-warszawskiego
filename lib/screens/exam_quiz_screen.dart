@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../data/repositories/exam_questions_repository.dart';
 import '../models/exam_answered_question.dart';
 import '../models/exam_question.dart';
 import '../models/exam_session_history_entry.dart';
@@ -151,21 +152,9 @@ class _ExamQuizScreenState extends State<ExamQuizScreen> {
                 ),
                 const SizedBox(height: 12),
                 Text(question.question, style: Theme.of(context).textTheme.titleLarge),
-                if (question.assetImagePath != null) ...[
+                if (question.imageName != null) ...[
                   const SizedBox(height: 12),
-                  Center(
-                    child: Image.asset(
-                      question.assetImagePath!,
-                      height: 180,
-                      errorBuilder: (context, error, stack) => const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 16),
-                        child: Text(
-                          '[Brak grafiki]',
-                          style: TextStyle(fontStyle: FontStyle.italic, color: Colors.grey),
-                        ),
-                      ),
-                    ),
-                  ),
+                  Center(child: _questionImage(question.imageName!)),
                 ],
                 const SizedBox(height: 20),
                 for (final originalIndex in item.shuffledOptionOrder)
@@ -234,4 +223,26 @@ class _ExamQuizScreenState extends State<ExamQuizScreen> {
       ),
     );
   }
+
+  /// Grafiki przychodzą razem z pytaniami z funkcji chmurowej (patrz
+  /// ExamMaterialService), a nie z assetów — stąd Image.memory zamiast
+  /// Image.asset. Ten sam komunikat zastępczy co wcześniej, gdy grafiki
+  /// zabrakło w pobranym zestawie.
+  Widget _questionImage(String name) {
+    final bytes = ExamQuestionsRepository.imageBytes(name);
+    if (bytes == null) return _missingImageNotice();
+    return Image.memory(
+      bytes,
+      height: 180,
+      errorBuilder: (context, error, stack) => _missingImageNotice(),
+    );
+  }
+
+  Widget _missingImageNotice() => const Padding(
+        padding: EdgeInsets.symmetric(vertical: 16),
+        child: Text(
+          '[Brak grafiki]',
+          style: TextStyle(fontStyle: FontStyle.italic, color: Colors.grey),
+        ),
+      );
 }

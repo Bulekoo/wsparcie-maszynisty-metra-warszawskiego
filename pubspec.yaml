@@ -88,12 +88,7 @@ flutter:
     - assets/schedules.json
     - assets/fleet.json
     - assets/images/metro_logo.png
-    - assets/exam_questions/questions.json
-    - assets/exam_questions/images/
-    - assets/exam_questions/images/sop/
-    - assets/exam_questions/images/wskazniki/
     - assets/metro_geometry/line_geometry.json
-    - assets/exam_questions/images/ikony-hmi-ddu/
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images
