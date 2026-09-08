@@ -24,15 +24,17 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   try {
-    await SeedData.seedIfEmpty();
+    // Timeout, nie tylko catch: zaobserwowany w praktyce przypadek to nie
+    // wyjątek, tylko ZAWIESZENIE bez końca — uszkodzony/zablokowany
+    // IndexedDB service workera sqflite-web (sqflite_sw.js) z poprzedniej
+    // wizyty potrafi sprawić, że otwarcie bazy nigdy się nie kończy ani nie
+    // rzuca błędu, więc samo try/catch by tu nie pomogło (biały ekran bez
+    // żadnego komunikatu w konsoli — dokładnie ten objaw). Bez limitu czasu
+    // runApp nigdy by się nie wykonał, sam ekran logowania by się nie
+    // pokazał, zamiast tylko funkcji zależnych od rozkładu.
+    await SeedData.seedIfEmpty().timeout(const Duration(seconds: 12));
   } catch (e, st) {
-    // Zasiewanie lokalnej bazy (rozkłady, checklisty) może się nie udać z
-    // przyczyn poza kontrolą appki (np. przeglądarka bez wsparcia dla
-    // service workera, którego wymaga sqflite-web, albo uszkodzony
-    // lokalny storage) — bez tego catch, niezłapany wyjątek tutaj zabijał
-    // CAŁY start appki (runApp nigdy się nie wykonywał, sam ekran logowania
-    // się nie pokazywał), zamiast tylko funkcji zależnych od rozkładu.
-    debugPrint('SeedData.seedIfEmpty nie powiodło się: $e\n$st');
+    debugPrint('SeedData.seedIfEmpty nie powiodło się (albo przekroczyło czas): $e\n$st');
   }
   unawaited(WakelockPlus.enable());
   unawaited(AppNotificationService.init());
