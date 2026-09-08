@@ -63,7 +63,13 @@ service cloud.firestore {
     // adresem e-mail powiązanym z numerem służbowym. Zapisuje właściciel
     // konta (np. po dodaniu prawdziwego maila) albo administrator.
     match /login_lookup/{serviceNumber} {
-      allow read: if true;
+      // WYŁĄCZNIE `get` (pojedynczy dokument po znanym numerze służbowym), a
+      // NIE `read` — `read` obejmuje też `list`, co pozwalało komukolwiek w
+      // internecie, bez logowania, wylistować całą kolekcję i pobrać komplet
+      // par "numer służbowy -> e-mail + uid" całej załogi. Ekran logowania
+      // robi tylko .doc(numer).get() (patrz resolveLoginIdentifier), więc
+      // listowanie nie było do niczego potrzebne.
+      allow get: if true;
       allow create: if isAdmin();
       allow update: if request.auth != null &&
         (resource.data.uid == request.auth.uid || isAdmin());
