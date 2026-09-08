@@ -3,10 +3,15 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../models/line_closure.dart';
 
 class LineClosureSyncService {
-  LineClosureSyncService({FirebaseFirestore? firestore})
-    : _firestore = firestore ?? FirebaseFirestore.instance;
+  LineClosureSyncService({FirebaseFirestore? firestore}) : _injectedFirestore = firestore;
 
-  final FirebaseFirestore _firestore;
+  final FirebaseFirestore? _injectedFirestore;
+
+  // Leniwy dostęp — patrz ShiftRepository. LineClosureProvider tworzy ten
+  // serwis w inicjalizatorze pola, a sam provider powstaje przy starcie
+  // aplikacji (main.dart), więc rozwiązywanie instancji w konstruktorze
+  // wiązałoby powstanie providera z gotowością Firebase.
+  FirebaseFirestore get _firestore => _injectedFirestore ?? FirebaseFirestore.instance;
 
   CollectionReference<Map<String, dynamic>> get _collection =>
       _firestore.collection('line_closures');

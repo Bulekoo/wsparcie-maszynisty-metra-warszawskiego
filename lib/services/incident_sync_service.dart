@@ -9,10 +9,13 @@ import '../models/incident.dart';
 /// offline; ten serwis tylko dokłada (lub douzupełnia) kopię w chmurze,
 /// gdy jest zasięg.
 class IncidentSyncService {
-  IncidentSyncService({FirebaseFirestore? firestore})
-      : _firestore = firestore ?? FirebaseFirestore.instance;
+  IncidentSyncService({FirebaseFirestore? firestore}) : _injectedFirestore = firestore;
 
-  final FirebaseFirestore _firestore;
+  final FirebaseFirestore? _injectedFirestore;
+
+  // Leniwy dostęp — patrz ShiftRepository: IncidentProvider tworzy ten serwis
+  // w inicjalizatorze pola, a sam powstaje przy starcie aplikacji.
+  FirebaseFirestore get _firestore => _injectedFirestore ?? FirebaseFirestore.instance;
 
   /// Zwraca id nowo utworzonego dokumentu — wywołujący zapamiętuje je lokalnie
   /// (patrz IncidentRepository.setFirestoreId), żeby późniejsza edycja albo

@@ -7,10 +7,17 @@ import '../models/crew_roster.dart';
 /// Cała tabela danego dnia/linii to jeden dokument, nadpisywany całościowo
 /// przy każdej zmianie (tabela jest mała, kilkadziesiąt wierszy).
 class CrewRosterSyncService {
-  CrewRosterSyncService({FirebaseFirestore? firestore})
-      : _firestore = firestore ?? FirebaseFirestore.instance;
+  CrewRosterSyncService({FirebaseFirestore? firestore}) : _injectedFirestore = firestore;
 
-  final FirebaseFirestore _firestore;
+  final FirebaseFirestore? _injectedFirestore;
+
+  // Leniwy dostęp zamiast pola rozwiązywanego w konstruktorze — dokładnie z
+  // tego samego powodu, co w ShiftRepository (patrz komentarz tam):
+  // FirebaseFirestore.instance rzuca, gdy Firebase nie jest zainicjalizowany,
+  // a ten serwis tworzy ShiftProvider w inicjalizatorze pola, więc samo
+  // powstanie providera wywracało testy widgetów, zanim cokolwiek dotknęło
+  // sieci. Wstrzyknięta instancja (testy) nadal ma pierwszeństwo.
+  FirebaseFirestore get _firestore => _injectedFirestore ?? FirebaseFirestore.instance;
 
   Stream<CrewRoster?> watch({required String line, required String date}) {
     return _firestore

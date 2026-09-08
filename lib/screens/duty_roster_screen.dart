@@ -685,8 +685,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     final stations = List<ReliefStation>.from(_reliefRoster?.stations ?? []);
     if (existing != null) {
       final index = stations.indexWhere((s) => s.name == existing.name);
-      if (index != -1)
+      if (index != -1) {
         stations[index] = ReliefStation(name: name, entries: existing.entries);
+      }
     } else {
       stations.add(ReliefStation(name: name, entries: []));
     }

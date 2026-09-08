@@ -14,8 +14,11 @@ class PickedRosterFile {
 }
 
 class RosterRepository {
-  final _firestore = FirebaseFirestore.instance;
-  final _storage = FirebaseStorage.instance;
+  // Leniwy dostęp zamiast pól — patrz ShiftRepository: RosterProvider tworzy
+  // to repozytorium w inicjalizatorze pola, a sam powstaje przy starcie
+  // aplikacji.
+  FirebaseFirestore get _firestore => FirebaseFirestore.instance;
+  FirebaseStorage get _storage => FirebaseStorage.instance;
 
   CollectionReference<Map<String, dynamic>> get _collection =>
       _firestore.collection('rosters');

@@ -17,9 +17,15 @@ import '../data/database_helper.dart';
 /// własny `push` wciąż czeka w kolejce), poprawnie zostaje w kolejce i
 /// zadziała dopiero PO tym, jak wcześniej dodany `push` się powiedzie.
 class SyncOutboxService {
-  SyncOutboxService({FirebaseFirestore? firestore}) : _firestore = firestore ?? FirebaseFirestore.instance;
+  SyncOutboxService({FirebaseFirestore? firestore}) : _injectedFirestore = firestore;
 
-  final FirebaseFirestore _firestore;
+  final FirebaseFirestore? _injectedFirestore;
+
+  // Leniwy dostęp — patrz ShiftRepository: ten serwis powstaje pośrednio już
+  // w inicjalizatorze pola ShiftProvider (przez ShiftMotionSampleSyncService),
+  // więc rozwiązywanie FirebaseFirestore.instance w konstruktorze wywracało
+  // samo utworzenie providera, zanim cokolwiek sięgnęło do sieci.
+  FirebaseFirestore get _firestore => _injectedFirestore ?? FirebaseFirestore.instance;
 
   Future<void> setOrQueue({
     required String collection,

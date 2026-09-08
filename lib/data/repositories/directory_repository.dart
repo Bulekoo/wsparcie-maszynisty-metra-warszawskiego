@@ -11,7 +11,11 @@ class DirectorySnapshot {
 }
 
 class DirectoryRepository {
-  final _firestore = FirebaseFirestore.instance;
+  // Leniwy dostęp zamiast pola — patrz ShiftRepository: DirectoryProvider
+  // tworzy to repozytorium w inicjalizatorze pola, a sam powstaje przy
+  // starcie aplikacji, więc pole wiązałoby jego utworzenie z gotowością
+  // Firebase.
+  FirebaseFirestore get _firestore => FirebaseFirestore.instance;
   DocumentReference<Map<String, dynamic>> get _doc =>
       _firestore.collection('directory').doc('contacts');
 

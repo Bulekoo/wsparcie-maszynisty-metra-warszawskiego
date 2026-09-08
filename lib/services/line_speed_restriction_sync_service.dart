@@ -3,10 +3,14 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../models/line_speed_restriction.dart';
 
 class LineSpeedRestrictionSyncService {
-  LineSpeedRestrictionSyncService({FirebaseFirestore? firestore})
-    : _firestore = firestore ?? FirebaseFirestore.instance;
+  LineSpeedRestrictionSyncService({FirebaseFirestore? firestore}) : _injectedFirestore = firestore;
 
-  final FirebaseFirestore _firestore;
+  final FirebaseFirestore? _injectedFirestore;
+
+  // Leniwy dostęp — patrz ShiftRepository. LineSpeedRestrictionProvider
+  // tworzy ten serwis w inicjalizatorze pola, a sam provider powstaje przy
+  // starcie aplikacji (main.dart).
+  FirebaseFirestore get _firestore => _injectedFirestore ?? FirebaseFirestore.instance;
 
   CollectionReference<Map<String, dynamic>> get _collection =>
       _firestore.collection('line_speed_restrictions');

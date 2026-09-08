@@ -5,15 +5,28 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 
 import 'package:maszynista_metra/providers/auth_provider.dart';
+import 'package:maszynista_metra/providers/checklist_provider.dart';
+import 'package:maszynista_metra/providers/directory_provider.dart';
+import 'package:maszynista_metra/providers/line_closure_provider.dart';
+import 'package:maszynista_metra/providers/line_speed_restriction_provider.dart';
 import 'package:maszynista_metra/providers/shift_provider.dart';
 import 'package:maszynista_metra/screens/auth_gate.dart';
 import 'package:maszynista_metra/services/auth_service.dart';
 
+/// Komplet providerów, po które sięga HomeScreen — build() czyta
+/// ShiftProvider, LineSpeedRestrictionProvider i LineClosureProvider, a
+/// callbacki dodatkowo ChecklistProvider i DirectoryProvider. Gdy tej listy
+/// nie uzupełniano razem z rozrostem ekranu, testy wywracały się na
+/// ProviderNotFoundException, a nie na tym, co faktycznie sprawdzają.
 Widget _wrap(AuthProvider authProvider) {
   return MultiProvider(
     providers: [
       ChangeNotifierProvider<AuthProvider>.value(value: authProvider),
       ChangeNotifierProvider(create: (_) => ShiftProvider()),
+      ChangeNotifierProvider(create: (_) => LineSpeedRestrictionProvider()),
+      ChangeNotifierProvider(create: (_) => LineClosureProvider()),
+      ChangeNotifierProvider(create: (_) => ChecklistProvider()),
+      ChangeNotifierProvider(create: (_) => DirectoryProvider()),
     ],
     child: const MaterialApp(home: AuthGate()),
   );
