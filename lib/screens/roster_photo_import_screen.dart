@@ -88,22 +88,35 @@ int _levenshtein(String a, String b) {
   return prev[b.length];
 }
 
-/// Szuka osoby o dokładnie takim samym imieniu i podobnym (dopuszczalnie też
+/// Szuka osoby o (zwykle) takim samym imieniu i podobnym (dopuszczalnie też
 /// identycznym) nazwisku — dopasowanie "po nazwisku", niezależnie od tego,
 /// co odczytano jako numer ewidencyjny. Zwraca dopasowanie tylko, jeśli jest
 /// jednoznaczne (dokładnie jedna najlepsza kandydatura) — przy niejasności
 /// lepiej nic nie zgadywać.
+///
+/// Płachta czasem skraca imię do samej pierwszej litery (np. przy długim
+/// podwójnym nazwisku, żeby się zmieściło) — "Modzelewska-Skoczek I." —
+/// wcześniej wymagane było DOKŁADNE dopasowanie całego imienia, więc taki
+/// skrót nigdy nie trafiał w nikogo. Jednoliterowe "imię" dopasowuje teraz
+/// po PIERWSZEJ LITERZE prawdziwego imienia zamiast wymagać pełnej zgodności
+/// — a jeśli to nie rozstrzyga jednoznacznie (dwie osoby o tym samym
+/// nazwisku i tej samej pierwszej literze imienia), wciąż zostaje `null`.
 ({Contact contact, int distance})? _fuzzyNameMatch(String ocrName, List<Contact> contacts) {
   final tokens = _normalizeName(ocrName).split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
   if (tokens.length < 2) return null;
-  final ocrFirstName = tokens.last;
+  final ocrFirstNameRaw = tokens.last.replaceAll('.', '');
+  final isInitialOnly = ocrFirstNameRaw.length == 1;
   final ocrLastName = tokens.sublist(0, tokens.length - 1).join(' ');
 
   Contact? best;
   var bestDistance = 1 << 30;
   var ambiguous = false;
   for (final c in contacts) {
-    if (_normalizeName(c.firstName) != ocrFirstName) continue;
+    final contactFirstName = _normalizeName(c.firstName);
+    final firstNameMatches = isInitialOnly
+        ? contactFirstName.startsWith(ocrFirstNameRaw)
+        : contactFirstName == ocrFirstNameRaw;
+    if (!firstNameMatches) continue;
     final distance = _levenshtein(ocrLastName, _normalizeName(c.lastName));
     final maxAllowed = ocrLastName.length <= 4 ? 1 : 2;
     if (distance > maxAllowed) continue;

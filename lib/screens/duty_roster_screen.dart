@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/repositories/schedule_repository.dart';
+import '../models/contact.dart';
 import '../models/crew_roster.dart';
 import '../models/machinist_authorization.dart';
 import '../models/metro_line.dart';
@@ -2088,6 +2089,39 @@ class _ShiftDialogState extends State<_ShiftDialog> {
     super.dispose();
   }
 
+  /// Pole imienia i nazwiska z podpowiedziami ze spisu telefonów w trakcie
+  /// wpisywania — uzupełnienie [_autofill], które działa tylko w drugą
+  /// stronę (po numerze). Wybranie podpowiedzi ustawia numer ewidencyjny i
+  /// maszynisty automatycznie, tak samo jak wpisanie numeru ustawia imię i
+  /// nazwisko.
+  Widget _contactNameField({
+    required TextEditingController nameController,
+    required TextEditingController evidenceController,
+    required void Function(String driverNumber) setDriverNumber,
+  }) {
+    final contacts = context.watch<DirectoryProvider>().contacts;
+    return Autocomplete<Contact>(
+      textEditingController: nameController,
+      optionsBuilder: (value) {
+        final q = value.text.trim().toLowerCase();
+        if (q.length < 2) return const Iterable<Contact>.empty();
+        return contacts.where((c) => c.fullName.toLowerCase().contains(q)).take(8);
+      },
+      displayStringForOption: (c) => c.fullName,
+      onSelected: (c) => setState(() {
+        evidenceController.text = c.evidenceNumber;
+        setDriverNumber(c.driverNumber ?? '');
+      }),
+      fieldViewBuilder: (context, controller, focusNode, onSubmitted) => TextField(
+        controller: controller,
+        focusNode: focusNode,
+        decoration: const InputDecoration(labelText: 'Imię i nazwisko'),
+        autofocus: nameController == _machinistName,
+        onChanged: (_) => setState(() {}),
+      ),
+    );
+  }
+
   void _save() {
     Navigator.pop(
       context,
@@ -2158,13 +2192,10 @@ class _ShiftDialogState extends State<_ShiftDialog> {
               children: [
                 Expanded(
                   flex: 2,
-                  child: TextField(
-                    controller: _machinistName,
-                    decoration: const InputDecoration(
-                      labelText: 'Imię i nazwisko',
-                    ),
-                    autofocus: true,
-                    onChanged: (_) => setState(() {}),
+                  child: _contactNameField(
+                    nameController: _machinistName,
+                    evidenceController: _machinistEvidence,
+                    setDriverNumber: (n) => _machinistDriverNumber = n,
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -2195,11 +2226,10 @@ class _ShiftDialogState extends State<_ShiftDialog> {
               children: [
                 Expanded(
                   flex: 2,
-                  child: TextField(
-                    controller: _traineeName,
-                    decoration: const InputDecoration(
-                      labelText: 'Imię i nazwisko',
-                    ),
+                  child: _contactNameField(
+                    nameController: _traineeName,
+                    evidenceController: _traineeEvidence,
+                    setDriverNumber: (n) => _traineeDriverNumber = n,
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -2264,6 +2294,22 @@ class _ReliefEntryDialogState extends State<_ReliefEntryDialog> {
     _noteController = TextEditingController(text: e?.note ?? '');
     _shift = e?.shift ?? widget.defaultShift;
     _strike = e?.strike;
+    // Ta sama para: numer -> imię i nazwisko tutaj, podpowiedzi imienia z
+    // uzupełnieniem numeru w _contactNameField poniżej — jak w _ShiftDialog.
+    _evidenceController.addListener(_autofillFromEvidence);
+    _ensureDirectoryLoaded();
+  }
+
+  Future<void> _ensureDirectoryLoaded() async {
+    final directory = context.read<DirectoryProvider>();
+    if (directory.contacts.isEmpty) await directory.loadContacts();
+  }
+
+  void _autofillFromEvidence() {
+    final contact = context
+        .read<DirectoryProvider>()
+        .findByEvidenceNumber(_evidenceController.text);
+    if (contact != null) _nameController.text = contact.fullName;
   }
 
   @override
@@ -2272,6 +2318,29 @@ class _ReliefEntryDialogState extends State<_ReliefEntryDialog> {
     _evidenceController.dispose();
     _noteController.dispose();
     super.dispose();
+  }
+
+  /// Podpowiedzi ze spisu telefonów w trakcie wpisywania imienia i nazwiska
+  /// — wybranie podpowiedzi ustawia numer ewidencyjny automatycznie, tak jak
+  /// wpisanie numeru ustawia imię i nazwisko (patrz [_autofillFromEvidence]).
+  Widget _contactNameField() {
+    final contacts = context.watch<DirectoryProvider>().contacts;
+    return Autocomplete<Contact>(
+      textEditingController: _nameController,
+      optionsBuilder: (value) {
+        final q = value.text.trim().toLowerCase();
+        if (q.length < 2) return const Iterable<Contact>.empty();
+        return contacts.where((c) => c.fullName.toLowerCase().contains(q)).take(8);
+      },
+      displayStringForOption: (c) => c.fullName,
+      onSelected: (c) => setState(() => _evidenceController.text = c.evidenceNumber),
+      fieldViewBuilder: (context, controller, focusNode, onSubmitted) => TextField(
+        controller: controller,
+        focusNode: focusNode,
+        decoration: const InputDecoration(labelText: 'Imię i nazwisko'),
+        autofocus: true,
+      ),
+    );
   }
 
   void _save() {
@@ -2319,11 +2388,7 @@ class _ReliefEntryDialogState extends State<_ReliefEntryDialog> {
                 setState(() => _shift = selection.first),
           ),
           const SizedBox(height: 12),
-          TextField(
-            controller: _nameController,
-            decoration: const InputDecoration(labelText: 'Imię i nazwisko'),
-            autofocus: true,
-          ),
+          _contactNameField(),
           TextField(
             controller: _evidenceController,
             decoration: const InputDecoration(labelText: 'Nr ewidencyjny'),
