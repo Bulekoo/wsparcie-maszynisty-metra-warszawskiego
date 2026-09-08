@@ -115,6 +115,12 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   DateTime _date = DateTime.now();
   bool _wakacyjny = false;
 
+  /// Błąd wczytania linii (patrz [_loadLines]) — bez tego pola nie dało się
+  /// odróżnić "jeszcze się ładuje" od "nigdy się nie załaduje", więc
+  /// niezłapany wyjątek (np. lokalna baza w złym stanie) zostawiał ekran na
+  /// wieczystym spinnerze zamiast pokazać, że coś poszło nie tak.
+  String? _linesError;
+
   /// Czy dzielić płachtę na kilka wąskich kolumn obok siebie (patrz
   /// [_columnsForWidth]), czy trzymać ją jako jedną, czytelną kolumnę
   /// wyciągniętą na całą szerokość — osobista preferencja wyświetlania,
@@ -213,10 +219,16 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   String get _dateKey => DateFormat('yyyy-MM-dd').format(_date);
 
   Future<void> _loadLines() async {
-    final lines = await _scheduleRepo.getLines();
-    if (!mounted) return;
-    setState(() => _lines = lines);
-    if (lines.isNotEmpty) _selectLine(lines.first);
+    setState(() => _linesError = null);
+    try {
+      final lines = await _scheduleRepo.getLines();
+      if (!mounted) return;
+      setState(() => _lines = lines);
+      if (lines.isNotEmpty) _selectLine(lines.first);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _linesError = 'Nie udało się wczytać linii: $e');
+    }
   }
 
   void _selectLine(MetroLine line) {
@@ -1058,6 +1070,23 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
   );
 
   Widget _buildLineAndDatePicker() {
+    if (_linesError != null) {
+      return Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(_linesError!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _loadLines,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Spróbuj ponownie'),
+            ),
+          ],
+        ),
+      );
+    }
     if (_lines.isEmpty) return const LinearProgressIndicator();
     return Padding(
       padding: const EdgeInsets.all(12),
@@ -1897,14 +1926,10 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
       await _editReliefEntry(station, shift: shiftNumber);
       return;
     }
-    if (entries.length == 1) {
-      await _editReliefEntry(
-        station,
-        existing: entries.first,
-        shift: shiftNumber,
-      );
-      return;
-    }
+    // Nawet przy JEDNEJ osobie pokazujemy ten sam wybór co przy kilku
+    // (edytuj / dodaj kolejną) — wcześniej jedna osoba od razu otwierała jej
+    // edycję bez żadnej możliwości dodania drugiej, więc "Dodaj maszynistę"
+    // było dostępne dopiero od dwóch osób w komórce.
     final chosen = await showDialog<Object>(
       context: context,
       builder: (context) => SimpleDialog(
