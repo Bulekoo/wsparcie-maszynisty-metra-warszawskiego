@@ -15,7 +15,7 @@ class SeedData {
   // Podbij przy każdej poprawce danych w assets/schedules.json, która musi
   // dotrzeć do urządzeń, które już wcześniej zasiały bazę ze starszej wersji
   // pliku — inaczej lokalne dane zostają nawet po wgraniu poprawki.
-  static const _schedulesVersion = 5;
+  static const _schedulesVersion = 6;
   static const _schedulesVersionKey = 'schedules_data_version';
 
   static Future<void> seedIfEmpty() async {
