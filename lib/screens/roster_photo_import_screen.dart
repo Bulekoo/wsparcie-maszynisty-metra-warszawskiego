@@ -10,6 +10,7 @@ import '../models/crew_roster.dart';
 import '../models/relief_roster.dart';
 import '../services/crew_roster_sync_service.dart';
 import '../services/relief_roster_sync_service.dart';
+import '../utils/contact_name_matching.dart';
 
 const _contentTypesByExtension = {
   'jpg': 'image/jpeg',
@@ -31,26 +32,6 @@ dynamic _asValue(dynamic v) {
   return v;
 }
 
-const _diacriticsMap = {
-  'ą': 'a', 'ć': 'c', 'ę': 'e', 'ł': 'l', 'ń': 'n', 'ó': 'o', 'ś': 's', 'ź': 'z', 'ż': 'z',
-};
-
-/// Do porównań: małe litery, bez polskich znaków diakrytycznych — żeby
-/// "Lukasz" i "Łukasz" liczyły się jako to samo (OCR bywa niekonsekwentny
-/// akurat co do ogonków), zamiast fałszywie zgłaszać to jako niezgodność.
-String _normalizeName(String s) {
-  final lower = s.toLowerCase().trim();
-  final buffer = StringBuffer();
-  for (final rune in lower.runes) {
-    final ch = String.fromCharCode(rune);
-    buffer.write(_diacriticsMap[ch] ?? ch);
-  }
-  return buffer.toString();
-}
-
-Set<String> _nameTokens(String s) =>
-    _normalizeName(s).split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toSet();
-
 /// Ujednolica etykietę stacji do formatu litera+cyfry bez separatora (np.
 /// "A 7" albo "A-7" -> "A7") — różne osoby piszą tę samą płachtę różnie
 /// (potwierdzone przez użytkownika), a modelowi wizyjnemu też się to zdarza
@@ -64,72 +45,6 @@ String _normalizeStationName(String name) {
   final match = _stationNamePattern.firstMatch(trimmed);
   if (match == null) return trimmed;
   return '${match.group(1)!.toUpperCase()}${match.group(2)}';
-}
-
-/// Odległość edycyjna (Levenshteina) — do wyłapania nazwisk różniących się
-/// jedną-dwiema literami, typowego błędu OCR (np. "Domoradzki" zamiast
-/// "Gomoradzki").
-int _levenshtein(String a, String b) {
-  if (a == b) return 0;
-  if (a.isEmpty) return b.length;
-  if (b.isEmpty) return a.length;
-  var prev = List<int>.generate(b.length + 1, (i) => i);
-  var curr = List<int>.filled(b.length + 1, 0);
-  for (var i = 1; i <= a.length; i++) {
-    curr[0] = i;
-    for (var j = 1; j <= b.length; j++) {
-      final cost = a[i - 1] == b[j - 1] ? 0 : 1;
-      curr[j] = [curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost].reduce((x, y) => x < y ? x : y);
-    }
-    final tmp = prev;
-    prev = curr;
-    curr = tmp;
-  }
-  return prev[b.length];
-}
-
-/// Szuka osoby o (zwykle) takim samym imieniu i podobnym (dopuszczalnie też
-/// identycznym) nazwisku — dopasowanie "po nazwisku", niezależnie od tego,
-/// co odczytano jako numer ewidencyjny. Zwraca dopasowanie tylko, jeśli jest
-/// jednoznaczne (dokładnie jedna najlepsza kandydatura) — przy niejasności
-/// lepiej nic nie zgadywać.
-///
-/// Płachta czasem skraca imię do samej pierwszej litery (np. przy długim
-/// podwójnym nazwisku, żeby się zmieściło) — "Modzelewska-Skoczek I." —
-/// wcześniej wymagane było DOKŁADNE dopasowanie całego imienia, więc taki
-/// skrót nigdy nie trafiał w nikogo. Jednoliterowe "imię" dopasowuje teraz
-/// po PIERWSZEJ LITERZE prawdziwego imienia zamiast wymagać pełnej zgodności
-/// — a jeśli to nie rozstrzyga jednoznacznie (dwie osoby o tym samym
-/// nazwisku i tej samej pierwszej literze imienia), wciąż zostaje `null`.
-({Contact contact, int distance})? _fuzzyNameMatch(String ocrName, List<Contact> contacts) {
-  final tokens = _normalizeName(ocrName).split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
-  if (tokens.length < 2) return null;
-  final ocrFirstNameRaw = tokens.last.replaceAll('.', '');
-  final isInitialOnly = ocrFirstNameRaw.length == 1;
-  final ocrLastName = tokens.sublist(0, tokens.length - 1).join(' ');
-
-  Contact? best;
-  var bestDistance = 1 << 30;
-  var ambiguous = false;
-  for (final c in contacts) {
-    final contactFirstName = _normalizeName(c.firstName);
-    final firstNameMatches = isInitialOnly
-        ? contactFirstName.startsWith(ocrFirstNameRaw)
-        : contactFirstName == ocrFirstNameRaw;
-    if (!firstNameMatches) continue;
-    final distance = _levenshtein(ocrLastName, _normalizeName(c.lastName));
-    final maxAllowed = ocrLastName.length <= 4 ? 1 : 2;
-    if (distance > maxAllowed) continue;
-    if (distance < bestDistance) {
-      bestDistance = distance;
-      best = c;
-      ambiguous = false;
-    } else if (distance == bestDistance) {
-      ambiguous = true;
-    }
-  }
-  if (ambiguous || best == null) return null;
-  return (contact: best, distance: bestDistance);
 }
 
 class _CrossCheckResult {
@@ -153,7 +68,7 @@ _CrossCheckResult _acceptMatch({
   required List<String> warnings,
 }) {
   final realName = '${contact.lastName} ${contact.firstName}';
-  final nameOk = _nameTokens(ocrName) == _nameTokens('${contact.firstName} ${contact.lastName}');
+  final nameOk = nameTokens(ocrName) == nameTokens('${contact.firstName} ${contact.lastName}');
   final numberOk = ocrNumber == contact.evidenceNumber;
   final numberLabel = ocrNumber.isEmpty ? 'brak' : ocrNumber;
 
@@ -198,7 +113,7 @@ _CrossCheckResult _crossCheck({
   }
 
   final numberMatch = evidenceNumber.isNotEmpty ? byNumber[evidenceNumber] : null;
-  final fuzzy = name.isNotEmpty ? _fuzzyNameMatch(name, allContacts) : null;
+  final fuzzy = name.isNotEmpty ? fuzzyNameMatch(name, allContacts) : null;
 
   // Numer i nazwisko wskazują tę samą osobę — nic nie trzeba zgadywać.
   if (numberMatch != null && fuzzy != null && fuzzy.contact.evidenceNumber == numberMatch.evidenceNumber) {

@@ -4,9 +4,12 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../data/repositories/directory_repository.dart';
+import '../models/contact.dart';
 import '../models/crew_roster.dart' show isInstructorTeamId, teamIdForArabicNumber;
 import '../models/monthly_schedule.dart';
 import '../services/monthly_schedule_sync_service.dart';
+import '../utils/contact_name_matching.dart';
 
 const _contentTypesByExtension = {
   'jpg': 'image/jpeg',
@@ -54,6 +57,24 @@ bool _hasInstructorToken(String rawLabel) {
 final _trailingNumber = RegExp(r'\s+\d{3,6}$');
 
 String _stripTrailingNumber(String name) => name.replaceAll(_trailingNumber, '').trim();
+
+/// Dopasowuje odczytane nazwisko do spisu telefonów (patrz
+/// contact_name_matching.dart — ta sama logika co przy imporcie płachty,
+/// łącznie z obsługą skróconego imienia typu "I.") i, jeśli jednoznaczne,
+/// podstawia pełną, kanoniczną formę zamiast tego, co dokładnie napisano na
+/// zdjęciu. Bez tego ta sama osoba wpisana raz jako "Kowalski Jan", a innym
+/// razem (albo na innej stronie grafiku) jako "Kowalski J." nie scaliłaby
+/// się w jeden wiersz przy zapisie (patrz _save — dopasowanie po nazwisku).
+String _resolveName(String ocrName, List<Contact> contacts, String sectionLabel, List<String> warnings) {
+  if (ocrName.isEmpty) return ocrName;
+  final match = fuzzyNameMatch(ocrName, contacts);
+  if (match == null) return ocrName;
+  final resolved = '${match.contact.lastName} ${match.contact.firstName}';
+  if (nameTokens(ocrName) != nameTokens(resolved)) {
+    warnings.add('$sectionLabel: "$ocrName" → "$resolved" (wg spisu telefonów)');
+  }
+  return resolved;
+}
 
 class _OcrPerson {
   final String name;
@@ -178,9 +199,13 @@ class _GrafikPhotoImportScreenState extends State<GrafikPhotoImportScreen> {
         'parseRosterPhoto',
         options: HttpsCallableOptions(timeout: const Duration(seconds: 170)),
       );
-      final response = await callable.call({'images': images, 'docType': 'grafik'});
+      final callableFuture = callable.call({'images': images, 'docType': 'grafik'});
+      final directoryFuture = DirectoryRepository().getContacts();
+      final response = await callableFuture;
       final data = _asStringMap(response.data);
       final modelWarnings = ((data['warnings'] as List?) ?? []).map((w) => w.toString()).toList();
+      final allContacts = (await directoryFuture).contacts;
+      final nameWarnings = <String>[];
 
       final rawSections = (data['sections'] as List?) ?? [];
       final sections = rawSections.map((raw) {
@@ -190,7 +215,8 @@ class _GrafikPhotoImportScreenState extends State<GrafikPhotoImportScreen> {
         final rawPeople = (map['people'] as List?) ?? [];
         final people = rawPeople.map((rp) {
           final pMap = _asStringMap(rp);
-          final name = _stripTrailingNumber((pMap['name'] as String? ?? '').trim());
+          final rawName = _stripTrailingNumber((pMap['name'] as String? ?? '').trim());
+          final name = _resolveName(rawName, allContacts, resolved.label, nameWarnings);
           final rawCells = (pMap['cells'] as List?) ?? [];
           final cells = <int, GrafikCell>{};
           for (final rc in rawCells) {
@@ -227,7 +253,7 @@ class _GrafikPhotoImportScreenState extends State<GrafikPhotoImportScreen> {
       setState(() {
         _sections = sections;
         _legend = legend;
-        _warnings = modelWarnings;
+        _warnings = [...modelWarnings, ...nameWarnings];
       });
     } on FirebaseFunctionsException catch (e) {
       setState(() => _errorMessage = _messageForError(e));
