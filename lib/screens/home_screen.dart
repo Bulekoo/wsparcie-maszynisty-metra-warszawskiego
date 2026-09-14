@@ -43,6 +43,8 @@ import 'my_authorizations_screen.dart';
 import 'my_shifts_screen.dart';
 import 'profile_screen.dart';
 import 'punctuality_clock_screen.dart';
+import 'relief_planner_screen.dart';
+import 'relief_planner_screen_v2.dart';
 import 'rolling_stock_logbooks_screen.dart';
 import 'roster_screen.dart';
 import 'schedules_screen.dart';
@@ -901,6 +903,30 @@ class _HomeScreenState extends State<HomeScreen> {
                     label: 'Przerwy',
                     color: Colors.brown,
                     onTap: _openReliefPlanner,
+                  ),
+                if (isAdmin)
+                  _HomeTile(
+                    icon: Icons.science,
+                    label: 'Przerwy (beta)',
+                    color: Colors.brown.shade200,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const ReliefPlannerScreen(),
+                      ),
+                    ),
+                  ),
+                if (isAdmin)
+                  _HomeTile(
+                    icon: Icons.workspace_premium,
+                    label: 'Przerwy (beta 2)',
+                    color: Colors.brown.shade400,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const ReliefPlannerScreenV2(),
+                      ),
+                    ),
                   ),
                 if (isAdmin)
                   _HomeTile(

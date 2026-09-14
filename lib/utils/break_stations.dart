@@ -4,7 +4,10 @@ import '../models/break_option.dart';
 /// tam dostępne — potwierdzone wprost z maszynistą, nie wyprowadzone z
 /// geometrii linii. Krańcowe stacje (A1/A23, C4/C21) mają tylko warianty
 /// całokołowe, bo "połówka" wysłałaby na DRUGI kraniec, co nie jest realną
-/// opcją "wróć tu, gdzie jesteś".
+/// opcją "wróć tu, gdzie jesteś". Celowo osobny plik/mapa od
+/// relief_stations.dart (patrz komentarz tam) — to inne narzędzie
+/// (dyspozytorskie planowanie z góry, stałe czasy w minutach), nie to samo
+/// zjawisko co "koła" liczone z realnego rozkładu/obiegu.
 class BreakStationConfig {
   final bool isRare;
   final List<BreakOption> options;
