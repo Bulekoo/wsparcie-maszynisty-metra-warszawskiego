@@ -384,7 +384,7 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
               if (_canEdit)
                 IconButton(
                   icon: const Icon(Icons.document_scanner_outlined),
-                  tooltip: 'Import grafiku ze zdjęcia',
+                  tooltip: 'Import grafiku (zdjęcie lub plik)',
                   onPressed: _importFromPhoto,
                 ),
               IconButton(icon: const Icon(Icons.chevron_left), onPressed: () => _changeMonth(-1)),

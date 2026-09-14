@@ -202,9 +202,70 @@ class _GrafikPhotoImportScreenState extends State<GrafikPhotoImportScreen> {
       final callableFuture = callable.call({'images': images, 'docType': 'grafik'});
       final directoryFuture = DirectoryRepository().getContacts();
       final response = await callableFuture;
-      final data = _asStringMap(response.data);
-      final modelWarnings = ((data['warnings'] as List?) ?? []).map((w) => w.toString()).toList();
       final allContacts = (await directoryFuture).contacts;
+      _applyParsed(_asStringMap(response.data), allContacts);
+    } on FirebaseFunctionsException catch (e) {
+      setState(() => _errorMessage = _messageForError(e));
+    } catch (_) {
+      setState(() => _errorMessage = 'Nie udało się odczytać zdjęcia — spróbuj ponownie');
+    } finally {
+      if (mounted) setState(() => _isSending = false);
+    }
+  }
+
+  /// Wczytuje gotowy odczyt z pliku JSON, z pominięciem modelu wizyjnego.
+  ///
+  /// Dwa zastosowania: grafik przepisany ręcznie (gdy odczyt ze zdjęcia
+  /// wychodzi zbyt niepewnie) oraz, docelowo, konwersja z Excela — w obu
+  /// wypadkach plik ma ten sam kształt co odpowiedź `parseRosterPhoto`, więc
+  /// dalej idzie tą samą ścieżką: dopasowanie nazwisk do spisu telefonów,
+  /// podgląd do zaznaczenia i to samo scalanie przy zapisie.
+  ///
+  /// Oczekiwany kształt:
+  /// {
+  ///   "sections": [
+  ///     {"label": "Drużyna 19", "people": [
+  ///       {"name": "Kowalski Jan", "cells": [
+  ///         {"day": 1, "text": "2/A1"},
+  ///         {"day": 2, "dayOff": "wolne"}
+  ///       ]}
+  ///     ]}
+  ///   ],
+  ///   "legend": [{"code": "2", "hours": "13:40-21:40"}],
+  ///   "warnings": ["..."]
+  /// }
+  Future<void> _importFromJson() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['json'],
+      withData: true,
+    );
+    final bytes = result?.files.single.bytes;
+    if (bytes == null) return;
+
+    setState(() {
+      _isSending = true;
+      _errorMessage = null;
+    });
+    try {
+      final data = _asStringMap(jsonDecode(utf8.decode(bytes)));
+      final allContacts = (await DirectoryRepository().getContacts()).contacts;
+      _applyParsed(data, allContacts);
+      if (_sections?.isEmpty ?? true) {
+        setState(() => _errorMessage = 'Plik nie zawiera żadnej sekcji z osobami — sprawdź jego format.');
+      }
+    } catch (_) {
+      setState(() => _errorMessage = 'Nie udało się odczytać pliku — czy to poprawny JSON we wskazanym formacie?');
+    } finally {
+      if (mounted) setState(() => _isSending = false);
+    }
+  }
+
+  /// Wspólne dla obu źródeł (zdjęcie i plik) — ten sam kształt danych, więc
+  /// i ta sama walidacja nazwisk oraz ostrzeżenia.
+  void _applyParsed(Map<String, dynamic> data, List<Contact> allContacts) {
+    {
+      final modelWarnings = ((data['warnings'] as List?) ?? []).map((w) => w.toString()).toList();
       final nameWarnings = <String>[];
 
       final rawSections = (data['sections'] as List?) ?? [];
@@ -255,12 +316,6 @@ class _GrafikPhotoImportScreenState extends State<GrafikPhotoImportScreen> {
         _legend = legend;
         _warnings = [...modelWarnings, ...nameWarnings];
       });
-    } on FirebaseFunctionsException catch (e) {
-      setState(() => _errorMessage = _messageForError(e));
-    } catch (_) {
-      setState(() => _errorMessage = 'Nie udało się odczytać zdjęcia — spróbuj ponownie');
-    } finally {
-      if (mounted) setState(() => _isSending = false);
     }
   }
 
@@ -338,7 +393,7 @@ class _GrafikPhotoImportScreenState extends State<GrafikPhotoImportScreen> {
   Widget build(BuildContext context) {
     final hasResults = _sections != null;
     return Scaffold(
-      appBar: AppBar(title: const Text('Import grafiku ze zdjęcia')),
+      appBar: AppBar(title: const Text('Import grafiku')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -391,6 +446,19 @@ class _GrafikPhotoImportScreenState extends State<GrafikPhotoImportScreen> {
                       child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                   : const Icon(Icons.document_scanner),
               label: Text(_isSending ? 'Odczytuję...' : 'Odczytaj zdjęcia'),
+            ),
+            const Divider(height: 32),
+            Text(
+              'Albo wczytaj gotowy odczyt z pliku JSON — z pominięciem modelu wizyjnego. '
+              'Przydaje się, gdy grafik został przepisany ręcznie albo przygotowany z Excela; '
+              'dalej idzie tak samo (sprawdzenie nazwisk ze spisem, podgląd, scalenie).',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.grey),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: _isSending ? null : _importFromJson,
+              icon: const Icon(Icons.upload_file),
+              label: const Text('Wczytaj z pliku JSON'),
             ),
           ] else ...[
             if (_warnings.isNotEmpty)
