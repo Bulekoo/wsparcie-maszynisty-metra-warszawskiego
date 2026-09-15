@@ -60,6 +60,29 @@ void main() {
   // 14:30 -> 22:00 to 7,5h = 5 pełnych 90-minutowych kół.
   const entry2 = 14 * 3600 + 30 * 60;
 
+  test(
+      'ten sam rezerwowy nigdy nie zaczyna kolejnej przerwy w chwili (albo szybciej niż minimalny '
+      'bufor po) zakończenia poprzedniej — fizycznie niewykonalne (regresja, zweryfikowana odtwarzalnie: '
+      'bez poprawki ten dokładny scenariusz daje obu obiegom to samo r1, start B == koniec A co do sekundy)',
+      () {
+    // entryB dobrane tak (z uwzględnieniem zaokrąglenia durationMin do pełnej
+    // minuty w Slot.endT — stąd 2820, nie "surowe" 2808), żeby połówka A11
+    // obiegu B zaczynała się DOKŁADNIE w momencie zakończenia połówki A11
+    // obiegu A (0 sekund odstępu, zweryfikowane wprost: 53496-56316 i
+    // 56316-59136).
+    final obiegA = _obieg('A', entryT: entry2, laps: 1);
+    final obiegB = _obieg('B', entryT: entry2 + 2820, laps: 1);
+    final reserves = [const Reserve(id: 'r1', name: 'Jedyny', station: BreakStation.a11)];
+    final forced = {'A': BreakKind.polowka, 'B': BreakKind.polowka};
+    final plan = planBreaks([obiegA, obiegB], reserves, opts: PlanOptions(window: window2, forcedKinds: forced));
+    final jobs = plan.assignments.values.expand((l) => l).where((a) => a.reserveId == 'r1').toList()
+      ..sort((a, b) => a.startT.compareTo(b.startT));
+    for (var i = 1; i < jobs.length; i++) {
+      expect(jobs[i].startT, greaterThanOrEqualTo(jobs[i - 1].endT + 60),
+          reason: 'ten sam rezerwowy nie może zaczynać kolejnej przerwy w chwili końca poprzedniej');
+    }
+  });
+
   group('R9 — pokrycie: każdy obieg dostaje ≥1 przerwę', () {
     test('przy wystarczającej rezerwie żaden obieg nie zostaje bez przerwy', () {
       final obiegi = [

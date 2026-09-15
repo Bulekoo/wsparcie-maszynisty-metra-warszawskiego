@@ -65,6 +65,15 @@ class PlanOptions {
 
 int _hms(int h, int m) => h * 3600 + m * 60;
 const int _maxContinuous = 6 * 3600; // R3: max 6h bez przerwy — stała BHP, ta sama dla obu zmian
+
+/// Bezwzględne minimum między KAŻDĄ parą podmian tego samego rezerwowego —
+/// fizycznie nie da się oddać pociągu o np. 17:00 i o dokładnie 17:00
+/// wsiąść w kolejny, nawet na tym samym peronie (chwila na zejście/wejście).
+/// Celowo dużo mniejsze niż [kXferBufferMin] (5 min, R20) — TEN próg to
+/// twardy zakaz jednoczesności, tamten to tylko próg ostrzeżenia ⚠ o
+/// ciasnym przeskoku na drugi peron; R20 nadal dopuszcza podmiany ciaśniej
+/// niż 5 min (z ostrzeżeniem), tylko nie dosłownie zero.
+const int _kMinHandoverSec = 60;
 const int _startTolerance = 15 * 60;
 const int _dirPenalty = 6 * 60;
 const int _a11CalaPenalty = 12 * 3600; // scarcity: odepchnij całe z A11, gdy są połówki do zrobienia
@@ -190,11 +199,21 @@ class _RState {
   int count = 0;
   final List<_Job> jobs = [];
   final int cap;
-  _RState(this.ref, this.cap);
+
+  /// Minimalny odstęp (sekundy) między KAŻDĄ parą podmian tego samego
+  /// rezerwowego — fizycznie nie da się oddać pociągu o np. 17:00 i o
+  /// dokładnie 17:00 wsiąść w kolejny (chwila na zejście/wejście, nawet bez
+  /// przejścia na drugi peron — to osobna, dodatkowa sprawa, patrz R20/
+  /// crossTrack). Domyślnie [PlanOptions.xferBufferMin] — ten sam bufor już
+  /// używany do wykrywania ciasnego przeskoku na drugi tor, tu stosowany
+  /// jako ogólny dolny próg, nie tylko przy zmianie peronu.
+  final int minGapSec;
+
+  _RState(this.ref, this.cap, {this.minGapSec = 0});
 
   BreakStation get station => ref.station;
 
-  bool freeAt(int s, int e) => !jobs.any((j) => s < j.e && j.s < e);
+  bool freeAt(int s, int e) => !jobs.any((j) => s < j.e + minGapSec && j.s - minGapSec < e);
 }
 
 _RState? _pickReserve(List<_RState> rs, Slot slot) {
@@ -270,6 +289,7 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
   // planu ograniczony (~450 ms start), żeby UI zostało płynne.
   final planDeadline = opts.deadline ?? (DateTime.now().millisecondsSinceEpoch + 450);
   final window = opts.window;
+  final minGapSec = _kMinHandoverSec;
 
   int stationEarliest(BreakStation s) => opts.earliestByStation[s] ?? opts.earliest;
   int floorOf(ReliefObieg o, BreakStation s) => opts.earliestByObieg[o.id] ?? stationEarliest(s);
@@ -384,7 +404,7 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
       return numOf(a.id).compareTo(numOf(b.id));
     });
 
-  final rs = reserves.map((r) => _RState(r, capOf(r))).toList();
+  final rs = reserves.map((r) => _RState(r, capOf(r), minGapSec: minGapSec)).toList();
   final assignments = <String, List<BreakAssignment>>{};
   final driverFreeAt = <String, int>{};
   final unassigned = <String>[];
@@ -554,7 +574,7 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
             (r.ref.availFrom == null || slot.startT >= r.ref.availFrom!) &&
             (r.ref.availTo == null || slot.endT <= r.ref.availTo!))
         .toList();
-    bool free(String rid, int s, int e) => !jobs[rid]!.any((j) => s < j.e && j.s < e);
+    bool free(String rid, int s, int e) => !jobs[rid]!.any((j) => s < j.e + minGapSec && j.s - minGapSec < e);
     bool canTake(_RState r, Slot slot) =>
         load[r.ref.id]! + slot.kind.calaEq <= kMaxReserveLoadEq + 1e-6 &&
         cnt[r.ref.id]! < r.cap &&
@@ -604,7 +624,9 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
             final rid = r.ref.id;
             if (!availOk(r, slot)) continue;
             final cur = asg[rid] ?? const <_AJob>[];
-            final conflicts = cur.where((j) => (s < j.e && j.s < e) || crossTight(j, nb, r.ref.station)).toList();
+            final conflicts = cur
+                .where((j) => (s < j.e + minGapSec && j.s - minGapSec < e) || crossTight(j, nb, r.ref.station))
+                .toList();
             if (conflicts.any((c) => moving.contains(c.oid))) continue;
             if (cur.length - conflicts.length + 1 > (capN[rid] ?? 0)) continue;
             final cset = conflicts.toSet();
@@ -806,7 +828,7 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
         if (r.ref.availFrom != null && so.startT < r.ref.availFrom!) continue;
         if (r.ref.availTo != null && soE > r.ref.availTo!) continue;
         if (!fitsLoad(r.loadEq, so.kind) || r.count >= r.cap) continue;
-        final overlap = r.jobs.where((j) => so.startT < j.e && j.s < soE).toList();
+        final overlap = r.jobs.where((j) => so.startT < j.e + minGapSec && j.s - minGapSec < soE).toList();
         if (overlap.length != 1) continue;
         final ov = overlap.first;
         final o2 = obiegi.where((x) => x.id == ov.obiegId).firstOrNull;
@@ -1012,7 +1034,7 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
         for (final ns in cands) {
           final nS = ns.startT;
           final nE = ns.endT;
-          if (others.any((j) => nS < j.e && j.s < nE)) continue;
+          if (others.any((j) => nS < j.e + minGapSec && j.s - minGapSec < nE)) continue;
           if (!(ns.dir == handoverDir || nS - prevEnd > xfer)) continue;
           if (next != null && next.station != BreakStation.a1 && next.station != BreakStation.a23) {
             final hd2 = returnsOppositeTrack(ns.kind) ? ns.dir.opposite : ns.dir;
