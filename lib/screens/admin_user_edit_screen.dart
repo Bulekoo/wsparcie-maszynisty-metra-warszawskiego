@@ -28,6 +28,7 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
   late UserRole _role;
   late bool _approved;
   late bool _isBetaTester;
+  late bool _canUseBreakPlanner;
   late List<MachinistAuthorization> _authorizations;
   bool _isSaving = false;
   bool _isDeleting = false;
@@ -46,6 +47,7 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
     _role = widget.user.role;
     _approved = widget.user.approved;
     _isBetaTester = widget.user.isBetaTester;
+    _canUseBreakPlanner = widget.user.canUseBreakPlanner;
     _authorizations = List.of(widget.user.authorizations);
   }
 
@@ -76,6 +78,7 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
         phoneNumber: _phoneNumberController.text.trim(),
         approved: _approved,
         isBetaTester: _isBetaTester,
+        canUseBreakPlanner: _canUseBreakPlanner,
       );
       await _adminService.updateAuthorizations(widget.user.uid, _authorizations);
       if (mounted) {
@@ -166,6 +169,16 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
               ),
               value: _isBetaTester,
               onChanged: (v) => setState(() => _isBetaTester = v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Dostęp do generatora przerw'),
+              subtitle: const Text(
+                'Instruktorzy i administratorzy mają dostęp zawsze — włącz, by dać go '
+                'też tej osobie mimo innej roli',
+              ),
+              value: _canUseBreakPlanner,
+              onChanged: (v) => setState(() => _canUseBreakPlanner = v),
             ),
             const SizedBox(height: 16),
             TextFormField(

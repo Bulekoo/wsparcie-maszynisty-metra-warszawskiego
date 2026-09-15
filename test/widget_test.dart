@@ -81,6 +81,36 @@ void main() {
     expect(find.text('Checklisty'), findsOneWidget);
     // Maszynista nie widzi zakładki zgłoszeń instruktorskich.
     expect(find.text('Zgłoszenia maszynistów'), findsNothing);
+    // Ani generatora przerw, dopóki administrator mu go indywidualnie nie włączy.
+    expect(find.text('Generator przerw'), findsNothing);
+  });
+
+  testWidgets('Maszynista z canUseBreakPlanner widzi Generator przerw mimo zwykłej roli', (tester) async {
+    final mockUser = MockUser(uid: 'flagged-uid', email: 'wybrany@example.com');
+    final firestore = FakeFirebaseFirestore();
+    await firestore.collection('users').doc('flagged-uid').set({
+      'email': mockUser.email,
+      'role': 'maszynista',
+      'canUseBreakPlanner': true,
+    });
+
+    final authProvider = AuthProvider(
+      authService: AuthService(
+        auth: MockFirebaseAuth(signedIn: true, mockUser: mockUser),
+        firestore: firestore,
+      ),
+    );
+
+    await tester.pumpWidget(_wrap(authProvider));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Generator przerw'),
+      200,
+      scrollable: find.byType(Scrollable),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Generator przerw'), findsOneWidget);
   });
 
   testWidgets('Zalogowany instruktor widzi dodatkowy kafelek zgłoszeń', (tester) async {
@@ -109,5 +139,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Zgłoszenia maszynistów'), findsOneWidget);
+    // Instruktor ma dostęp do generatora przerw zawsze, bez osobnej flagi.
+    expect(find.text('Generator przerw'), findsOneWidget);
   });
 }

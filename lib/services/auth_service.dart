@@ -46,6 +46,11 @@ class AppUser {
   /// Zegarze punktualności) bez konieczności nadawania roli administratora.
   final bool isBetaTester;
 
+  /// Ustawiane wyłącznie przez administratora (AdminUserEditScreen) — daje
+  /// dostęp do "Generator przerw" pojedynczej osobie bez nadawania roli
+  /// instruktora/administratora (ci mają dostęp zawsze, patrz home_screen.dart).
+  final bool canUseBreakPlanner;
+
   AppUser({
     required this.uid,
     required this.email,
@@ -65,6 +70,7 @@ class AppUser {
     this.exists = true,
     this.authorizations = const [],
     this.isBetaTester = false,
+    this.canUseBreakPlanner = false,
   });
 
   bool get hasProfileData => firstName.isNotEmpty || lastName.isNotEmpty;
@@ -215,6 +221,7 @@ class AuthService {
       licenseStatus: data['licenseStatus'] as String? ?? '',
       authorizations: MachinistAuthorization.listFromDynamic(data['authorizations']),
       isBetaTester: data['isBetaTester'] as bool? ?? false,
+      canUseBreakPlanner: data['canUseBreakPlanner'] as bool? ?? false,
     );
   }
 }

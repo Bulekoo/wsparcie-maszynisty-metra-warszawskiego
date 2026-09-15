@@ -595,6 +595,11 @@ class _HomeScreenState extends State<HomeScreen> {
         (appUser.role == UserRole.instruktor ||
             appUser.role == UserRole.administrator);
     final isAdmin = appUser?.role == UserRole.administrator;
+    final canUseBreakPlanner =
+        appUser != null &&
+        (appUser.role == UserRole.instruktor ||
+            appUser.role == UserRole.administrator ||
+            appUser.canUseBreakPlanner);
     final activeShift = shiftProvider.activeShift;
 
     return Scaffold(
@@ -903,7 +908,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: Colors.brown,
                     onTap: _openReliefPlanner,
                   ),
-                if (isAdmin)
+                if (canUseBreakPlanner)
                   _HomeTile(
                     icon: Icons.auto_awesome,
                     label: 'Generator przerw',
