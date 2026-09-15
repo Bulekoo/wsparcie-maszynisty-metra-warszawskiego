@@ -169,6 +169,26 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
 
   int get _assignedCount => _obiegi.where((o) => (_plan.assignments[o.id] ?? []).any((a) => a.reserveId != null)).length;
 
+  /// Plan pogrupowany per rezerwowy zamiast per obieg — jedna karta na
+  /// osobę, jej przerwy posortowane chronologicznie, karty posortowane po
+  /// starcie NAJWCZEŚNIEJSZEJ przerwy danej osoby (na życzenie).
+  List<_ReserveSummary> get _reserveSummaries {
+    final byReserve = <String, List<_ReserveJob>>{};
+    for (final entry in _plan.assignments.entries) {
+      for (final a in entry.value) {
+        if (a.reserveId == null) continue;
+        (byReserve[a.reserveId!] ??= []).add(_ReserveJob(obiegId: entry.key, startT: a.startT, endT: a.endT));
+      }
+    }
+    final result = byReserve.entries.map((e) {
+      final jobs = [...e.value]..sort((a, b) => a.startT.compareTo(b.startT));
+      final name = _reserves.where((r) => r.id == e.key).firstOrNull?.name ?? '?';
+      return _ReserveSummary(name: name, jobs: jobs);
+    }).toList()
+      ..sort((a, b) => a.jobs.first.startT.compareTo(b.jobs.first.startT));
+    return result;
+  }
+
   Future<void> _pickDate() async {
     final picked = await showDatePicker(
       context: context,
@@ -272,21 +292,44 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
                 Expanded(
                   child: _obiegi.isEmpty
                       ? const Center(child: Text('Brak obiegów dla wybranego dnia'))
-                      : GridView.builder(
-                          padding: const EdgeInsets.all(6),
-                          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                            maxCrossAxisExtent: 108,
-                            mainAxisSpacing: 4,
-                            crossAxisSpacing: 4,
-                            childAspectRatio: 0.85,
-                          ),
-                          itemCount: _obiegi.length,
-                          itemBuilder: (context, index) => _ObiegTile(
-                            obieg: _obiegi[index],
-                            assignments: _plan.assignments[_obiegi[index].id] ?? const [],
-                            reserves: _reserves,
-                            onTap: () => _editAssignment(_obiegi[index]),
-                          ),
+                      : CustomScrollView(
+                          slivers: [
+                            SliverPadding(
+                              padding: const EdgeInsets.all(6),
+                              sliver: SliverGrid(
+                                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                                  maxCrossAxisExtent: 108,
+                                  mainAxisSpacing: 4,
+                                  crossAxisSpacing: 4,
+                                  childAspectRatio: 0.85,
+                                ),
+                                delegate: SliverChildBuilderDelegate(
+                                  (context, index) => _ObiegTile(
+                                    obieg: _obiegi[index],
+                                    assignments: _plan.assignments[_obiegi[index].id] ?? const [],
+                                    reserves: _reserves,
+                                    onTap: () => _editAssignment(_obiegi[index]),
+                                  ),
+                                  childCount: _obiegi.length,
+                                ),
+                              ),
+                            ),
+                            if (_reserveSummaries.isNotEmpty) ...[
+                              const SliverToBoxAdapter(
+                                child: Padding(
+                                  padding: EdgeInsets.fromLTRB(12, 4, 12, 4),
+                                  child: Text('Podział na maszynistów', style: TextStyle(fontWeight: FontWeight.bold)),
+                                ),
+                              ),
+                              SliverList(
+                                delegate: SliverChildBuilderDelegate(
+                                  (context, index) => _ReserveSummaryCard(summary: _reserveSummaries[index]),
+                                  childCount: _reserveSummaries.length,
+                                ),
+                              ),
+                              const SliverToBoxAdapter(child: SizedBox(height: 80)),
+                            ],
+                          ],
                         ),
                 ),
               ],
@@ -463,6 +506,49 @@ class _ObiegTile extends StatelessWidget {
                 const Positioned(top: 0, right: 0, child: Text('⚠', style: TextStyle(fontSize: 9))),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ReserveJob {
+  final String obiegId;
+  final int startT;
+  final int endT;
+  const _ReserveJob({required this.obiegId, required this.startT, required this.endT});
+}
+
+/// Plan jednego rezerwowego — jego przerwy, już posortowane chronologicznie
+/// (patrz `_reserveSummaries`).
+class _ReserveSummary {
+  final String name;
+  final List<_ReserveJob> jobs;
+  const _ReserveSummary({required this.name, required this.jobs});
+}
+
+/// Karta jednego rezerwowego w sekcji "Podział na maszynistów" — imię,
+/// potem każdy obieg z godziną startu i zakończenia jego przerwy.
+class _ReserveSummaryCard extends StatelessWidget {
+  final _ReserveSummary summary;
+  const _ReserveSummaryCard({required this.summary});
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(summary.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+            const SizedBox(height: 3),
+            Text(
+              summary.jobs.map((j) => '${j.obiegId} (${hhmm(j.startT)}–${hhmm(j.endT)})').join(', '),
+              style: const TextStyle(fontSize: 12),
+            ),
+          ],
         ),
       ),
     );
