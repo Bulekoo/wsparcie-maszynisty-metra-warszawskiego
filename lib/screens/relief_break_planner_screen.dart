@@ -365,23 +365,45 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
   int get _assignedCount => _obiegi.where((o) => (_plan.assignments[o.id] ?? []).any((a) => a.reserveId != null)).length;
 
   /// Plan pogrupowany per rezerwowy zamiast per obieg — jedna karta na
-  /// osobę, jej przerwy posortowane chronologicznie, karty posortowane po
-  /// starcie NAJWCZEŚNIEJSZEJ przerwy danej osoby (na życzenie).
+  /// osobę, jej przerwy posortowane chronologicznie; karty pogrupowane wg
+  /// stacji (rezerwowy podmienia tylko na swojej, R14 — jedna stacja na
+  /// osobę), a w obrębie stacji posortowane po starcie NAJWCZEŚNIEJSZEJ
+  /// przerwy danej osoby (na życzenie).
   List<_ReserveSummary> get _reserveSummaries {
     final byReserve = <String, List<_ReserveJob>>{};
     for (final entry in _plan.assignments.entries) {
       for (final a in entry.value) {
         if (a.reserveId == null) continue;
-        (byReserve[a.reserveId!] ??= []).add(_ReserveJob(obiegId: entry.key, startT: a.startT, endT: a.endT));
+        (byReserve[a.reserveId!] ??= [])
+            .add(_ReserveJob(obiegId: entry.key, startT: a.startT, endT: a.endT, station: a.station, dir: a.dir));
       }
     }
     final result = byReserve.entries.map((e) {
       final jobs = [...e.value]..sort((a, b) => a.startT.compareTo(b.startT));
-      final name = _reserves.where((r) => r.id == e.key).firstOrNull?.name ?? '?';
-      return _ReserveSummary(name: name, jobs: jobs);
+      final reserve = _reserves.where((r) => r.id == e.key).firstOrNull;
+      return _ReserveSummary(name: reserve?.name ?? '?', station: reserve?.station ?? jobs.first.station, jobs: jobs);
     }).toList()
-      ..sort((a, b) => a.jobs.first.startT.compareTo(b.jobs.first.startT));
+      ..sort((a, b) {
+        final byStation = a.station.index.compareTo(b.station.index);
+        if (byStation != 0) return byStation;
+        return a.jobs.first.startT.compareTo(b.jobs.first.startT);
+      });
     return result;
+  }
+
+  /// Spłaszczona wersja [_reserveSummaries] do renderowania w `SliverList`:
+  /// nagłówek stacji (`BreakStation`) przed każdą grupą, potem jej karty.
+  List<Object> get _reserveSummaryRows {
+    final rows = <Object>[];
+    BreakStation? lastStation;
+    for (final summary in _reserveSummaries) {
+      if (summary.station != lastStation) {
+        rows.add(summary.station);
+        lastStation = summary.station;
+      }
+      rows.add(summary);
+    }
+    return rows;
   }
 
   Future<void> _pickDate() async {
@@ -533,8 +555,20 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
                               ),
                               SliverList(
                                 delegate: SliverChildBuilderDelegate(
-                                  (context, index) => _ReserveSummaryCard(summary: _reserveSummaries[index]),
-                                  childCount: _reserveSummaries.length,
+                                  (context, index) {
+                                    final item = _reserveSummaryRows[index];
+                                    if (item is BreakStation) {
+                                      return Padding(
+                                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+                                        child: Text(
+                                          '${item.code} ${kStations[item]!.name}',
+                                          style: TextStyle(fontWeight: FontWeight.bold, color: Colors.grey.shade600),
+                                        ),
+                                      );
+                                    }
+                                    return _ReserveSummaryCard(summary: item as _ReserveSummary);
+                                  },
+                                  childCount: _reserveSummaryRows.length,
                                 ),
                               ),
                               const SliverToBoxAdapter(child: SizedBox(height: 80)),
@@ -749,19 +783,30 @@ class _ReserveJob {
   final String obiegId;
   final int startT;
   final int endT;
-  const _ReserveJob({required this.obiegId, required this.startT, required this.endT});
+  final BreakStation station;
+  final ReliefDir dir;
+  const _ReserveJob({
+    required this.obiegId,
+    required this.startT,
+    required this.endT,
+    required this.station,
+    required this.dir,
+  });
 }
 
 /// Plan jednego rezerwowego — jego przerwy, już posortowane chronologicznie
-/// (patrz `_reserveSummaries`).
+/// (patrz `_reserveSummaries`); [station] to jego macierzysta stacja
+/// podmienna (R14 — jedna na osobę), używana do grupowania kart.
 class _ReserveSummary {
   final String name;
+  final BreakStation station;
   final List<_ReserveJob> jobs;
-  const _ReserveSummary({required this.name, required this.jobs});
+  const _ReserveSummary({required this.name, required this.station, required this.jobs});
 }
 
 /// Karta jednego rezerwowego w sekcji "Podział na maszynistów" — imię,
-/// potem każdy obieg z godziną startu i zakończenia jego przerwy.
+/// potem każdy obieg z godziną startu, zakończenia i kierunkiem (do Kabat /
+/// do Młocin) jego przerwy.
 class _ReserveSummaryCard extends StatelessWidget {
   final _ReserveSummary summary;
   const _ReserveSummaryCard({required this.summary});
@@ -778,7 +823,9 @@ class _ReserveSummaryCard extends StatelessWidget {
             Text(summary.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
             const SizedBox(height: 3),
             Text(
-              summary.jobs.map((j) => '${j.obiegId} (${hhmm(j.startT)}–${hhmm(j.endT)})').join(', '),
+              summary.jobs
+                  .map((j) => '${j.obiegId} (${hhmm(j.startT)}–${hhmm(j.endT)}, → ${j.dir.label})')
+                  .join(', '),
               style: const TextStyle(fontSize: 12),
             ),
           ],
