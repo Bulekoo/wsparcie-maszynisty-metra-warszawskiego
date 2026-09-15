@@ -264,12 +264,18 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
                 Expanded(
                   child: _obiegi.isEmpty
                       ? const Center(child: Text('Brak obiegów dla wybranego dnia'))
-                      : ListView.builder(
+                      : GridView.builder(
+                          padding: const EdgeInsets.all(6),
+                          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                            maxCrossAxisExtent: 84,
+                            mainAxisSpacing: 4,
+                            crossAxisSpacing: 4,
+                            childAspectRatio: 1,
+                          ),
                           itemCount: _obiegi.length,
-                          itemBuilder: (context, index) => _ObiegCard(
+                          itemBuilder: (context, index) => _ObiegTile(
                             obieg: _obiegi[index],
                             assignments: _plan.assignments[_obiegi[index].id] ?? const [],
-                            reserves: _reserves,
                             onTap: () => _editAssignment(_obiegi[index]),
                           ),
                         ),
@@ -353,72 +359,71 @@ extension _FirstOrNullIterable<T> on Iterable<T> {
   T? get firstOrNull => isEmpty ? null : first;
 }
 
-class _ObiegCard extends StatelessWidget {
+/// Jeden mały kwadrat siatki obiegów — pełne szczegóły (stacja/rezerwowy/
+/// czas każdej przerwy) są w arkuszu edycji po dotknięciu ([_AssignmentEditSheet]),
+/// tu tylko status na pierwszy rzut oka, żeby zmieścić cały dzień bez
+/// przewijania (siatka zamiast listy, na życzenie).
+class _ObiegTile extends StatelessWidget {
   final ReliefObieg obieg;
   final List<BreakAssignment> assignments;
-  final List<Reserve> reserves;
   final VoidCallback onTap;
 
-  const _ObiegCard({
+  const _ObiegTile({
     required this.obieg,
     required this.assignments,
-    required this.reserves,
     required this.onTap,
   });
 
-  String _reserveName(String? id) {
-    if (id == null) return '';
-    final r = reserves.where((r) => r.id == id).firstOrNull;
-    return r?.name ?? '?';
-  }
-
   @override
   Widget build(BuildContext context) {
-    final loopsLabel = obieg.loops.isFinite ? obieg.loops.toStringAsFixed(1) : 'cała zm.';
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    final hasBrak = assignments.any((a) => a.reserveId == null);
+    final hasManual = assignments.any((a) => a.manual);
+    final hasCrossTrack = assignments.any((a) => a.crossTrack);
+
+    final Color bg;
+    final Color fg;
+    if (assignments.isEmpty) {
+      bg = Theme.of(context).colorScheme.surfaceContainerHighest;
+      fg = Theme.of(context).colorScheme.onSurfaceVariant;
+    } else if (hasBrak) {
+      bg = Colors.red.withValues(alpha: 0.18);
+      fg = Colors.red.shade800;
+    } else {
+      bg = Colors.green.withValues(alpha: 0.18);
+      fg = Colors.green.shade800;
+    }
+
+    final subtitle = assignments.isEmpty
+        ? (obieg.loops.isFinite ? '🔁${obieg.loops.toStringAsFixed(1)}' : '🔁∞')
+        : hhmm(assignments.first.startT) + (assignments.length > 1 ? ' +${assignments.length - 1}' : '');
+
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(8),
       child: InkWell(
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          decoration: hasManual
+              ? BoxDecoration(borderRadius: BorderRadius.circular(8), border: Border.all(color: fg, width: 1.5))
+              : null,
+          padding: const EdgeInsets.all(2),
+          child: Stack(
             children: [
-              SizedBox(
-                width: 52,
+              Center(
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(obieg.id, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                    Text('🔁$loopsLabel', style: const TextStyle(fontSize: 9, color: Colors.grey)),
+                    Text(
+                      obieg.id,
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: fg),
+                    ),
+                    Text(subtitle, style: TextStyle(fontSize: 9, color: fg)),
                   ],
                 ),
               ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: assignments.isEmpty
-                    ? const Text('— brak —', style: TextStyle(color: Colors.grey, fontSize: 11))
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: assignments.map((a) {
-                          final unassigned = a.reserveId == null;
-                          return Text(
-                            unassigned
-                                ? 'BRAK — sugerowane: ${a.station.code} ${hhmm(a.startT)} ${a.kind.label}'
-                                : '${a.station.code} ${hhmm(a.startT)} ${a.kind.label} (${a.durationMin}′) → '
-                                    '${_reserveName(a.reserveId)}${a.crossTrack ? ' ⚠' : ''}',
-                            style: TextStyle(
-                              fontSize: 11,
-                              height: 1.3,
-                              color: unassigned ? Colors.red : null,
-                              fontWeight: a.manual ? FontWeight.w600 : null,
-                            ),
-                          );
-                        }).toList(),
-                      ),
-              ),
-              const Icon(Icons.edit, size: 14, color: Colors.grey),
+              if (hasCrossTrack)
+                const Positioned(top: 0, right: 0, child: Text('⚠', style: TextStyle(fontSize: 9))),
             ],
           ),
         ),
