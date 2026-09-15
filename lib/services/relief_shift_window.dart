@@ -125,3 +125,20 @@ int? firstEventAfterGap(List<StationEvent> events, {int minGapSec = 3600, requir
   }
   return null;
 }
+
+/// Ostatnie zdarzenie obiegu z t ≤ [t] — czyli "gdzie ten obieg jest w
+/// obrębie TEGO okna", w odróżnieniu od [ReliefObieg.lastT] (bezwzględny
+/// koniec CAŁEGO dnia obiegu). Kluczowe dla obiegów szczytowych jeżdżących
+/// dwoma turami (rano i wieczorem, z długą luką w środku dnia) — na
+/// 1. zmianie interesuje nas koniec PORANNEJ tury, nie wieczornej, mimo że
+/// to wieczorna jest `lastT`. Współdzielone między adapterem rozkładu
+/// (throughShift/koła, patrz `relief_schedule_adapter.dart`) i ekranem
+/// generatora (wyświetlany "zjazd wg rozkładu" dla wolnych maszynistów ze
+/// szczytów).
+int? lastEventAtOrBefore(List<StationEvent> events, int t) {
+  int? last;
+  for (final e in events) {
+    if (e.t <= t) last = e.t;
+  }
+  return last;
+}

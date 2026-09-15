@@ -129,7 +129,7 @@ class ReliefScheduleAdapter {
     // się blisko końca dnia obiegu) wynik się nie zmienia; dla 1. zmiany
     // (kończy się w ŚRODKU dnia) porównywanie z bezwzględnym końcem dnia
     // fałszywie oznaczałoby prawie każdy całodobowy obieg jako throughShift.
-    final lastInWindow = _lastEventAtOrBefore(events, window.end);
+    final lastInWindow = lastEventAtOrBefore(events, window.end);
     final throughShift = lastInWindow != null && lastInWindow >= window.reliefOnLine;
 
     final loops = _countLoops(events, lapSec, shiftEntryT, lastT, window, throughShift);
@@ -150,14 +150,6 @@ class ReliefScheduleAdapter {
       shiftEntryT: shiftEntryT,
       cleaning: cleaning,
     );
-  }
-
-  int? _lastEventAtOrBefore(List<StationEvent> ev, int t) {
-    int? last;
-    for (final e in ev) {
-      if (e.t <= t) last = e.t;
-    }
-    return last;
   }
 
   /// Wejście na wybraną zmianę (sekundy od północy) — prawdziwy punkt

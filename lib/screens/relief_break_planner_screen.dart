@@ -3,9 +3,11 @@ import 'package:intl/intl.dart';
 
 import '../data/repositories/schedule_repository.dart';
 import '../data/repositories/shift_repository.dart';
+import '../models/crew_roster.dart';
 import '../models/day_type.dart';
 import '../models/relief_break.dart';
 import '../models/relief_roster.dart';
+import '../services/crew_roster_sync_service.dart';
 import '../services/relief_delay_estimate.dart';
 import '../services/relief_engine.dart';
 import '../services/relief_roster_reserve_adapter.dart';
@@ -14,6 +16,32 @@ import '../services/relief_schedule_adapter.dart';
 import '../services/relief_shift_window.dart';
 import '../services/relief_stations.dart';
 import 'duty_roster_screen.dart';
+
+/// Numeryczna część numeru obiegu (np. "S25" → 25, "D14" → 14, "7" → 7) —
+/// zgodna z numeracją drużyn na Płachcie (`arabicNumberForTeamId`), gdzie
+/// pozycja n na liście drużyn ZAWSZE odpowiada temu numerowi, niezależnie od
+/// litery prefiksu (drużyna "XXIII D23" ma numer 23, obieg w rozkładzie dla
+/// tej samej drużyny bywa oznaczony "S23" — różne litery, ten sam numer).
+int? _obiegArabicNumber(String obiegId) {
+  final m = RegExp(r'\d+').firstMatch(obiegId);
+  return m == null ? null : int.tryParse(m.group(0)!);
+}
+
+/// Maszynista drużyny odpowiadającej temu obiegowi na danej zmianie, wg
+/// Płachty drużyn (nie manewrowej) — patrz [_obiegArabicNumber]. Pusty
+/// string, gdy Płachta nie ma jeszcze wpisanego nazwiska dla tej zmiany.
+String? _driverNameFromCrewRoster(CrewRoster? roster, String obiegId, int shift) {
+  if (roster == null) return null;
+  final n = _obiegArabicNumber(obiegId);
+  if (n == null) return null;
+  for (final team in roster.teams) {
+    if (arabicNumberForTeamId(team.id) != n) continue;
+    final assignment = shift == 1 ? team.shift1 : (shift == 2 ? team.shift2 : team.shift3);
+    final name = assignment.machinistName.trim();
+    return name.isEmpty ? null : name;
+  }
+  return null;
+}
 
 /// Generator przerw — natywny, dla 1. i 2. zmiany (M1). Zastępuje dawne
 /// "Przerwy (beta)"/"Przerwy (beta 2)": ten sam sprawdzony silnik
@@ -55,6 +83,7 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
   final _scheduleRepo = ScheduleRepository();
   final _adapter = ReliefScheduleAdapter();
   final _rosterSync = ReliefRosterSyncService();
+  final _crewRosterSync = CrewRosterSyncService();
   final _shiftRepo = ShiftRepository();
 
   int? _lineId;
@@ -65,6 +94,7 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
   List<String> _rosterWarnings = [];
   final Map<String, Reserve> _overrides = {};
   List<Reserve> _freedPeakDrivers = [];
+  CrewRoster? _crewRoster;
   ReliefPlan _plan = ReliefPlan.empty;
   bool _loading = true;
   bool _hasManualEdits = false;
@@ -102,9 +132,11 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
     final dateKey = DateFormat('yyyy-MM-dd').format(_date);
     final obiegiFuture = _adapter.buildObiegi(lineId: lineId, dayType: _dayType.code, window: _window);
     final rosterFuture = _rosterSync.get(line: _lineName, date: dateKey);
+    final crewRosterFuture = _crewRosterSync.get(line: _lineName, date: dateKey);
     final delayFuture = estimateLineDelayMinutes(_shiftRepo, lineName: _lineName);
     final obiegi = await obiegiFuture;
     final ReliefRoster? roster = await rosterFuture;
+    final crewRoster = await crewRosterFuture;
     final suggestedDelay = await delayFuture;
     final rosterResult = roster == null ? RosterReserveResult.empty : reservesFromRoster(roster, shift: _shift);
     if (!mounted) return;
@@ -114,6 +146,7 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
       _rosterWarnings = rosterResult.warnings;
       _overrides.clear();
       _freedPeakDrivers = [];
+      _crewRoster = crewRoster;
       _plan = ReliefPlan.empty;
       _hasManualEdits = false;
       _suggestedDelayMin = suggestedDelay;
@@ -217,6 +250,8 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
         obiegi: _obiegi,
         warnings: _rosterWarnings,
         shift: _shift,
+        window: _window,
+        crewRoster: _crewRoster,
         freedPeakDrivers: _freedPeakDrivers,
         onOpenPlachty: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const DutyRosterScreen())),
       ),
@@ -564,12 +599,30 @@ class _ReservesSheetResult {
   const _ReservesSheetResult({required this.overrides, required this.freedPeakDrivers});
 }
 
-/// Bufor na wyjazd na STP, wyłączenie pociągu i dojście do Kabat — TYLKO
-/// domyślny punkt startowy (patrz uwaga maszynisty: zjazd wg rozkładu nie
-/// jest tym samym co realna dostępność, a odstawienie bywa gdzie indziej niż
-/// rozkład sugeruje) — dalej w pełni edytowalny w [_FreedPeakDriverDialog],
-/// zwłaszcza gdy stacja docelowa to nie Kabaty (dodatkowy czas dojazdu).
-const int _stpExitBufferSec = 30 * 60;
+/// Wybór jednej z 5 stacji przerwowych M1 — jedyny krok potrzebny do
+/// zgłoszenia wolnego maszynisty ze szczytu (patrz `_markFreed`/
+/// `_repickStation`); [current] zaznacza dotychczasowy wybór ptaszkiem, gdy
+/// to zmiana stacji, nie pierwsze zgłoszenie.
+Future<BreakStation?> _pickStationDialog(BuildContext context, {BreakStation? current}) {
+  return showDialog<BreakStation>(
+    context: context,
+    builder: (context) => SimpleDialog(
+      title: const Text('Na którą stację?'),
+      children: BreakStation.values
+          .map((s) => SimpleDialogOption(
+                onPressed: () => Navigator.pop(context, s),
+                child: Row(
+                  children: [
+                    Icon(s == current ? Icons.check : null, size: 18),
+                    const SizedBox(width: 8),
+                    Text('${s.code} ${kStations[s]!.name}'),
+                  ],
+                ),
+              ))
+          .toList(),
+    ),
+  );
+}
 
 class _ReservesSheet extends StatefulWidget {
   final List<Reserve> baseReserves;
@@ -577,6 +630,8 @@ class _ReservesSheet extends StatefulWidget {
   final List<ReliefObieg> obiegi;
   final List<String> warnings;
   final int shift;
+  final BreakShiftWindow window;
+  final CrewRoster? crewRoster;
   final List<Reserve> freedPeakDrivers;
   final VoidCallback onOpenPlachty;
 
@@ -586,6 +641,8 @@ class _ReservesSheet extends StatefulWidget {
     required this.obiegi,
     required this.warnings,
     required this.shift,
+    required this.window,
+    required this.crewRoster,
     required this.freedPeakDrivers,
     required this.onOpenPlachty,
   });
@@ -631,41 +688,56 @@ class _ReservesSheetState extends State<_ReservesSheet> {
     setState(() => _overrides[base.id] = result);
   }
 
-  List<ReliefObieg> get _eligibleFinishedPeaks => widget.obiegi
-      .where((o) =>
-          o.type == ObiegType.s &&
-          !o.throughShift &&
-          o.loops.isFinite &&
-          !_freed.any((f) => f.id == 'freed:${o.id}'))
-      .toList();
+  /// Koniec TEJ tury (np. porannej, nie wieczornej — patrz [lastEventAtOrBefore])
+  /// w obrębie wybranej zmiany — NIE `obieg.lastT` (bezwzględny koniec całego
+  /// dnia), które dla obiegów jeżdżących dwiema turami (rano+wieczór,
+  /// typowe dla szczytów) pokazywałoby wieczorny zjazd nawet na 1. zmianie.
+  int _peakEndInWindow(ReliefObieg o) => lastEventAtOrBefore(o.events, widget.window.end) ?? o.lastT;
 
-  Future<void> _markFreed(ReliefObieg obieg) async {
-    final result = await showDialog<Reserve>(
-      context: context,
-      builder: (context) => _FreedPeakDriverDialog(obieg: obieg),
-    );
-    if (result == null) return;
-    setState(() => _freed.add(result));
+  List<ReliefObieg> get _eligibleFinishedPeaks {
+    final list = widget.obiegi
+        .where((o) =>
+            o.type == ObiegType.s &&
+            !o.throughShift &&
+            o.loops.isFinite &&
+            !_freed.any((f) => f.id == 'freed:${o.id}'))
+        .toList()
+      ..sort((a, b) => _peakEndInWindow(a).compareTo(_peakEndInWindow(b)));
+    return list;
   }
 
-  Future<void> _editFreed(Reserve existing) async {
-    final obiegId = existing.id.startsWith('freed:') ? existing.id.substring(6) : null;
-    final obieg = widget.obiegi.where((o) => o.id == obiegId).firstOrNull;
-    if (obieg == null) {
-      setState(() => _freed.removeWhere((f) => f.id == existing.id));
-      return;
-    }
-    final result = await showDialog<Reserve>(
-      context: context,
-      builder: (context) => _FreedPeakDriverDialog(obieg: obieg, existing: existing),
-    );
-    if (result == null) return;
+  /// Dokładnie dwa dotknięcia, nic więcej: dotknięcie obiegu = zgłoszenie
+  /// gotowości (maszynista właśnie wrócił i się zgłosił — patrz opis niżej),
+  /// wybór stacji na liście = gotowe. Imię z Płachty drużyn, "wolny od" =
+  /// teraz (moment zgłoszenia to i tak jedyny pewny sygnał, że realnie
+  /// skończył — nie licząc od rozkładu, patrz opis sekcji).
+  Future<void> _markFreed(ReliefObieg obieg) async {
+    final station = await _pickStationDialog(context);
+    if (station == null) return;
+    final name = _driverNameFromCrewRoster(widget.crewRoster, obieg.id, widget.shift) ?? 'Maszynista ${obieg.id}';
+    final now = TimeOfDay.now();
+    setState(() => _freed.add(Reserve(
+          id: 'freed:${obieg.id}',
+          name: name,
+          station: station,
+          maxJobs: 1,
+          availFrom: now.hour * 3600 + now.minute * 60,
+        )));
+  }
+
+  Future<void> _repickStation(Reserve existing) async {
+    final station = await _pickStationDialog(context, current: existing.station);
+    if (station == null) return;
     setState(() {
-      if (result.id == '_remove_') {
-        _freed.removeWhere((f) => f.id == existing.id);
-      } else {
-        final idx = _freed.indexWhere((f) => f.id == existing.id);
-        if (idx != -1) _freed[idx] = result;
+      final idx = _freed.indexWhere((f) => f.id == existing.id);
+      if (idx != -1) {
+        _freed[idx] = Reserve(
+          id: existing.id,
+          name: existing.name,
+          station: station,
+          maxJobs: 1,
+          availFrom: existing.availFrom,
+        );
       }
     });
   }
@@ -683,9 +755,8 @@ class _ReservesSheetState extends State<_ReservesSheet> {
         const Padding(
           padding: EdgeInsets.fromLTRB(16, 2, 16, 4),
           child: Text(
-            'Oznacz ręcznie, dopiero gdy wiadomo, że dany szczyt faktycznie się skończył — '
-            'zjazd wg rozkładu to nie to samo co realna dostępność (odstawienie bywa gdzie '
-            'indziej, dojście z STP do Kabat i ew. dalej trwa swoje).',
+            'Dotknij dopiero, gdy maszynista faktycznie wróci i się zgłosi jako wolny — '
+            'zjazd wg rozkładu to tylko orientacyjna podpowiedź kolejności, nie dowód, że już skończył.',
             style: TextStyle(fontSize: 11, color: Colors.grey),
           ),
         ),
@@ -695,17 +766,21 @@ class _ReservesSheetState extends State<_ReservesSheet> {
             leading: CircleAvatar(child: Text(r.station.code.substring(1))),
             title: Text(r.name),
             subtitle: Text('${kStations[r.station]!.name} · wolny od ${hhmm(r.availFrom ?? 0)}'),
-            trailing: const Icon(Icons.tune),
-            onTap: () => _editFreed(r),
+            trailing: IconButton(
+              icon: const Icon(Icons.delete_outline),
+              onPressed: () => setState(() => _freed.removeWhere((f) => f.id == r.id)),
+            ),
+            onTap: () => _repickStation(r),
           ),
         for (final o in eligible)
           ListTile(
             dense: true,
             leading: const Icon(Icons.directions_walk),
-            title: Text('${o.id} — zjazd wg rozkładu ${hhmm(o.lastT)}'),
+            title: Text(o.id),
+            subtitle: Text('koniec szczytu wg rozkładu ${hhmm(_peakEndInWindow(o))} (orientacyjnie)'),
             trailing: TextButton(
               onPressed: () => _markFreed(o),
-              child: const Text('Oznacz jako wolnego'),
+              child: const Text('Zgłosił się — wolny'),
             ),
           ),
         const Divider(height: 16),
@@ -778,120 +853,6 @@ class _ReservesSheetState extends State<_ReservesSheet> {
           ),
         ],
       ),
-    );
-  }
-}
-
-/// Oznaczenie maszynisty ze skończonego szczytu jako wolnego, na jedną
-/// przerwę (zawsze dokładnie jedną — [Reserve.maxJobs] = 1, nie dokłada się
-/// przy nadmiarze rezerw). Domyślne "wolny od" = zjazd wg rozkładu + 30 min
-/// (wyłączenie na STP, dojście do Kabat) — w pełni edytowalne, bo realny
-/// czas zależy od tego, gdzie skład faktycznie stanął i na którą stację
-/// maszynista ma dojść.
-class _FreedPeakDriverDialog extends StatefulWidget {
-  final ReliefObieg obieg;
-  final Reserve? existing;
-
-  const _FreedPeakDriverDialog({required this.obieg, this.existing});
-
-  @override
-  State<_FreedPeakDriverDialog> createState() => _FreedPeakDriverDialogState();
-}
-
-class _FreedPeakDriverDialogState extends State<_FreedPeakDriverDialog> {
-  late final TextEditingController _nameController;
-  late BreakStation _station;
-  late int _availFromSec;
-
-  @override
-  void initState() {
-    super.initState();
-    final e = widget.existing;
-    _nameController = TextEditingController(text: e?.name ?? '');
-    _station = e?.station ?? BreakStation.a1;
-    _availFromSec = e?.availFrom ?? (widget.obieg.lastT + _stpExitBufferSec);
-  }
-
-  @override
-  void dispose() {
-    _nameController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _pickTime() async {
-    final picked = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay(hour: (_availFromSec ~/ 3600) % 24, minute: (_availFromSec % 3600) ~/ 60),
-    );
-    if (picked == null) return;
-    setState(() => _availFromSec = picked.hour * 3600 + picked.minute * 60);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final defaultName = 'Maszynista ${widget.obieg.id}';
-    return AlertDialog(
-      title: Text('${widget.obieg.id} — wolny maszynista'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Zjazd wg rozkładu: ${hhmm(widget.obieg.lastT)}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _nameController,
-            decoration: InputDecoration(labelText: 'Imię i nazwisko (opcjonalnie)', hintText: defaultName),
-          ),
-          const SizedBox(height: 12),
-          DropdownButtonFormField<BreakStation>(
-            decoration: const InputDecoration(labelText: 'Stacja docelowa'),
-            initialValue: _station,
-            items: BreakStation.values
-                .map((s) => DropdownMenuItem(value: s, child: Text('${s.code} ${kStations[s]!.name}')))
-                .toList(),
-            onChanged: (s) => setState(() => _station = s!),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              const Text('Wolny od: '),
-              TextButton(onPressed: _pickTime, child: Text(hhmm(_availFromSec))),
-            ],
-          ),
-          if (_station != BreakStation.a1)
-            const Padding(
-              padding: EdgeInsets.only(top: 4),
-              child: Text(
-                'Stacja inna niż Kabaty — doliczony czas dojazdu, sprawdź "wolny od".',
-                style: TextStyle(fontSize: 11, color: Colors.orange),
-              ),
-            ),
-        ],
-      ),
-      actions: [
-        if (widget.existing != null)
-          TextButton(
-            onPressed: () => Navigator.pop(
-              context,
-              Reserve(id: '_remove_', name: '', station: _station),
-            ),
-            child: const Text('Usuń', style: TextStyle(color: Colors.red)),
-          ),
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Anuluj')),
-        FilledButton(
-          onPressed: () => Navigator.pop(
-            context,
-            Reserve(
-              id: 'freed:${widget.obieg.id}',
-              name: _nameController.text.trim().isEmpty ? defaultName : _nameController.text.trim(),
-              station: _station,
-              maxJobs: 1,
-              availFrom: _availFromSec,
-            ),
-          ),
-          child: const Text('Zapisz'),
-        ),
-      ],
     );
   }
 }

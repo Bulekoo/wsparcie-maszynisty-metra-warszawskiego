@@ -60,4 +60,20 @@ void main() {
       expect(firstEventAfterGap(events, anchorT: hms(4, 0)), isNull);
     });
   });
+
+  group('lastEventAtOrBefore', () {
+    test('zwraca ostatnie zdarzenie ≤ t, nie bezwzględnie ostatnie w liście', () {
+      // Obieg dwuturowy (rano + wieczór, typowe dla szczytów) — dla okna
+      // 1. zmiany (koniec 13:00) interesuje nas koniec PORANNEJ tury, nie
+      // wieczorny (bezwzględnie ostatni w liście). To dokładnie przypadek,
+      // który wcześniej pokazywał zjazd wieczorny na liście "wolnych
+      // maszynistów ze szczytów" nawet na 1. zmianie.
+      final events = [_ev(hms(6, 0)), _ev(hms(9, 0)), _ev(hms(19, 0)), _ev(hms(21, 0))];
+      expect(lastEventAtOrBefore(events, hms(13, 0)), hms(9, 0));
+    });
+    test('zwraca null, gdy żadne zdarzenie nie mieści się w progu', () {
+      final events = [_ev(hms(14, 0))];
+      expect(lastEventAtOrBefore(events, hms(13, 0)), isNull);
+    });
+  });
 }
