@@ -110,6 +110,31 @@ void main() {
     expect(loadEq, lessThanOrEqualTo(kMaxReserveLoadEq + 1e-6));
   });
 
+  test('maxJobs=1 na stacji oferującej połówkę (ułamkowe loadEq) nie jest przekraczane', () {
+    // Rozstawione (nie identyczne) godziny wjazdu — żeby sloty połówek
+    // poszczególnych obiegów nie pokrywały się w czasie.
+    //
+    // Uwaga: to test obronny dla `rebalanceStations`'s fillCandidates —
+    // filtr tam patrzył wyłącznie na loadEq < targetEq, nie na count < cap,
+    // więc teoretycznie mógł dołożyć drugą (ułamkową) przerwę rezerwowemu
+    // ograniczonemu do jednej. Dopisana tu prosta poprawka (`relief_engine.dart`,
+    // `rebalanceStations`) to zamyka. NIE udało mi się jednak w praktyce
+    // skonstruować scenariusza, który bez tej poprawki faktycznie zawodzi —
+    // kolejność wyboru "fill" (malejąco po loadEq) i to, że optymalizator już
+    // respektuje count<cap na etapie pierwszego przydziału, zdają się w
+    // praktyce chronić przed tym niezależnie. Zostawiam test jako pilnowanie
+    // inwariantu na przyszłość, nie jako potwierdzony, odtwarzalny regres.
+    final obiegi = List.generate(6, (i) => _obieg('${i + 1}', entryT: entry2 + i * 3600, laps: 5));
+    final reserves = [
+      const Reserve(id: 'r1', name: 'Ograniczony', station: BreakStation.a11, maxJobs: 1),
+      const Reserve(id: 'r2', name: 'Zwykły A', station: BreakStation.a11),
+    ];
+    final forced = {for (final o in obiegi) o.id: BreakKind.polowka};
+    final plan = planBreaks(obiegi, reserves, opts: PlanOptions(window: window2, forcedKinds: forced));
+    final r1Jobs = plan.assignments.values.expand((l) => l).where((a) => a.reserveId == 'r1').length;
+    expect(r1Jobs, lessThanOrEqualTo(1));
+  });
+
   test('R17 — rezerwa ruchowa A1 (rolling) domyślnie ograniczona do 1 koła', () {
     final obiegi = List.generate(3, (i) => _obieg('${i + 1}', entryT: entry2, laps: 5));
     final reserves = [const Reserve(id: 'r1', name: 'Kopyt', station: BreakStation.a1, rolling: true)];

@@ -916,7 +916,15 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
       var guard = 0;
       while (moved && guard++ < 1000) {
         moved = false;
-        final fillCandidates = group.where((r) => r.loadEq + 1e-6 < targetEq(r)).toList()
+        // r.count < r.cap dopilnowuje twardego limitu LICZBY podmian (np.
+        // maxJobs=1) niezależnie od loadEq — bez tego reżim rebalansu (który
+        // patrzy tylko na loadEq) mógłby dołożyć DRUGĄ przerwę rezerwowemu
+        // ograniczonemu do jednej, jeśli jego pierwsza przerwa miała
+        // ułamkowe obciążenie (połówka/godzinka/szczeniak < 1.0) i loadEq
+        // formalnie nie osiągnęło jeszcze targetEq. R17 (rezerwa ruchowa A1)
+        // tego nie ujawniał, bo A1 oferuje wyłącznie całe (loadEq zawsze
+        // 1.0) — ujawnia się dopiero przy maxJobs=1 na innej stacji.
+        final fillCandidates = group.where((r) => r.loadEq + 1e-6 < targetEq(r) && r.count < r.cap).toList()
           ..sort((a, b) => b.loadEq.compareTo(a.loadEq));
         if (fillCandidates.isEmpty) break;
         final fill = fillCandidates.first;

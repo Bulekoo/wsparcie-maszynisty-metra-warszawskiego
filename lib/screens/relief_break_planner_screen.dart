@@ -64,6 +64,7 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
   List<Reserve> _baseReserves = [];
   List<String> _rosterWarnings = [];
   final Map<String, Reserve> _overrides = {};
+  List<Reserve> _freedPeakDrivers = [];
   ReliefPlan _plan = ReliefPlan.empty;
   bool _loading = true;
   bool _hasManualEdits = false;
@@ -73,7 +74,10 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
   BreakShiftWindow get _window => BreakShiftWindow.forShift(_shift);
   DayType get _dayType => DayTypeCode.fromDate(_date);
 
-  List<Reserve> get _reserves => _baseReserves.map((r) => _overrides[r.id] ?? r).toList();
+  List<Reserve> get _reserves => [
+        ..._baseReserves.map((r) => _overrides[r.id] ?? r),
+        ..._freedPeakDrivers,
+      ];
 
   List<ReliefObieg> get _delayedObiegi =>
       _delayMin == 0 ? _obiegi : _obiegi.map((o) => _shiftObieg(o, _delayMin * 60)).toList();
@@ -109,6 +113,7 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
       _baseReserves = rosterResult.reserves;
       _rosterWarnings = rosterResult.warnings;
       _overrides.clear();
+      _freedPeakDrivers = [];
       _plan = ReliefPlan.empty;
       _hasManualEdits = false;
       _suggestedDelayMin = suggestedDelay;
@@ -183,7 +188,7 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
   }
 
   Future<void> _manageReserves() async {
-    final updated = await showModalBottomSheet<Map<String, Reserve>>(
+    final result = await showModalBottomSheet<_ReservesSheetResult>(
       context: context,
       isScrollControlled: true,
       builder: (context) => _ReservesSheet(
@@ -191,14 +196,17 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
         overrides: _overrides,
         obiegi: _obiegi,
         warnings: _rosterWarnings,
+        shift: _shift,
+        freedPeakDrivers: _freedPeakDrivers,
         onOpenPlachty: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const DutyRosterScreen())),
       ),
     );
-    if (updated == null) return;
+    if (result == null) return;
     setState(() {
       _overrides
         ..clear()
-        ..addAll(updated);
+        ..addAll(result.overrides);
+      _freedPeakDrivers = result.freedPeakDrivers;
     });
   }
 
@@ -461,11 +469,29 @@ class _ObiegTile extends StatelessWidget {
   }
 }
 
+/// Zwracane przez [_ReservesSheet] po "Gotowe": ręczne nadpisania per
+/// rezerwowy z Płachty + zaktualizowana lista wolnych maszynistów ze
+/// szczytów (patrz [_ReservesSheetState._freed]).
+class _ReservesSheetResult {
+  final Map<String, Reserve> overrides;
+  final List<Reserve> freedPeakDrivers;
+  const _ReservesSheetResult({required this.overrides, required this.freedPeakDrivers});
+}
+
+/// Bufor na wyjazd na STP, wyłączenie pociągu i dojście do Kabat — TYLKO
+/// domyślny punkt startowy (patrz uwaga maszynisty: zjazd wg rozkładu nie
+/// jest tym samym co realna dostępność, a odstawienie bywa gdzie indziej niż
+/// rozkład sugeruje) — dalej w pełni edytowalny w [_FreedPeakDriverDialog],
+/// zwłaszcza gdy stacja docelowa to nie Kabaty (dodatkowy czas dojazdu).
+const int _stpExitBufferSec = 30 * 60;
+
 class _ReservesSheet extends StatefulWidget {
   final List<Reserve> baseReserves;
   final Map<String, Reserve> overrides;
   final List<ReliefObieg> obiegi;
   final List<String> warnings;
+  final int shift;
+  final List<Reserve> freedPeakDrivers;
   final VoidCallback onOpenPlachty;
 
   const _ReservesSheet({
@@ -473,6 +499,8 @@ class _ReservesSheet extends StatefulWidget {
     required this.overrides,
     required this.obiegi,
     required this.warnings,
+    required this.shift,
+    required this.freedPeakDrivers,
     required this.onOpenPlachty,
   });
 
@@ -482,11 +510,13 @@ class _ReservesSheet extends StatefulWidget {
 
 class _ReservesSheetState extends State<_ReservesSheet> {
   late Map<String, Reserve> _overrides;
+  late List<Reserve> _freed;
 
   @override
   void initState() {
     super.initState();
     _overrides = Map.of(widget.overrides);
+    _freed = List.of(widget.freedPeakDrivers);
   }
 
   Reserve _effective(Reserve base) => _overrides[base.id] ?? base;
@@ -515,6 +545,88 @@ class _ReservesSheetState extends State<_ReservesSheet> {
     setState(() => _overrides[base.id] = result);
   }
 
+  List<ReliefObieg> get _eligibleFinishedPeaks => widget.obiegi
+      .where((o) =>
+          o.type == ObiegType.s &&
+          !o.throughShift &&
+          o.loops.isFinite &&
+          !_freed.any((f) => f.id == 'freed:${o.id}'))
+      .toList();
+
+  Future<void> _markFreed(ReliefObieg obieg) async {
+    final result = await showDialog<Reserve>(
+      context: context,
+      builder: (context) => _FreedPeakDriverDialog(obieg: obieg),
+    );
+    if (result == null) return;
+    setState(() => _freed.add(result));
+  }
+
+  Future<void> _editFreed(Reserve existing) async {
+    final obiegId = existing.id.startsWith('freed:') ? existing.id.substring(6) : null;
+    final obieg = widget.obiegi.where((o) => o.id == obiegId).firstOrNull;
+    if (obieg == null) {
+      setState(() => _freed.removeWhere((f) => f.id == existing.id));
+      return;
+    }
+    final result = await showDialog<Reserve>(
+      context: context,
+      builder: (context) => _FreedPeakDriverDialog(obieg: obieg, existing: existing),
+    );
+    if (result == null) return;
+    setState(() {
+      if (result.id == '_remove_') {
+        _freed.removeWhere((f) => f.id == existing.id);
+      } else {
+        final idx = _freed.indexWhere((f) => f.id == existing.id);
+        if (idx != -1) _freed[idx] = result;
+      }
+    });
+  }
+
+  Widget _freedSection() {
+    final eligible = _eligibleFinishedPeaks;
+    if (_freed.isEmpty && eligible.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: Text('Wolni maszyniści ze szczytów', style: TextStyle(fontWeight: FontWeight.bold)),
+        ),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 2, 16, 4),
+          child: Text(
+            'Oznacz ręcznie, dopiero gdy wiadomo, że dany szczyt faktycznie się skończył — '
+            'zjazd wg rozkładu to nie to samo co realna dostępność (odstawienie bywa gdzie '
+            'indziej, dojście z STP do Kabat i ew. dalej trwa swoje).',
+            style: TextStyle(fontSize: 11, color: Colors.grey),
+          ),
+        ),
+        for (final r in _freed)
+          ListTile(
+            dense: true,
+            leading: CircleAvatar(child: Text(r.station.code.substring(1))),
+            title: Text(r.name),
+            subtitle: Text('${kStations[r.station]!.name} · wolny od ${hhmm(r.availFrom ?? 0)}'),
+            trailing: const Icon(Icons.tune),
+            onTap: () => _editFreed(r),
+          ),
+        for (final o in eligible)
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.directions_walk),
+            title: Text('${o.id} — zjazd wg rozkładu ${hhmm(o.lastT)}'),
+            trailing: TextButton(
+              onPressed: () => _markFreed(o),
+              child: const Text('Oznacz jako wolnego'),
+            ),
+          ),
+        const Divider(height: 16),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return DraggableScrollableSheet(
@@ -530,56 +642,170 @@ class _ReservesSheetState extends State<_ReservesSheet> {
               children: [
                 const Expanded(child: Text('Rezerwowi', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
                 FilledButton(
-                  onPressed: () => Navigator.pop(context, _overrides),
+                  onPressed: () => Navigator.pop(
+                    context,
+                    _ReservesSheetResult(overrides: _overrides, freedPeakDrivers: _freed),
+                  ),
                   child: const Text('Gotowe'),
                 ),
               ],
             ),
           ),
-          if (widget.baseReserves.isEmpty)
-            Expanded(
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 24),
-                      child: Text(
-                        'Brak rezerwowych na tej zmianie w Płachcie dla wybranego dnia.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: Colors.grey),
-                      ),
+          Expanded(
+            child: ListView(
+              controller: scrollController,
+              children: [
+                if (widget.shift == 1) _freedSection(),
+                if (widget.baseReserves.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                    child: Column(
+                      children: [
+                        const Text(
+                          'Brak rezerwowych na tej zmianie w Płachcie dla wybranego dnia.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.grey),
+                        ),
+                        const SizedBox(height: 12),
+                        OutlinedButton.icon(
+                          onPressed: widget.onOpenPlachty,
+                          icon: const Icon(Icons.groups),
+                          label: const Text('Otwórz Płachty'),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 12),
-                    OutlinedButton.icon(
-                      onPressed: widget.onOpenPlachty,
-                      icon: const Icon(Icons.groups),
-                      label: const Text('Otwórz Płachty'),
-                    ),
-                  ],
-                ),
-              ),
-            )
-          else
-            Expanded(
-              child: ListView.builder(
-                controller: scrollController,
-                itemCount: widget.baseReserves.length,
-                itemBuilder: (context, index) {
-                  final base = widget.baseReserves[index];
-                  final r = _effective(base);
-                  return ListTile(
-                    leading: CircleAvatar(child: Text(r.station.code.substring(1))),
-                    title: Text(r.name, style: TextStyle(color: r.blocked ? Colors.grey : null)),
-                    subtitle: Text(_summary(r)),
-                    trailing: const Icon(Icons.tune),
-                    onTap: () => _edit(base),
-                  );
-                },
+                  )
+                else
+                  for (final base in widget.baseReserves)
+                    Builder(builder: (context) {
+                      final r = _effective(base);
+                      return ListTile(
+                        leading: CircleAvatar(child: Text(r.station.code.substring(1))),
+                        title: Text(r.name, style: TextStyle(color: r.blocked ? Colors.grey : null)),
+                        subtitle: Text(_summary(r)),
+                        trailing: const Icon(Icons.tune),
+                        onTap: () => _edit(base),
+                      );
+                    }),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Oznaczenie maszynisty ze skończonego szczytu jako wolnego, na jedną
+/// przerwę (zawsze dokładnie jedną — [Reserve.maxJobs] = 1, nie dokłada się
+/// przy nadmiarze rezerw). Domyślne "wolny od" = zjazd wg rozkładu + 30 min
+/// (wyłączenie na STP, dojście do Kabat) — w pełni edytowalne, bo realny
+/// czas zależy od tego, gdzie skład faktycznie stanął i na którą stację
+/// maszynista ma dojść.
+class _FreedPeakDriverDialog extends StatefulWidget {
+  final ReliefObieg obieg;
+  final Reserve? existing;
+
+  const _FreedPeakDriverDialog({required this.obieg, this.existing});
+
+  @override
+  State<_FreedPeakDriverDialog> createState() => _FreedPeakDriverDialogState();
+}
+
+class _FreedPeakDriverDialogState extends State<_FreedPeakDriverDialog> {
+  late final TextEditingController _nameController;
+  late BreakStation _station;
+  late int _availFromSec;
+
+  @override
+  void initState() {
+    super.initState();
+    final e = widget.existing;
+    _nameController = TextEditingController(text: e?.name ?? '');
+    _station = e?.station ?? BreakStation.a1;
+    _availFromSec = e?.availFrom ?? (widget.obieg.lastT + _stpExitBufferSec);
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickTime() async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay(hour: (_availFromSec ~/ 3600) % 24, minute: (_availFromSec % 3600) ~/ 60),
+    );
+    if (picked == null) return;
+    setState(() => _availFromSec = picked.hour * 3600 + picked.minute * 60);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final defaultName = 'Maszynista ${widget.obieg.id}';
+    return AlertDialog(
+      title: Text('${widget.obieg.id} — wolny maszynista'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Zjazd wg rozkładu: ${hhmm(widget.obieg.lastT)}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _nameController,
+            decoration: InputDecoration(labelText: 'Imię i nazwisko (opcjonalnie)', hintText: defaultName),
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<BreakStation>(
+            decoration: const InputDecoration(labelText: 'Stacja docelowa'),
+            initialValue: _station,
+            items: BreakStation.values
+                .map((s) => DropdownMenuItem(value: s, child: Text('${s.code} ${kStations[s]!.name}')))
+                .toList(),
+            onChanged: (s) => setState(() => _station = s!),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              const Text('Wolny od: '),
+              TextButton(onPressed: _pickTime, child: Text(hhmm(_availFromSec))),
+            ],
+          ),
+          if (_station != BreakStation.a1)
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text(
+                'Stacja inna niż Kabaty — doliczony czas dojazdu, sprawdź "wolny od".',
+                style: TextStyle(fontSize: 11, color: Colors.orange),
               ),
             ),
         ],
       ),
+      actions: [
+        if (widget.existing != null)
+          TextButton(
+            onPressed: () => Navigator.pop(
+              context,
+              Reserve(id: '_remove_', name: '', station: _station),
+            ),
+            child: const Text('Usuń', style: TextStyle(color: Colors.red)),
+          ),
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Anuluj')),
+        FilledButton(
+          onPressed: () => Navigator.pop(
+            context,
+            Reserve(
+              id: 'freed:${widget.obieg.id}',
+              name: _nameController.text.trim().isEmpty ? defaultName : _nameController.text.trim(),
+              station: _station,
+              maxJobs: 1,
+              availFrom: _availFromSec,
+            ),
+          ),
+          child: const Text('Zapisz'),
+        ),
+      ],
     );
   }
 }
