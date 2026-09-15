@@ -118,21 +118,22 @@ class ReliefObieg {
   final int lastT;
   final int seqOrder;
 
-  /// Liczba kół 2. zmiany (wjazd → zjazd) — mało kół = szczyt, kandydat na
-  /// połówkę. `double.infinity` dla obiegów przechodzących z 1. zmiany
-  /// (pracują całą 2. zmianę → zawsze cała).
+  /// Liczba kół W OBRĘBIE OKNA WYBRANEJ ZMIANY (wjazd → zjazd/koniec okna) —
+  /// mało kół = szczyt, kandydat na połówkę. `double.infinity` dla obiegów
+  /// przechodzących ciągiem przez całe okno (pracują całą zmianę → zawsze
+  /// cała).
   final double loops;
 
   /// Czas jednego koła (mediana, w sekundach) — podstawa liczenia [loops].
   final int lapSec;
 
-  /// Obieg jedzie ciągiem przez zmianę (brak postoju w środku dnia) —
-  /// przechodzi z 1. zmiany, więc kół nie liczymy — z definicji dostaje całą.
+  /// Obieg jedzie ciągiem przez całe okno wybranej zmiany (brak postoju
+  /// w środku) — kół nie liczymy, z definicji dostaje całą.
   final bool throughShift;
 
-  /// Realny start maszynisty 2. zmiany (sekundy od północy) — podstawa R3
-  /// (max 6h ciągłej pracy: 1. przerwa najpóźniej start+6h).
-  final int entry2nd;
+  /// Realny start maszynisty NA WYBRANEJ ZMIANIE (sekundy od północy) —
+  /// podstawa R3 (max 6h ciągłej pracy: 1. przerwa najpóźniej start+6h).
+  final int shiftEntryT;
 
   /// Pociąg idzie na sprzątanie/odstawienie po zjeździe (nie zwykły zjazd na
   /// STP) — wykryte z notatek rozkładu; dotyczy tylko obiegów S/D.
@@ -148,7 +149,7 @@ class ReliefObieg {
     required this.loops,
     required this.lapSec,
     required this.throughShift,
-    required this.entry2nd,
+    required this.shiftEntryT,
     this.cleaning = false,
   });
 }

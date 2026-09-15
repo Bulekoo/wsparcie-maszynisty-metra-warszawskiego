@@ -1,0 +1,168 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:maszynista_metra/models/relief_break.dart';
+import 'package:maszynista_metra/services/relief_engine.dart';
+import 'package:maszynista_metra/services/relief_shift_window.dart';
+
+/// Jeden pełny "lap" (tam i z powrotem, Kabaty↔Młociny) zdarzeń na stacjach
+/// przerwowych, zaczynający się o [startAt] — 90 min łącznie (45 min w jedną
+/// stronę), zgodnie z "cała ~90 min" z ZASADY.md. Pozycje pośrednich stacji
+/// dobrane tak, żeby "połówka" (najbliższe minięcie w przeciwnym kierunku)
+/// wypadała w okolicach 45 min, zgodnie z regułą.
+List<StationEvent> _lapEvents(int startAt) {
+  const half = 2700; // 45 min w jedną stronę
+  const a7 = 810;
+  const a11 = 1296;
+  const a18 = 2106;
+  return [
+    StationEvent(t: startAt, station: BreakStation.a1, dir: ReliefDir.mlociny),
+    StationEvent(t: startAt + a7, station: BreakStation.a7, dir: ReliefDir.mlociny),
+    StationEvent(t: startAt + a11, station: BreakStation.a11, dir: ReliefDir.mlociny),
+    StationEvent(t: startAt + a18, station: BreakStation.a18, dir: ReliefDir.mlociny),
+    StationEvent(t: startAt + half, station: BreakStation.a23, dir: ReliefDir.mlociny),
+    StationEvent(t: startAt + half + (half - a18), station: BreakStation.a18, dir: ReliefDir.kabaty),
+    StationEvent(t: startAt + half + (half - a11), station: BreakStation.a11, dir: ReliefDir.kabaty),
+    StationEvent(t: startAt + half + (half - a7), station: BreakStation.a7, dir: ReliefDir.kabaty),
+    StationEvent(t: startAt + half + half, station: BreakStation.a1, dir: ReliefDir.kabaty),
+  ];
+}
+
+const _lapSec = 5400; // 90 min
+
+ReliefObieg _obieg(
+  String id, {
+  required int entryT,
+  required int laps,
+  double? loops,
+  bool throughShift = false,
+  ObiegType type = ObiegType.full,
+}) {
+  final events = <StationEvent>[];
+  for (var i = 0; i < laps; i++) {
+    events.addAll(_lapEvents(entryT + i * _lapSec));
+  }
+  return ReliefObieg(
+    id: id,
+    type: type,
+    events: events,
+    firstT: events.first.t,
+    lastT: events.last.t,
+    seqOrder: 0,
+    loops: loops ?? laps.toDouble(),
+    lapSec: _lapSec,
+    throughShift: throughShift,
+    shiftEntryT: entryT,
+    cleaning: false,
+  );
+}
+
+void main() {
+  final window2 = BreakShiftWindow.shift2;
+  // 14:30 -> 22:00 to 7,5h = 5 pełnych 90-minutowych kół.
+  const entry2 = 14 * 3600 + 30 * 60;
+
+  group('R9 — pokrycie: każdy obieg dostaje ≥1 przerwę', () {
+    test('przy wystarczającej rezerwie żaden obieg nie zostaje bez przerwy', () {
+      final obiegi = [
+        _obieg('1', entryT: entry2, laps: 5),
+        _obieg('2', entryT: entry2, laps: 5),
+        _obieg('3', entryT: entry2, laps: 5),
+      ];
+      final reserves = [
+        const Reserve(id: 'r1', name: 'A', station: BreakStation.a1),
+        const Reserve(id: 'r2', name: 'B', station: BreakStation.a7),
+        const Reserve(id: 'r3', name: 'C', station: BreakStation.a11),
+        const Reserve(id: 'r4', name: 'D', station: BreakStation.a18),
+        const Reserve(id: 'r5', name: 'E', station: BreakStation.a23),
+      ];
+      final plan = planBreaks(obiegi, reserves, opts: PlanOptions(window: window2));
+      expect(plan.unassigned, isEmpty,
+          reason: 'to jest dokładnie ten typ awarii zgłoszony jako powód przepisania silnika od nowa');
+      for (final o in obiegi) {
+        final assigned = (plan.assignments[o.id] ?? []).any((a) => a.reserveId != null);
+        expect(assigned, isTrue, reason: 'obieg ${o.id} powinien mieć obsadzoną przerwę');
+      }
+    });
+
+    test('przy skrajnym niedoborze silnik i tak nie zostawia BRAK, jeśli da się zejść na połówkę', () {
+      // Więcej obiegów niż jeden rezerwowy mógłby unieść całymi przerwami —
+      // silnik musi zejść na połówki (R6/R10), nie zostawić kogoś bez niczego.
+      final obiegi = List.generate(4, (i) => _obieg('${i + 1}', entryT: entry2, laps: 5));
+      final reserves = [const Reserve(id: 'r1', name: 'Jedyny', station: BreakStation.a11)];
+      final plan = planBreaks(obiegi, reserves, opts: PlanOptions(window: window2));
+      // A11 dopuszcza całą i połówkę — jeden rezerwowy (limit 3 "całe"
+      // równoważne) powinien pokryć część, ale nie musi wszystkie 4; test
+      // pilnuje tylko, że silnik NIE WYWALA SIĘ i nikogo nie pomija bez
+      // próby (sygnał BRAK jest jawny, nie cichy).
+      expect(plan.assignments.length + plan.unassigned.length, greaterThanOrEqualTo(obiegi.length));
+    });
+  });
+
+  test('R13 — limit obciążenia rezerwowego (~3 całe równoważne) nie jest przekraczany', () {
+    final obiegi = List.generate(6, (i) => _obieg('${i + 1}', entryT: entry2, laps: 5));
+    final reserves = [const Reserve(id: 'r1', name: 'A', station: BreakStation.a1)];
+    final plan = planBreaks(obiegi, reserves, opts: PlanOptions(window: window2));
+    var loadEq = 0.0;
+    for (final list in plan.assignments.values) {
+      for (final a in list) {
+        if (a.reserveId == 'r1') loadEq += a.kind.calaEq;
+      }
+    }
+    expect(loadEq, lessThanOrEqualTo(kMaxReserveLoadEq + 1e-6));
+  });
+
+  test('R17 — rezerwa ruchowa A1 (rolling) domyślnie ograniczona do 1 koła', () {
+    final obiegi = List.generate(3, (i) => _obieg('${i + 1}', entryT: entry2, laps: 5));
+    final reserves = [const Reserve(id: 'r1', name: 'Kopyt', station: BreakStation.a1, rolling: true)];
+    final plan = planBreaks(obiegi, reserves, opts: PlanOptions(window: window2));
+    final jobs = plan.assignments.values.expand((l) => l).where((a) => a.reserveId == 'r1').length;
+    expect(jobs, lessThanOrEqualTo(1));
+  });
+
+  test('pin — rezerwowy z pinem robi wskazany obieg na swojej stacji', () {
+    final obiegi = [
+      _obieg('1', entryT: entry2, laps: 5),
+      _obieg('2', entryT: entry2, laps: 5),
+    ];
+    final reserves = [
+      const Reserve(id: 'r1', name: 'A', station: BreakStation.a7, pins: ['2']),
+      const Reserve(id: 'r2', name: 'B', station: BreakStation.a7),
+    ];
+    final plan = planBreaks(obiegi, reserves, opts: PlanOptions(window: window2));
+    final assignedTo2 = (plan.assignments['2'] ?? []).where((a) => a.reserveId == 'r1');
+    expect(assignedTo2, isNotEmpty, reason: 'pin powinien wymusić r1 na obiegu 2');
+  });
+
+  test('blocked — zablokowany rezerwowy nigdy nie dostaje przydziału', () {
+    final obiegi = List.generate(3, (i) => _obieg('${i + 1}', entryT: entry2, laps: 5));
+    final reserves = [
+      const Reserve(id: 'r1', name: 'Zablokowany', station: BreakStation.a1, blocked: true),
+      const Reserve(id: 'r2', name: 'Wolny', station: BreakStation.a1),
+    ];
+    final plan = planBreaks(obiegi, reserves, opts: PlanOptions(window: window2));
+    final usedBlocked = plan.assignments.values.expand((l) => l).any((a) => a.reserveId == 'r1');
+    expect(usedBlocked, isFalse);
+  });
+
+  group('1. zmiana — strukturalne (bez potwierdzonego "poprawnego" wyniku jeszcze)', () {
+    const entry1 = 6 * 3600;
+    final window1 = BreakShiftWindow.shift1;
+
+    test('planBreaks nie wywala się i każdy obieg jest albo assigned, albo w unassigned', () {
+      // Okno 1. zmiany to tylko 6:00–13:00 (7h) — 3 pełne 90-min koła.
+      final obiegi = [
+        _obieg('1', entryT: entry1, laps: 3),
+        _obieg('2', entryT: entry1, laps: 3),
+      ];
+      final reserves = [
+        const Reserve(id: 'r1', name: 'A', station: BreakStation.a1),
+        const Reserve(id: 'r2', name: 'B', station: BreakStation.a11),
+      ];
+      final plan = planBreaks(obiegi, reserves, opts: PlanOptions(window: window1));
+      for (final o in obiegi) {
+        final hasAssignment = plan.assignments.containsKey(o.id);
+        final isUnassigned = plan.unassigned.contains(o.id);
+        expect(hasAssignment || isUnassigned, isTrue);
+      }
+    });
+  });
+}

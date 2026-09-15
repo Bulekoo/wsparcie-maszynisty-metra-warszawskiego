@@ -1,0 +1,870 @@
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+
+import '../data/repositories/schedule_repository.dart';
+import '../data/repositories/shift_repository.dart';
+import '../models/day_type.dart';
+import '../models/relief_break.dart';
+import '../models/relief_roster.dart';
+import '../services/relief_delay_estimate.dart';
+import '../services/relief_engine.dart';
+import '../services/relief_roster_reserve_adapter.dart';
+import '../services/relief_roster_sync_service.dart';
+import '../services/relief_schedule_adapter.dart';
+import '../services/relief_shift_window.dart';
+import '../services/relief_stations.dart';
+import 'duty_roster_screen.dart';
+
+/// Generator przerw — natywny, dla 1. i 2. zmiany (M1). Zastępuje dawne
+/// "Przerwy (beta)"/"Przerwy (beta 2)": ten sam sprawdzony silnik
+/// ([planBreaks], patrz `relief_engine.dart`) i adapter rozkładu, ale
+/// rezerwowi pochodzą automatycznie z żywej Płachty (nie ręcznego
+/// wpisywania) i okno czasowe zależy od wybranej zmiany (patrz
+/// [BreakShiftWindow]) zamiast być zaszyte pod 2. zmianę.
+class ReliefBreakPlannerScreen extends StatefulWidget {
+  const ReliefBreakPlannerScreen({super.key});
+
+  @override
+  State<ReliefBreakPlannerScreen> createState() => _ReliefBreakPlannerScreenState();
+}
+
+/// Przesuwa całą oś czasu obiegu o [deltaSec] — do zastosowania szacowanego/
+/// wpisanego opóźnienia linii przed planowaniem. `shiftEntryT` (realny start
+/// maszynisty) celowo NIE jest przesuwany — opóźnienie dotyczy RUCHU
+/// pociągów, nie godziny, o której maszynista zaczął pracę (R3 liczy się
+/// od grafiku, nie od bieżącego ruchu). Wydzielone z dawnej bety 2.
+ReliefObieg _shiftObieg(ReliefObieg o, int deltaSec) {
+  if (deltaSec == 0) return o;
+  return ReliefObieg(
+    id: o.id,
+    type: o.type,
+    events: o.events.map((e) => StationEvent(t: e.t + deltaSec, station: e.station, dir: e.dir)).toList(),
+    firstT: o.firstT + deltaSec,
+    lastT: o.lastT + deltaSec,
+    seqOrder: o.seqOrder,
+    loops: o.loops,
+    lapSec: o.lapSec,
+    throughShift: o.throughShift,
+    shiftEntryT: o.shiftEntryT,
+    cleaning: o.cleaning,
+  );
+}
+
+class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
+  static const _lineName = 'M1';
+  final _scheduleRepo = ScheduleRepository();
+  final _adapter = ReliefScheduleAdapter();
+  final _rosterSync = ReliefRosterSyncService();
+  final _shiftRepo = ShiftRepository();
+
+  int? _lineId;
+  DateTime _date = DateTime.now();
+  int _shift = 2;
+  List<ReliefObieg> _obiegi = [];
+  List<Reserve> _baseReserves = [];
+  List<String> _rosterWarnings = [];
+  final Map<String, Reserve> _overrides = {};
+  ReliefPlan _plan = ReliefPlan.empty;
+  bool _loading = true;
+  bool _hasManualEdits = false;
+  int _delayMin = 0;
+  int? _suggestedDelayMin;
+
+  BreakShiftWindow get _window => BreakShiftWindow.forShift(_shift);
+  DayType get _dayType => DayTypeCode.fromDate(_date);
+
+  List<Reserve> get _reserves => _baseReserves.map((r) => _overrides[r.id] ?? r).toList();
+
+  List<ReliefObieg> get _delayedObiegi =>
+      _delayMin == 0 ? _obiegi : _obiegi.map((o) => _shiftObieg(o, _delayMin * 60)).toList();
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  Future<void> _init() async {
+    final lines = await _scheduleRepo.getLines();
+    _lineId = lines.where((l) => l.name == _lineName).map((l) => l.id).firstOrNull;
+    if (_lineId != null) await _loadAll();
+    if (mounted) setState(() => _loading = false);
+  }
+
+  Future<void> _loadAll() async {
+    final lineId = _lineId;
+    if (lineId == null) return;
+    setState(() => _loading = true);
+    final dateKey = DateFormat('yyyy-MM-dd').format(_date);
+    final obiegiFuture = _adapter.buildObiegi(lineId: lineId, dayType: _dayType.code, window: _window);
+    final rosterFuture = _rosterSync.get(line: _lineName, date: dateKey);
+    final delayFuture = estimateLineDelayMinutes(_shiftRepo, lineName: _lineName);
+    final obiegi = await obiegiFuture;
+    final ReliefRoster? roster = await rosterFuture;
+    final suggestedDelay = await delayFuture;
+    final rosterResult = roster == null ? RosterReserveResult.empty : reservesFromRoster(roster, shift: _shift);
+    if (!mounted) return;
+    setState(() {
+      _obiegi = obiegi..sort((a, b) => a.firstT.compareTo(b.firstT));
+      _baseReserves = rosterResult.reserves;
+      _rosterWarnings = rosterResult.warnings;
+      _overrides.clear();
+      _plan = ReliefPlan.empty;
+      _hasManualEdits = false;
+      _suggestedDelayMin = suggestedDelay;
+      _delayMin = suggestedDelay ?? 0;
+      _loading = false;
+    });
+  }
+
+  void _generatePlan() {
+    try {
+      final plan = planBreaks(_delayedObiegi, _reserves, opts: PlanOptions(window: _window));
+      setState(() {
+        _plan = plan;
+        _hasManualEdits = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Nie udało się wygenerować planu: $e')),
+      );
+    }
+  }
+
+  Future<void> _confirmGenerate() async {
+    if (_reserves.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Brak rezerwowych na tej zmianie w Płachcie — uzupełnij ją najpierw')),
+      );
+      return;
+    }
+    if (_obiegi.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Brak obiegów dla wybranego dnia')),
+      );
+      return;
+    }
+    if (_hasManualEdits || _plan.assignments.isNotEmpty) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Wygenerować plan od nowa?'),
+          content: const Text('Dotychczasowy plan (w tym ręczne poprawki) zostanie nadpisany.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
+            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Generuj')),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+    _generatePlan();
+  }
+
+  int get _assignedCount => _obiegi.where((o) => (_plan.assignments[o.id] ?? []).any((a) => a.reserveId != null)).length;
+
+  Future<void> _pickDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _date,
+      firstDate: DateTime.now().subtract(const Duration(days: 3)),
+      lastDate: DateTime.now().add(const Duration(days: 60)),
+    );
+    if (picked == null) return;
+    setState(() => _date = picked);
+    await _loadAll();
+  }
+
+  Future<void> _setShift(int shift) async {
+    if (shift == _shift) return;
+    setState(() => _shift = shift);
+    await _loadAll();
+  }
+
+  Future<void> _manageReserves() async {
+    final updated = await showModalBottomSheet<Map<String, Reserve>>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => _ReservesSheet(
+        baseReserves: _baseReserves,
+        overrides: _overrides,
+        obiegi: _obiegi,
+        warnings: _rosterWarnings,
+        onOpenPlachty: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const DutyRosterScreen())),
+      ),
+    );
+    if (updated == null) return;
+    setState(() {
+      _overrides
+        ..clear()
+        ..addAll(updated);
+    });
+  }
+
+  Future<void> _editAssignment(ReliefObieg obieg) async {
+    final current = _plan.assignments[obieg.id];
+    final result = await showModalBottomSheet<_AssignmentEdit>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => _AssignmentEditSheet(
+        obieg: obieg,
+        reserves: _reserves,
+        current: current?.firstOrNull,
+        window: _window,
+      ),
+    );
+    if (result == null) return;
+    setState(() {
+      if (result.clear) {
+        _plan.assignments.remove(obieg.id);
+      } else if (result.slot != null && result.reserveId != null) {
+        _plan.assignments[obieg.id] = [
+          BreakAssignment(
+            obiegId: obieg.id,
+            station: result.slot!.station,
+            dir: result.slot!.dir,
+            startT: result.slot!.startT,
+            kind: result.slot!.kind,
+            durationMin: result.slot!.durationMin,
+            reserveId: result.reserveId,
+            manual: true,
+          ),
+        ];
+      }
+      _hasManualEdits = true;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dateLabel = DateFormat('dd.MM.yyyy').format(_date);
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Generator przerw · M1'),
+        actions: [
+          TextButton.icon(
+            onPressed: _loading ? null : _pickDate,
+            icon: const Icon(Icons.calendar_today, size: 16),
+            label: Text(dateLabel, style: const TextStyle(color: Colors.white)),
+          ),
+          IconButton(
+            icon: const Icon(Icons.people),
+            tooltip: 'Rezerwowi',
+            onPressed: _loading ? null : _manageReserves,
+          ),
+        ],
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : Column(
+              children: [
+                _buildHeader(),
+                const Divider(height: 1),
+                Expanded(
+                  child: _obiegi.isEmpty
+                      ? const Center(child: Text('Brak obiegów dla wybranego dnia'))
+                      : ListView.builder(
+                          itemCount: _obiegi.length,
+                          itemBuilder: (context, index) => _ObiegCard(
+                            obieg: _obiegi[index],
+                            assignments: _plan.assignments[_obiegi[index].id] ?? const [],
+                            reserves: _reserves,
+                            onTap: () => _editAssignment(_obiegi[index]),
+                          ),
+                        ),
+                ),
+              ],
+            ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _loading ? null : _confirmGenerate,
+        icon: const Icon(Icons.auto_awesome),
+        label: const Text('Generuj'),
+      ),
+    );
+  }
+
+  Widget _buildHeader() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              SegmentedButton<int>(
+                segments: const [
+                  ButtonSegment(value: 1, label: Text('1. zmiana 6–14')),
+                  ButtonSegment(value: 2, label: Text('2. zmiana 14–22')),
+                ],
+                selected: {_shift},
+                onSelectionChanged: (s) => _setShift(s.first),
+              ),
+              const Spacer(),
+              const Text('Opóźnienie linii', style: TextStyle(fontSize: 12, color: Colors.grey)),
+              IconButton(
+                icon: const Icon(Icons.remove_circle_outline),
+                onPressed: () => setState(() => _delayMin -= 1),
+              ),
+              SizedBox(
+                width: 36,
+                child: Text('$_delayMin′', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w600)),
+              ),
+              IconButton(
+                icon: const Icon(Icons.add_circle_outline),
+                onPressed: () => setState(() => _delayMin += 1),
+              ),
+            ],
+          ),
+          if (_suggestedDelayMin != null && _suggestedDelayMin != _delayMin)
+            Text(
+              'Podpowiedź z aktywnych służb: $_suggestedDelayMin′',
+              style: const TextStyle(fontSize: 11, color: Colors.grey),
+            ),
+          if (_rosterWarnings.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(_rosterWarnings.join(' '), style: const TextStyle(fontSize: 11, color: Colors.orange)),
+            ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Text('${_dayType.label} · ${_obiegi.length} obiegów', style: const TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(width: 12),
+              Text('$_assignedCount obsadzonych', style: const TextStyle(color: Colors.green)),
+              const SizedBox(width: 12),
+              if (_plan.unassigned.isNotEmpty)
+                Text('${_plan.unassigned.length} BRAK', style: const TextStyle(color: Colors.red)),
+              const Spacer(),
+              Text('${_reserves.length} rezerwowych', style: const TextStyle(color: Colors.grey, fontSize: 12)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+extension _FirstOrNullList<T> on List<T> {
+  T? get firstOrNull => isEmpty ? null : first;
+}
+
+extension _FirstOrNullIterable<T> on Iterable<T> {
+  T? get firstOrNull => isEmpty ? null : first;
+}
+
+class _ObiegCard extends StatelessWidget {
+  final ReliefObieg obieg;
+  final List<BreakAssignment> assignments;
+  final List<Reserve> reserves;
+  final VoidCallback onTap;
+
+  const _ObiegCard({
+    required this.obieg,
+    required this.assignments,
+    required this.reserves,
+    required this.onTap,
+  });
+
+  String _reserveName(String? id) {
+    if (id == null) return '';
+    final r = reserves.where((r) => r.id == id).firstOrNull;
+    return r?.name ?? '?';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final loopsLabel = obieg.loops.isFinite ? obieg.loops.toStringAsFixed(1) : 'cała zm.';
+    return Card(
+      margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: 64,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(obieg.id, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    Text('🔁$loopsLabel', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: assignments.isEmpty
+                    ? const Text('— brak —', style: TextStyle(color: Colors.grey))
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: assignments.map((a) {
+                          final unassigned = a.reserveId == null;
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 2),
+                            child: Text(
+                              unassigned
+                                  ? 'BRAK — sugerowane: ${a.station.code} ${hhmm(a.startT)} ${a.kind.label}'
+                                  : '${a.station.code} ${hhmm(a.startT)} ${a.kind.label} (${a.durationMin}′) → '
+                                      '${_reserveName(a.reserveId)}${a.crossTrack ? ' ⚠' : ''}',
+                              style: TextStyle(
+                                color: unassigned ? Colors.red : null,
+                                fontWeight: a.manual ? FontWeight.w600 : null,
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+              ),
+              const Icon(Icons.edit, size: 18, color: Colors.grey),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ReservesSheet extends StatefulWidget {
+  final List<Reserve> baseReserves;
+  final Map<String, Reserve> overrides;
+  final List<ReliefObieg> obiegi;
+  final List<String> warnings;
+  final VoidCallback onOpenPlachty;
+
+  const _ReservesSheet({
+    required this.baseReserves,
+    required this.overrides,
+    required this.obiegi,
+    required this.warnings,
+    required this.onOpenPlachty,
+  });
+
+  @override
+  State<_ReservesSheet> createState() => _ReservesSheetState();
+}
+
+class _ReservesSheetState extends State<_ReservesSheet> {
+  late Map<String, Reserve> _overrides;
+
+  @override
+  void initState() {
+    super.initState();
+    _overrides = Map.of(widget.overrides);
+  }
+
+  Reserve _effective(Reserve base) => _overrides[base.id] ?? base;
+
+  String _summary(Reserve r) {
+    final parts = <String>[
+      kStations[r.station]!.name,
+      if (r.blocked) 'zablokowany',
+      if (r.rolling) 'rezerwa ruchowa',
+      if (r.manualOnly) 'tylko piny',
+      if (r.maxJobs != null) 'limit ${r.maxJobs}',
+      if (r.pins.isNotEmpty) 'piny: ${r.pins.join(", ")}',
+      if (r.availFrom != null || r.availTo != null)
+        'dostępność ${r.availFrom != null ? hhmm(r.availFrom!) : "?"}–${r.availTo != null ? hhmm(r.availTo!) : "?"}',
+    ];
+    return parts.join(' · ');
+  }
+
+  Future<void> _edit(Reserve base) async {
+    final result = await showModalBottomSheet<Reserve>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => _ReserveOverrideSheet(reserve: _effective(base), obiegi: widget.obiegi),
+    );
+    if (result == null) return;
+    setState(() => _overrides[base.id] = result);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return DraggableScrollableSheet(
+      initialChildSize: 0.7,
+      minChildSize: 0.4,
+      maxChildSize: 0.95,
+      expand: false,
+      builder: (context, scrollController) => Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              children: [
+                const Expanded(child: Text('Rezerwowi', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, _overrides),
+                  child: const Text('Gotowe'),
+                ),
+              ],
+            ),
+          ),
+          if (widget.baseReserves.isEmpty)
+            Expanded(
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 24),
+                      child: Text(
+                        'Brak rezerwowych na tej zmianie w Płachcie dla wybranego dnia.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.grey),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: widget.onOpenPlachty,
+                      icon: const Icon(Icons.groups),
+                      label: const Text('Otwórz Płachty'),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else
+            Expanded(
+              child: ListView.builder(
+                controller: scrollController,
+                itemCount: widget.baseReserves.length,
+                itemBuilder: (context, index) {
+                  final base = widget.baseReserves[index];
+                  final r = _effective(base);
+                  return ListTile(
+                    leading: CircleAvatar(child: Text(r.station.code.substring(1))),
+                    title: Text(r.name, style: TextStyle(color: r.blocked ? Colors.grey : null)),
+                    subtitle: Text(_summary(r)),
+                    trailing: const Icon(Icons.tune),
+                    onTap: () => _edit(base),
+                  );
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ReserveOverrideSheet extends StatefulWidget {
+  final Reserve reserve;
+  final List<ReliefObieg> obiegi;
+
+  const _ReserveOverrideSheet({required this.reserve, required this.obiegi});
+
+  @override
+  State<_ReserveOverrideSheet> createState() => _ReserveOverrideSheetState();
+}
+
+class _ReserveOverrideSheetState extends State<_ReserveOverrideSheet> {
+  late bool _blocked;
+  late bool _rolling;
+  late bool _manualOnly;
+  late int? _maxJobs;
+  late Set<String> _pins;
+  late int? _availFrom;
+  late int? _availTo;
+
+  @override
+  void initState() {
+    super.initState();
+    final r = widget.reserve;
+    _blocked = r.blocked;
+    _rolling = r.rolling;
+    _manualOnly = r.manualOnly;
+    _maxJobs = r.maxJobs;
+    _pins = r.pins.toSet();
+    _availFrom = r.availFrom;
+    _availTo = r.availTo;
+  }
+
+  Future<void> _pickTime(bool from) async {
+    final current = from ? _availFrom : _availTo;
+    final initial = current != null
+        ? TimeOfDay(hour: current ~/ 3600, minute: (current % 3600) ~/ 60)
+        : const TimeOfDay(hour: 6, minute: 0);
+    final picked = await showTimePicker(context: context, initialTime: initial);
+    if (picked == null) return;
+    setState(() {
+      final secs = picked.hour * 3600 + picked.minute * 60;
+      if (from) {
+        _availFrom = secs;
+      } else {
+        _availTo = secs;
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = widget.reserve;
+    return DraggableScrollableSheet(
+      initialChildSize: 0.7,
+      minChildSize: 0.4,
+      maxChildSize: 0.95,
+      expand: false,
+      builder: (context, scrollController) => Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(r.name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(
+                    context,
+                    Reserve(
+                      id: r.id,
+                      name: r.name,
+                      station: r.station,
+                      blocked: _blocked,
+                      rolling: _rolling,
+                      maxJobs: _maxJobs,
+                      pins: _pins.toList(),
+                      manualOnly: _manualOnly,
+                      availFrom: _availFrom,
+                      availTo: _availTo,
+                    ),
+                  ),
+                  child: const Text('Zapisz'),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: ListView(
+              controller: scrollController,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              children: [
+                Text('${kStations[r.station]!.name} — imię/stacja edytowane w Płachtach',
+                    style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Zablokowany'),
+                  subtitle: const Text('Nie przydzielaj automatycznie'),
+                  value: _blocked,
+                  onChanged: (v) => setState(() => _blocked = v),
+                ),
+                if (r.station == BreakStation.a1)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Rezerwa ruchowa (R17)'),
+                    subtitle: const Text('Zostaje pod ręką, domyślnie max 1 koło'),
+                    value: _rolling,
+                    onChanged: (v) => setState(() => _rolling = v),
+                  ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Tylko piny'),
+                  subtitle: const Text('Robi wyłącznie wybrane niżej obiegi, bez auto-doboru'),
+                  value: _manualOnly,
+                  onChanged: (v) => setState(() => _manualOnly = v),
+                ),
+                const SizedBox(height: 8),
+                Text('Limit podmian', style: Theme.of(context).textTheme.titleSmall),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    ChoiceChip(label: const Text('bez limitu'), selected: _maxJobs == null, onSelected: (_) => setState(() => _maxJobs = null)),
+                    for (final n in [1, 2, 3])
+                      ChoiceChip(label: Text('$n'), selected: _maxJobs == n, onSelected: (_) => setState(() => _maxJobs = n)),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text('Dostępność', style: Theme.of(context).textTheme.titleSmall),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => _pickTime(true),
+                        child: Text(_availFrom != null ? 'od ${hhmm(_availFrom!)}' : 'od —'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => _pickTime(false),
+                        child: Text(_availTo != null ? 'do ${hhmm(_availTo!)}' : 'do —'),
+                      ),
+                    ),
+                    if (_availFrom != null || _availTo != null)
+                      IconButton(
+                        icon: const Icon(Icons.clear),
+                        onPressed: () => setState(() {
+                          _availFrom = null;
+                          _availTo = null;
+                        }),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text('Piny (wymuszone obiegi)', style: Theme.of(context).textTheme.titleSmall),
+                Wrap(
+                  spacing: 4,
+                  children: widget.obiegi
+                      .map((o) => FilterChip(
+                            label: Text(o.id),
+                            selected: _pins.contains(o.id),
+                            onSelected: (v) => setState(() {
+                              if (v) {
+                                _pins.add(o.id);
+                              } else {
+                                _pins.remove(o.id);
+                              }
+                            }),
+                          ))
+                      .toList(),
+                ),
+                const SizedBox(height: 24),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AssignmentEdit {
+  final Slot? slot;
+  final String? reserveId;
+  final bool clear;
+  const _AssignmentEdit({this.slot, this.reserveId, this.clear = false});
+}
+
+class _AssignmentEditSheet extends StatefulWidget {
+  final ReliefObieg obieg;
+  final List<Reserve> reserves;
+  final BreakAssignment? current;
+  final BreakShiftWindow window;
+
+  const _AssignmentEditSheet({
+    required this.obieg,
+    required this.reserves,
+    required this.window,
+    this.current,
+  });
+
+  @override
+  State<_AssignmentEditSheet> createState() => _AssignmentEditSheetState();
+}
+
+class _AssignmentEditSheetState extends State<_AssignmentEditSheet> {
+  late List<Slot> _slots;
+  Slot? _selectedSlot;
+  String? _selectedReserveId;
+
+  @override
+  void initState() {
+    super.initState();
+    _slots = feasibleSlots(widget.obieg, opts: PlanOptions(window: widget.window));
+    final cur = widget.current;
+    if (cur != null) {
+      _selectedSlot = _slots
+          .where((s) => s.station == cur.station && s.startT == cur.startT && s.kind == cur.kind)
+          .firstOrNull;
+      _selectedReserveId = cur.reserveId;
+    }
+  }
+
+  List<Reserve> get _eligibleReserves =>
+      widget.reserves.where((r) => !r.blocked && (_selectedSlot == null || r.station == _selectedSlot!.station)).toList();
+
+  @override
+  Widget build(BuildContext context) {
+    return DraggableScrollableSheet(
+      initialChildSize: 0.75,
+      minChildSize: 0.4,
+      maxChildSize: 0.95,
+      expand: false,
+      builder: (context, scrollController) => Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text('Obieg ${widget.obieg.id}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                ),
+                if (widget.current != null)
+                  TextButton(
+                    onPressed: () => Navigator.pop(context, const _AssignmentEdit(clear: true)),
+                    child: const Text('Usuń przerwę'),
+                  ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: ListView(
+              controller: scrollController,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              children: [
+                const Text('Slot przerwy', style: TextStyle(fontWeight: FontWeight.w600)),
+                RadioGroup<Slot>(
+                  groupValue: _selectedSlot,
+                  onChanged: (v) => setState(() {
+                    _selectedSlot = v;
+                    _selectedReserveId = null;
+                  }),
+                  child: Column(
+                    children: _slots
+                        .map((s) => RadioListTile<Slot>(
+                              dense: true,
+                              value: s,
+                              title: Text('${s.station.code} ${hhmm(s.startT)} ${s.kind.label} (${s.durationMin}′)'),
+                            ))
+                        .toList(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text('Rezerwowy', style: TextStyle(fontWeight: FontWeight.w600)),
+                if (_selectedSlot == null)
+                  const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: Text('Wybierz najpierw slot', style: TextStyle(color: Colors.grey)),
+                  )
+                else if (_eligibleReserves.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: Text('Brak rezerwowego na tej stacji', style: TextStyle(color: Colors.grey)),
+                  )
+                else
+                  RadioGroup<String>(
+                    groupValue: _selectedReserveId,
+                    onChanged: (v) => setState(() => _selectedReserveId = v),
+                    child: Column(
+                      children: _eligibleReserves
+                          .map((r) => RadioListTile<String>(
+                                dense: true,
+                                value: r.id,
+                                title: Text(r.name),
+                              ))
+                          .toList(),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: (_selectedSlot != null && _selectedReserveId != null)
+                    ? () => Navigator.pop(context, _AssignmentEdit(slot: _selectedSlot, reserveId: _selectedReserveId))
+                    : null,
+                child: const Text('Zapisz'),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

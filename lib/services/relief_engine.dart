@@ -1,13 +1,20 @@
 import '../models/relief_break.dart';
+import 'relief_shift_window.dart';
 import 'relief_stations.dart';
 
 /// Silnik doboru przerw — pełny port zasad z `metro-relief-planner`
 /// (ZASADY.md R1–R20, `src/lib/engine.ts`), łącznie z dokładnym
 /// optymalizatorem (dopasowanie dwudzielne w stylu Kuhna z relokacją +
 /// przeszukiwanie z nawrotami), nie tylko zachłanną strategią awaryjną.
+/// Okna czasowe (kiedy przerwa może się zacząć/skończyć) pochodzą z
+/// [BreakShiftWindow] — patrz [window] — nie są już zaszyte na sztywno pod
+/// 2. zmianę.
 class PlanOptions {
-  /// Globalny próg "nie wcześniej niż" (sekundy od północy); domyślnie 14:30.
-  final int earliest;
+  /// Okno czasowe wybranej zmiany (1 albo 2) — patrz [BreakShiftWindow].
+  final BreakShiftWindow window;
+  /// Ręczne nadpisanie globalnego dolnego progu startu przerwy; domyślnie
+  /// [BreakShiftWindow.earliest] wybranego okna.
+  final int? earliestOverride;
   final Map<BreakStation, int> earliestByStation;
   final Map<String, int> earliestByObieg;
   /// Ręcznie wymuszony rodzaj przerwy dla obiegu (klucz = id); brak = auto.
@@ -26,7 +33,8 @@ class PlanOptions {
   final int? deadline;
 
   const PlanOptions({
-    this.earliest = _earliestDefault,
+    required this.window,
+    this.earliestOverride,
     this.earliestByStation = const {},
     this.earliestByObieg = const {},
     this.forcedKinds = const {},
@@ -38,8 +46,11 @@ class PlanOptions {
     this.deadline,
   });
 
+  int get earliest => earliestOverride ?? window.earliest;
+
   PlanOptions withForced(Map<String, BreakKind> more, {int? deadline}) => PlanOptions(
-        earliest: earliest,
+        window: window,
+        earliestOverride: earliestOverride,
         earliestByStation: earliestByStation,
         earliestByObieg: earliestByObieg,
         forcedKinds: {...forcedKinds, ...more},
@@ -53,12 +64,7 @@ class PlanOptions {
 }
 
 int _hms(int h, int m) => h * 3600 + m * 60;
-const int _earliestDefault = 14 * 3600 + 30 * 60; // R2: "zacznij od" domyślnie 14:30
-final int _onlyPolLatest = _hms(18, 15); // §4a krok4: samotna połówka nie później
-final int _latestFirst = _hms(18, 20); // R2: jedyna/1. przerwa nie później
-final int _latestSecond = _hms(20, 0); // R16: 2. (dodatkowa) przerwa, szersze okno
-final int _shift2End = _hms(22, 0);
-const int _maxContinuous = 6 * 3600; // R3: max 6h bez przerwy
+const int _maxContinuous = 6 * 3600; // R3: max 6h bez przerwy — stała BHP, ta sama dla obu zmian
 const int _startTolerance = 15 * 60;
 const int _dirPenalty = 6 * 60;
 const int _a11CalaPenalty = 12 * 3600; // scarcity: odepchnij całe z A11, gdy są połówki do zrobienia
@@ -84,14 +90,15 @@ final Map<BreakStation, ReliefDir> _dirPref = {
 /// planistyczny, patrz komentarz w oryginalnym engine.ts).
 const List<BreakKind> _autoKinds = [BreakKind.cala, BreakKind.polowka];
 
-/// Wjazd na linię po południu: pierwsze zdarzenie po przerwie >60 min
-/// (po 12:00), inaczej pierwsze zdarzenie.
-int afternoonEntryT(ReliefObieg o) {
+/// Wjazd na wybraną zmianę: pierwsze zdarzenie po luce >60 min (po progu
+/// [BreakShiftWindow.entryAnchor]), inaczej pierwsze zdarzenie obiegu —
+/// permisywny fallback (w przeciwieństwie do adaptera rozkładu, gdzie brak
+/// wykrytej luki ma inne, ściślejsze znaczenie, patrz tam), bo tu służy
+/// tylko jako dolny próg dla kandydatów na sloty, nie jako fakt "kiedy
+/// maszynista realnie zaczął".
+int afternoonEntryT(ReliefObieg o, BreakShiftWindow window) {
   final e = o.events;
-  for (var i = 1; i < e.length; i++) {
-    if (e[i].t - e[i - 1].t > 3600 && e[i].t >= 12 * 3600) return e[i].t;
-  }
-  return e.isNotEmpty ? e[0].t : 0;
+  return firstEventAfterGap(e, anchorT: window.entryAnchor) ?? (e.isNotEmpty ? e[0].t : 0);
 }
 
 class Slot {
@@ -121,9 +128,10 @@ List<Slot> candidateSlots(
   ReliefObieg o,
   BreakKind kind,
   int Function(BreakStation) floorAt,
-  int latest,
-) {
-  final ae = afternoonEntryT(o);
+  int latest, {
+  required BreakShiftWindow window,
+}) {
+  final ae = afternoonEntryT(o, window);
   final sameDir = kind == BreakKind.cala;
   final out = <Slot>[];
   for (var i = 0; i < o.events.length; i++) {
@@ -152,12 +160,13 @@ List<Slot> candidateSlots(
 }
 
 /// Wszystkie dopuszczalne sloty obiegu (wszystkie rodzaje) — do ręcznej
-/// edycji w UI. Okno = godziny pracy maszynisty 2. zmiany [entry2nd, 22:00].
-List<Slot> feasibleSlots(ReliefObieg o, {PlanOptions opts = const PlanOptions()}) {
-  final driverStart = opts.entry2ndByObieg[o.id] ?? o.entry2nd;
+/// edycji w UI. Okno = godziny pracy maszynisty na wybranej zmianie
+/// [driverStart, opts.window.end].
+List<Slot> feasibleSlots(ReliefObieg o, {required PlanOptions opts}) {
+  final driverStart = opts.entry2ndByObieg[o.id] ?? o.shiftEntryT;
   final all = <Slot>[];
   for (final kind in kBreakDowngradeOrder) {
-    all.addAll(candidateSlots(o, kind, (_) => driverStart, _shift2End));
+    all.addAll(candidateSlots(o, kind, (_) => driverStart, opts.window.end, window: opts.window));
   }
   all.sort((a, b) {
     final byStart = a.startT.compareTo(b.startT);
@@ -250,7 +259,9 @@ class _Pick {
 }
 
 /// Główny algorytm planowania przerw (patrz komentarz na górze pliku).
-ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {PlanOptions opts = const PlanOptions()}) {
+/// [opts] jest teraz wymagane (musi nieść [PlanOptions.window]) — nie ma
+/// już bezpiecznego domyślnego okna czasowego do zgadnięcia.
+ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {required PlanOptions opts}) {
   if (reserves.every((r) => r.blocked)) {
     return ReliefPlan(assignments: const {}, unassigned: obiegi.map((o) => o.id).toList());
   }
@@ -258,6 +269,7 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {PlanOpt
   // DEADLINE wspólny dla całej rekurencji (nawrót cięcia) — łączny czas
   // planu ograniczony (~450 ms start), żeby UI zostało płynne.
   final planDeadline = opts.deadline ?? (DateTime.now().millisecondsSinceEpoch + 450);
+  final window = opts.window;
 
   int stationEarliest(BreakStation s) => opts.earliestByStation[s] ?? opts.earliest;
   int floorOf(ReliefObieg o, BreakStation s) => opts.earliestByObieg[o.id] ?? stationEarliest(s);
@@ -306,8 +318,8 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {PlanOpt
   BreakKind dk(ReliefObieg o) => forced[o.id] ?? (autoPolowka.contains(o.id) ? BreakKind.polowka : BreakKind.cala);
 
   int latestFirstOf(ReliefObieg o) {
-    final byShift = o.entry2nd + _maxContinuous;
-    return _latestFirst < byShift ? _latestFirst : byShift;
+    final byShift = o.shiftEntryT + _maxContinuous;
+    return window.latestFirst < byShift ? window.latestFirst : byShift;
   }
 
   final enoughReserves = reserves.where((r) => !r.blocked).length >= 10;
@@ -315,15 +327,20 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {PlanOpt
 
   ({int Function(BreakStation) floor, int hi}) coverWindow(ReliefObieg o, BreakKind kind) {
     if (kind == BreakKind.polowka) {
-      final polLo = (enoughReserves && effLoops(o) >= _polLateLoops) ? o.entry2nd + o.lapSec : 0;
-      final hi = latestFirstOf(o) < _onlyPolLatest ? latestFirstOf(o) : _onlyPolLatest;
+      final polLo = (enoughReserves && effLoops(o) >= _polLateLoops) ? o.shiftEntryT + o.lapSec : 0;
+      final hi = latestFirstOf(o) < window.onlyPolLatest ? latestFirstOf(o) : window.onlyPolLatest;
       return (floor: (s) => (floorOf(o, s) > polLo ? floorOf(o, s) : polLo), hi: hi);
     }
     return (floor: (s) => floorOf(o, s), hi: latestFirstOf(o));
   }
 
-  List<Slot> autoSlots(ReliefObieg o, BreakKind kind, int Function(BreakStation) floor, int hi) =>
-      candidateSlots(o, kind, floor, hi).where((s) => !(s.kind == BreakKind.cala && s.station == BreakStation.a11)).toList();
+  List<Slot> autoSlots(ReliefObieg o, BreakKind kind, int Function(BreakStation) floor, int hi) => candidateSlots(
+        o,
+        kind,
+        floor,
+        hi,
+        window: window,
+      ).where((s) => !(s.kind == BreakKind.cala && s.station == BreakStation.a11)).toList();
 
   /// "Nie zaczynaj od szczytów" (opts.peaksNotFirst): szczyt woli PÓŹNIEJSZY
   /// slot, żeby wczesne sloty zajmowały długodystansowcy/całozmianowi.
@@ -396,7 +413,9 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {PlanOpt
     final after = driverFreeAt[o.id] ?? 0;
     for (final kind in kindsFrom(dk(o))) {
       final cw = coverWindow(o, kind);
-      final src = allowA11Cala ? candidateSlots(o, kind, cw.floor, cw.hi) : autoSlots(o, kind, cw.floor, cw.hi);
+      final src = allowA11Cala
+          ? candidateSlots(o, kind, cw.floor, cw.hi, window: window)
+          : autoSlots(o, kind, cw.floor, cw.hi);
       final slots = src.where((s) => s.startT >= after).toList()..sort(slotComparator(o));
       if (slots.isEmpty) continue;
       for (final slot in slots) {
@@ -462,7 +481,7 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {PlanOpt
       final after = driverFreeAt[o.id] ?? 0;
       var done = false;
       for (final kind in kindsFrom(dk(o))) {
-        final slots = candidateSlots(o, kind, (s) => floorOf(o, s), _latestSecond)
+        final slots = candidateSlots(o, kind, (s) => floorOf(o, s), window.latestSecond, window: window)
             .where((s) => s.station == r.station && s.startT >= after)
             .toList()
           ..sort((a, b) => score(a).compareTo(score(b)));
@@ -495,7 +514,9 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {PlanOpt
       final arr = <_Place>[];
       final kc = dk(o);
       final cw = coverWindow(o, kc);
-      final src = kc == BreakKind.cala ? candidateSlots(o, kc, cw.floor, cw.hi) : autoSlots(o, kc, cw.floor, cw.hi);
+      final src = kc == BreakKind.cala
+          ? candidateSlots(o, kc, cw.floor, cw.hi, window: window)
+          : autoSlots(o, kc, cw.floor, cw.hi);
       for (final s in src) {
         if (s.startT >= after) arr.add(_Place(s, 0));
       }
@@ -760,7 +781,8 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {PlanOpt
 
   bool placeElsewhere(ReliefObieg o2, _RState avoidR, int aS, int aE) {
     final cw = coverWindow(o2, dk(o2));
-    final slots = candidateSlots(o2, dk(o2), cw.floor, cw.hi)..sort((a, b) => score(a).compareTo(score(b)));
+    final slots = candidateSlots(o2, dk(o2), cw.floor, cw.hi, window: window)
+      ..sort((a, b) => score(a).compareTo(score(b)));
     for (final slot in slots) {
       final sE = slot.endT;
       final r = _pickReserve(rs, slot);
@@ -775,7 +797,8 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {PlanOpt
   bool repair(ReliefObieg o) {
     final kind = dk(o);
     final cw = coverWindow(o, kind);
-    final sorted = candidateSlots(o, kind, cw.floor, cw.hi)..sort((a, b) => score(a).compareTo(score(b)));
+    final sorted = candidateSlots(o, kind, cw.floor, cw.hi, window: window)
+      ..sort((a, b) => score(a).compareTo(score(b)));
     for (final so in sorted) {
       final soE = so.endT;
       for (final r in rs) {
@@ -856,7 +879,7 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {PlanOpt
     if (cur == null || cur.isEmpty || cur.length >= kMaxBreaksPerObieg) return false;
     if (cur.any((a) => a.reserveId == null)) return false;
     final after = driverFreeAt[o.id] ?? 0;
-    final slots = autoSlots(o, kind, (s) => floorOf(o, s), _latestSecond).where((s) => s.startT >= after).toList()
+    final slots = autoSlots(o, kind, (s) => floorOf(o, s), window.latestSecond).where((s) => s.startT >= after).toList()
       ..sort((a, b) => (a.startT - target).abs().compareTo((b.startT - target).abs()));
     for (final slot in slots) {
       final r = _pickReserve(rs, slot);
@@ -974,7 +997,7 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {PlanOpt
         if (o == null || (assignments[o.id]?.length ?? 0) != 1) continue;
         final others = jobs.where((j) => j != cur).map((j) => (s: j.startT, e: j.endT)).toList();
         final cw = coverWindow(o, cur.kind);
-        final cands = candidateSlots(o, cur.kind, cw.floor, cw.hi)
+        final cands = candidateSlots(o, cur.kind, cw.floor, cw.hi, window: window)
             .where((s) => s.station == cur.station && s.startT >= prevEnd)
             .toList()
           ..sort((a, b) => (a.startT - cur.startT).abs().compareTo((b.startT - cur.startT).abs()));

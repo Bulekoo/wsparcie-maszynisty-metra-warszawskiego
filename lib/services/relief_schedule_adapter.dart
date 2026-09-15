@@ -1,24 +1,31 @@
+import 'package:meta/meta.dart';
+
 import '../data/repositories/schedule_repository.dart';
 import '../models/relief_break.dart';
 import '../models/train_run.dart';
+import 'relief_shift_window.dart';
 
 /// Buduje oś czasu obiegów ([ReliefObieg]) z danych rozkładu tej aplikacji
 /// (SQLite, już zasilonego z assets/schedules.json), zamiast z osobnego
 /// pliku xlsx jak w oryginalnym `metro-relief-planner`. Odtwarza dokładnie
-/// tę samą logikę co `src/lib/rozklad.ts` (koła 2. zmiany, wjazd 2. zmiany,
-/// całozmianowość) — patrz komentarze przy poszczególnych funkcjach.
+/// tę samą logikę co `src/lib/rozklad.ts` (koła zmiany, wjazd na zmianę,
+/// całozmianowość), sparametryzowaną oknem wybranej zmiany ([BreakShiftWindow])
+/// zamiast zaszytą na sztywno pod 2. zmianę — patrz komentarze przy
+/// poszczególnych funkcjach.
 class ReliefScheduleAdapter {
   final _repo = ScheduleRepository();
 
-  static const int _shift2End = 22 * 3600;
-  static const int _shift2DefaultStart = 14 * 3600;
-
-  /// Zjazd po tej godzinie = zmiennik na linii / całodobowy → maszynista
-  /// pracuje pełną zmianę, nie liczymy kół → zawsze cała.
-  static const int _reliefOnLine = 21 * 3600;
+  /// Statystyka geometrii rozkładu ("ruch pełny"), NIE granica zmiany —
+  /// celowo bez zmian dla obu zmian (ma już dwupoziomowy fallback w
+  /// [_lapDuration], nie ma potwierdzonego realnego odpowiednika "porannego
+  /// szczytu" do podstawienia zamiast niej).
   static const int _fullServiceFrom = 15 * 3600;
 
-  Future<List<ReliefObieg>> buildObiegi({required int lineId, required String dayType}) async {
+  Future<List<ReliefObieg>> buildObiegi({
+    required int lineId,
+    required String dayType,
+    required BreakShiftWindow window,
+  }) async {
     final stations = await _repo.getStations(lineId);
     final seqByCode = {for (final s in stations) s.code: s.sequence};
     final obiegNumbers = await _repo.getObiegNumbers(lineId, dayType);
@@ -26,7 +33,7 @@ class ReliefScheduleAdapter {
     final result = <ReliefObieg>[];
     for (final summary in obiegNumbers) {
       final runs = await _repo.getRunsForObieg(lineId, dayType, summary.obiegNumber);
-      final obieg = _buildObieg(summary.obiegNumber, runs, seqByCode);
+      final obieg = buildObiegForTesting(summary.obiegNumber, runs, seqByCode, window);
       if (obieg != null) result.add(obieg);
     }
     return result;
@@ -76,7 +83,19 @@ class ReliefScheduleAdapter {
     return out;
   }
 
-  ReliefObieg? _buildObieg(String id, List<TrainRun> runs, Map<String, int> seqByCode) {
+  /// Publiczne (mimo nazwy sugerującej wewnętrzność żeby nie kusić do
+  /// użycia poza testami) tylko dla `@visibleForTesting` — reszta
+  /// adaptera zależy od SQLite (`ScheduleRepository`), które nie ma dziś
+  /// harnessu testowego w repo (`sqflite_common_ffi` nie jest
+  /// dev-dependency); to jedyna DB-niezależna część, więc najcenniejsza do
+  /// pokrycia testem — tu właśnie żyje poprawka `throughShift`.
+  @visibleForTesting
+  ReliefObieg? buildObiegForTesting(
+    String id,
+    List<TrainRun> runs,
+    Map<String, int> seqByCode,
+    BreakShiftWindow window,
+  ) {
     final flat = _flatten(runs, seqByCode);
     if (flat.isEmpty) return null;
 
@@ -101,9 +120,19 @@ class ReliefScheduleAdapter {
     events.sort((a, b) => a.t.compareTo(b.t));
 
     final lapSec = _lapDuration(events);
-    final entry2nd = _shift2Start(events);
+    final shiftEntryT = _shiftStart(events, window);
     final lastT = events.last.t;
-    final loops = _countLoops2nd(events, lapSec, entry2nd, lastT);
+
+    // FIX (przy generalizacji na 1. zmianę): throughShift porównuje OSTATNIE
+    // zdarzenie W OBRĘBIE OKNA zmiany (nie bezwzględny koniec CAŁEGO dnia
+    // obiegu, jak poprzednio) z window.reliefOnLine. Dla 2. zmiany (kończy
+    // się blisko końca dnia obiegu) wynik się nie zmienia; dla 1. zmiany
+    // (kończy się w ŚRODKU dnia) porównywanie z bezwzględnym końcem dnia
+    // fałszywie oznaczałoby prawie każdy całodobowy obieg jako throughShift.
+    final lastInWindow = _lastEventAtOrBefore(events, window.end);
+    final throughShift = lastInWindow != null && lastInWindow >= window.reliefOnLine;
+
+    final loops = _countLoops(events, lapSec, shiftEntryT, lastT, window, throughShift);
 
     final type = _classify(id);
     final cleaning = type != ObiegType.full && _hasCleaningNote(runs);
@@ -117,23 +146,37 @@ class ReliefScheduleAdapter {
       seqOrder: 0,
       loops: loops,
       lapSec: lapSec,
-      throughShift: lastT >= _reliefOnLine,
-      entry2nd: entry2nd,
+      throughShift: throughShift,
+      shiftEntryT: shiftEntryT,
       cleaning: cleaning,
     );
   }
 
-  /// Pierwsze zdarzenie po przerwie >60 min (po 12:00) — wjazd na 2. zmianę
-  /// po realnym postoju; null gdy obieg jedzie ciągiem (przejęcie na linii).
-  StationEvent? _afternoonEntry(List<StationEvent> ev) {
-    for (var i = 1; i < ev.length; i++) {
-      if (ev[i].t - ev[i - 1].t > 3600 && ev[i].t >= 12 * 3600) return ev[i];
+  int? _lastEventAtOrBefore(List<StationEvent> ev, int t) {
+    int? last;
+    for (final e in ev) {
+      if (e.t <= t) last = e.t;
     }
-    if (ev.isNotEmpty && ev.first.t >= 12 * 3600) return ev.first;
+    return last;
+  }
+
+  /// Wejście na wybraną zmianę (sekundy od północy) — prawdziwy punkt
+  /// odniesienia dla R3 (max 6h) i liczenia kół, NIE tylko dolny próg dla
+  /// wyświetlanych slotów (inaczej niż permisywny odpowiednik w silniku,
+  /// `afternoonEntryT` w relief_engine.dart — tam zły fallback jest
+  /// nieszkodliwy, tu wprost wypaczyłby limit 6h). `null`, gdy obieg jest
+  /// już w ruchu bez wykrywalnej luki i nie zaczyna dnia po progu
+  /// [BreakShiftWindow.entryAnchor] — czyli "przejęty na linii", nie
+  /// "wjechał po realnym postoju".
+  int? _shiftEntryT(List<StationEvent> ev, BreakShiftWindow window) {
+    final gap = firstEventAfterGap(ev, anchorT: window.entryAnchor);
+    if (gap != null) return gap;
+    if (ev.isNotEmpty && ev.first.t >= window.entryAnchor) return ev.first.t;
     return null;
   }
 
-  int _shift2Start(List<StationEvent> ev) => _afternoonEntry(ev)?.t ?? _shift2DefaultStart;
+  int _shiftStart(List<StationEvent> ev, BreakShiftWindow window) =>
+      _shiftEntryT(ev, window) ?? window.defaultEntry;
 
   int? _modeMin(List<int> secs) {
     if (secs.isEmpty) return null;
@@ -155,7 +198,8 @@ class ReliefScheduleAdapter {
 
   /// Czas jednego koła = dominująca wartość odstępu między kolejnymi
   /// odjazdami A1→Młociny w pełnym ruchu popołudniowym (od 15:00); fallback:
-  /// dominanta całodobowa, a gdy brak danych — 84 min.
+  /// dominanta całodobowa, a gdy brak danych — 84 min. Ta sama statystyka
+  /// dla obu zmian — patrz komentarz przy [_fullServiceFrom].
   int _lapDuration(List<StationEvent> ev) {
     final a1n = ev.where((e) => e.station == BreakStation.a1 && e.dir == ReliefDir.mlociny).map((e) => e.t).toList()
       ..sort();
@@ -171,15 +215,24 @@ class ReliefScheduleAdapter {
     return m * 60;
   }
 
-  /// Koła 2. zmiany = przejechany odcinek linii w jednostkach pełnej pętli
-  /// (każda półpętla kraniec↔kraniec = 0,5) + ułamkowe odcinki dojazdu/zjazdu
-  /// poza krańcem, tylko przy starcie po realnym postoju (nie przy
-  /// przejęciu obiegu w ruchu). Zmiennik na linii/całodobowy → +∞.
-  double _countLoops2nd(List<StationEvent> ev, int lapSec, int entry2nd, int lastT) {
-    if (lastT >= _reliefOnLine) return double.infinity;
-    final reliefOnLine = _afternoonEntry(ev) == null;
-    final zjazd = lastT < _shift2End ? lastT : _shift2End;
-    final seg = ev.where((e) => e.t >= entry2nd - 60 && e.t <= zjazd).toList();
+  /// Koła W OBRĘBIE OKNA WYBRANEJ ZMIANY = przejechany odcinek linii
+  /// w jednostkach pełnej pętli (każda półpętla kraniec↔kraniec = 0,5) +
+  /// ułamkowe odcinki dojazdu/zjazdu poza krańcem, tylko przy starcie po
+  /// realnym postoju (nie przy przejęciu obiegu w ruchu). [throughShift]
+  /// (już policzone w [_buildObieg], jedno źródło prawdy — nie duplikujemy
+  /// tu warunku) → +∞ bez dalszego liczenia.
+  double _countLoops(
+    List<StationEvent> ev,
+    int lapSec,
+    int shiftEntryT,
+    int lastT,
+    BreakShiftWindow window,
+    bool throughShift,
+  ) {
+    if (throughShift) return double.infinity;
+    final handedOverOnLine = _shiftEntryT(ev, window) == null;
+    final zjazd = lastT < window.end ? lastT : window.end;
+    final seg = ev.where((e) => e.t >= shiftEntryT - 60 && e.t <= zjazd).toList();
     if (seg.length < 2) return 0;
     bool isTerm(BreakStation s) => s == BreakStation.a1 || s == BreakStation.a23;
     final visits = <int>[];
@@ -191,10 +244,10 @@ class ReliefScheduleAdapter {
         prevTerm = e.station;
       }
     }
-    if (visits.length < 2) return (zjazd - entry2nd) / lapSec;
+    if (visits.length < 2) return (zjazd - shiftEntryT) / lapSec;
     final full = 0.5 * (visits.length - 1);
-    final lead = reliefOnLine ? 0.0 : (visits.first - seg.first.t) / lapSec;
-    final tail = reliefOnLine ? 0.0 : (seg.last.t - visits.last) / lapSec;
+    final lead = handedOverOnLine ? 0.0 : (visits.first - seg.first.t) / lapSec;
+    final tail = handedOverOnLine ? 0.0 : (seg.last.t - visits.last) / lapSec;
     return full + lead + tail;
   }
 }
