@@ -7,6 +7,7 @@ import '../models/crew_roster.dart';
 import '../models/day_type.dart';
 import '../models/relief_break.dart';
 import '../models/relief_roster.dart';
+import '../models/train_order_swap.dart';
 import '../services/crew_roster_sync_service.dart';
 import '../services/relief_delay_estimate.dart';
 import '../services/relief_engine.dart';
@@ -14,6 +15,7 @@ import '../services/relief_roster_reserve_adapter.dart';
 import '../services/relief_roster_sync_service.dart';
 import '../services/relief_schedule_adapter.dart';
 import '../services/relief_shift_window.dart';
+import '../services/train_order_swap_sync_service.dart';
 import '../services/relief_stations.dart';
 import 'duty_roster_screen.dart';
 
@@ -50,6 +52,53 @@ String? _driverNameFromCrewRoster(CrewRoster? roster, String obiegId, int shift)
 String obiegLabelWithDriver(ReliefObieg o, CrewRoster? crewRoster, int shift) {
   final name = _driverNameFromCrewRoster(crewRoster, o.id, shift);
   return name == null ? o.id : '${o.id}-$name';
+}
+
+/// Nakłada ręczne zamiany kolejności z "Sytuacji ruchowej" — realna
+/// kolejność, w jakiej pociągi jadą, bywa inna niż w rozkładzie (dyspozytor
+/// każe jednemu wyprzedzić drugi, instruktor to odnotowuje na tamtym
+/// ekranie); przenosi oś czasu (godziny/koła/wjazd) między dwoma obiegami,
+/// zostawiając ich TOŻSAMOŚĆ (id/typ) bez zmian — bo to od tego id zależą
+/// piny rezerwowych, dopasowanie do Płachty drużyn itd., zmienia się tylko
+/// to, WEDŁUG JAKIEGO rozkładu dany obieg faktycznie jedzie. Kolejność
+/// stosowania wg [TrainOrderSwap.swappedAtSeconds] dla deterministycznego
+/// wyniku przy kilku zazębiających się zamianach.
+List<ReliefObieg> applyOrderSwaps(List<ReliefObieg> obiegi, List<TrainOrderSwap> swaps) {
+  if (swaps.isEmpty) return obiegi;
+  final byId = {for (final o in obiegi) o.id: o};
+  final ordered = [...swaps]..sort((a, b) => a.swappedAtSeconds.compareTo(b.swappedAtSeconds));
+  for (final swap in ordered) {
+    final a = byId[swap.obiegA];
+    final b = byId[swap.obiegB];
+    if (a == null || b == null) continue;
+    byId[swap.obiegA] = ReliefObieg(
+      id: a.id,
+      type: a.type,
+      events: b.events,
+      firstT: b.firstT,
+      lastT: b.lastT,
+      seqOrder: a.seqOrder,
+      loops: b.loops,
+      lapSec: b.lapSec,
+      throughShift: b.throughShift,
+      shiftEntryT: b.shiftEntryT,
+      cleaning: b.cleaning,
+    );
+    byId[swap.obiegB] = ReliefObieg(
+      id: b.id,
+      type: b.type,
+      events: a.events,
+      firstT: a.firstT,
+      lastT: a.lastT,
+      seqOrder: b.seqOrder,
+      loops: a.loops,
+      lapSec: a.lapSec,
+      throughShift: a.throughShift,
+      shiftEntryT: a.shiftEntryT,
+      cleaning: a.cleaning,
+    );
+  }
+  return obiegi.map((o) => byId[o.id]!).toList();
 }
 
 /// Generator przerw — natywny, dla 1. i 2. zmiany (M1). Zastępuje dawne
@@ -93,6 +142,7 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
   final _adapter = ReliefScheduleAdapter();
   final _rosterSync = ReliefRosterSyncService();
   final _crewRosterSync = CrewRosterSyncService();
+  final _swapSync = TrainOrderSwapSyncService();
   final _shiftRepo = ShiftRepository();
 
   int? _lineId;
@@ -104,6 +154,7 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
   final Map<String, Reserve> _overrides = {};
   List<Reserve> _freedPeakDrivers = [];
   CrewRoster? _crewRoster;
+  int _orderSwapsApplied = 0;
   ReliefPlan _plan = ReliefPlan.empty;
   bool _loading = true;
   bool _hasManualEdits = false;
@@ -142,15 +193,21 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
     final obiegiFuture = _adapter.buildObiegi(lineId: lineId, dayType: _dayType.code, window: _window);
     final rosterFuture = _rosterSync.get(line: _lineName, date: dateKey);
     final crewRosterFuture = _crewRosterSync.get(line: _lineName, date: dateKey);
+    // Jednorazowy odczyt (nie subskrypcja) — spójnie z resztą ekranu:
+    // odświeża się przy przeładowaniu (zmiana/data), nie na żywo w tle.
+    final swapsFuture = _swapSync.watchToday(line: _lineName, confirmationDate: dateKey).first;
     final delayFuture = estimateLineDelayMinutes(_shiftRepo, lineName: _lineName);
-    final obiegi = await obiegiFuture;
+    final rawObiegi = await obiegiFuture;
     final ReliefRoster? roster = await rosterFuture;
     final crewRoster = await crewRosterFuture;
+    final swaps = await swapsFuture;
     final suggestedDelay = await delayFuture;
+    final obiegi = applyOrderSwaps(rawObiegi, swaps);
     final rosterResult = roster == null ? RosterReserveResult.empty : reservesFromRoster(roster, shift: _shift);
     if (!mounted) return;
     setState(() {
       _obiegi = obiegi..sort((a, b) => a.firstT.compareTo(b.firstT));
+      _orderSwapsApplied = swaps.length;
       _baseReserves = rosterResult.reserves;
       _rosterWarnings = rosterResult.warnings;
       _overrides.clear();
@@ -551,6 +608,14 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(_rosterWarnings.join(' '), style: const TextStyle(fontSize: 11, color: Colors.orange)),
+            ),
+          if (_orderSwapsApplied > 0)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                '$_orderSwapsApplied zamian(y) kolejności z Sytuacji ruchowej uwzględnione',
+                style: const TextStyle(fontSize: 11, color: Colors.blueGrey),
+              ),
             ),
           const SizedBox(height: 4),
           Row(
