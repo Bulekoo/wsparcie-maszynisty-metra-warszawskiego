@@ -207,10 +207,72 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
     if (obieg == null || !mounted) return;
     final station = await _pickStationDialog(context);
     if (station == null) return;
-    setState(() => _freedPeakDrivers = [
-          ..._freedPeakDrivers,
-          buildFreedPeakDriverReserve(obieg, station, _crewRoster, _shift),
-        ]);
+    final reserve = buildFreedPeakDriverReserve(obieg, station, _crewRoster, _shift);
+    setState(() {
+      _freedPeakDrivers = [..._freedPeakDrivers, reserve];
+      _applyFreedDriverAssignment(reserve);
+    });
+  }
+
+  /// Szuka JEDNEGO pasującego BRAK obiegu na stacji [reserve] i zwraca dla
+  /// niego gotową przerwę — bez ruszania czegokolwiek innego w istniejącym
+  /// planie (żadnego przeliczania [planBreaks] od nowa), żeby zgłoszenie
+  /// wolnego maszynisty ze szczytu nigdy nie nadpisało już potwierdzonych
+  /// albo trwających przerw innych obiegów. `null`, gdy nic pasującego nie
+  /// ma (np. wszystko już obsadzone) — rezerwowy i tak trafia do puli, do
+  /// ręcznego wykorzystania.
+  BreakAssignment? _findSlotForFreedDriver(Reserve reserve) {
+    final unassignedIds = _plan.unassigned.toSet();
+    if (unassignedIds.isEmpty) return null;
+    final window = _window;
+    final floor = reserve.availFrom ?? 0;
+    for (final o in _delayedObiegi.where((o) => unassignedIds.contains(o.id))) {
+      for (final kind in kBreakDowngradeOrder) {
+        final slots = candidateSlots(o, kind, (_) => floor, window.end, window: window)
+            .where((s) => s.station == reserve.station && s.startT >= floor)
+            .toList()
+          ..sort((a, b) => a.startT.compareTo(b.startT));
+        if (slots.isEmpty) continue;
+        final slot = slots.first;
+        return BreakAssignment(
+          obiegId: o.id,
+          station: slot.station,
+          dir: slot.dir,
+          startT: slot.startT,
+          kind: slot.kind,
+          durationMin: slot.durationMin,
+          reserveId: reserve.id,
+          manual: true,
+        );
+      }
+    }
+    return null;
+  }
+
+  /// Wpina przydział z [_findSlotForFreedDriver] wprost do [_plan] (dopisuje
+  /// przerwę temu jednemu obiegowi, zdejmuje go z `unassigned`) — musi być
+  /// wołane wewnątrz `setState`.
+  void _applyFreedDriverAssignment(Reserve reserve) {
+    final assignment = _findSlotForFreedDriver(reserve);
+    if (assignment == null) return;
+    (_plan.assignments[assignment.obiegId] ??= []).add(assignment);
+    _plan.unassigned.remove(assignment.obiegId);
+  }
+
+  /// Cofa TYLKO przydział należący do [reserveId] (np. gdy pisarz odznaczy
+  /// pomyłkowo zgłoszonego wolnego maszynistę) — nigdy niczyj inny, więc nie
+  /// rusza już potwierdzonych/trwających przerw pozostałych obiegów.
+  void _revertReserveAssignment(String reserveId) {
+    for (final obiegId in _plan.assignments.keys.toList()) {
+      final list = _plan.assignments[obiegId]!;
+      final idx = list.indexWhere((a) => a.reserveId == reserveId);
+      if (idx == -1) continue;
+      list.removeAt(idx);
+      if (list.isEmpty) {
+        _plan.assignments.remove(obiegId);
+        if (!_plan.unassigned.contains(obiegId)) _plan.unassigned.add(obiegId);
+      }
+    }
   }
 
   Future<void> _confirmGenerate() async {
@@ -300,11 +362,24 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
       ),
     );
     if (result == null) return;
+    final oldFreedIds = _freedPeakDrivers.map((r) => r.id).toSet();
+    final newFreedIds = result.freedPeakDrivers.map((r) => r.id).toSet();
     setState(() {
       _overrides
         ..clear()
         ..addAll(result.overrides);
       _freedPeakDrivers = result.freedPeakDrivers;
+      // Usunięty w arkuszu (np. pomyłkowe zgłoszenie) — cofa TYLKO jego
+      // własną przerwę, jeśli już ją dostał; nowo zgłoszony — dostaje od
+      // razu przerwę do zrobienia (patrz _reportPeakDriver, ten sam
+      // mechanizm, bo tu też pisarz mógł zgłosić kogoś przez sekcję
+      // "Wolni maszyniści ze szczytów" zamiast skrótu przy Generuj).
+      for (final id in oldFreedIds.difference(newFreedIds)) {
+        _revertReserveAssignment(id);
+      }
+      for (final r in _freedPeakDrivers) {
+        if (!oldFreedIds.contains(r.id)) _applyFreedDriverAssignment(r);
+      }
     });
   }
 
