@@ -66,14 +66,61 @@ class PlanOptions {
 int _hms(int h, int m) => h * 3600 + m * 60;
 const int _maxContinuous = 6 * 3600; // R3: max 6h bez przerwy — stała BHP, ta sama dla obu zmian
 
-/// Bezwzględne minimum między KAŻDĄ parą podmian tego samego rezerwowego —
-/// fizycznie nie da się oddać pociągu o np. 17:00 i o dokładnie 17:00
-/// wsiąść w kolejny, nawet na tym samym peronie (chwila na zejście/wejście).
-/// Celowo dużo mniejsze niż [kXferBufferMin] (5 min, R20) — TEN próg to
-/// twardy zakaz jednoczesności, tamten to tylko próg ostrzeżenia ⚠ o
-/// ciasnym przeskoku na drugi peron; R20 nadal dopuszcza podmiany ciaśniej
-/// niż 5 min (z ostrzeżeniem), tylko nie dosłownie zero.
+/// Bezwzględne minimum między KAŻDĄ parą podmian tego samego rezerwowego,
+/// gdy NIE trzeba przechodzić na drugi peron (ten sam kierunek po
+/// przekazaniu, albo krańcówka A1/A23) — fizycznie nie da się oddać
+/// pociągu o np. 17:00 i o dokładnie 17:00 wsiąść w kolejny, nawet na tym
+/// samym peronie (chwila na zejście/wejście). Gdy kierunek się zmienia,
+/// patrz [_kMinCrossPlatformSec] — ten próg tu jest za mały.
 const int _kMinHandoverSec = 60;
+
+/// Minimum między KOŃCEM wcześniejszej i POCZĄTKIEM późniejszej podmiany
+/// TEGO SAMEGO rezerwowego, gdy kierunek się zmienia (musi przejść na drugi
+/// peron, nie krańcówka A1/A23) — potwierdzone przez maszynistę: samo
+/// przekazanie pociągu to [_kMinHandoverSec], ale doliczywszy PRZEJŚCIE
+/// CAŁEGO PERONU razem to realnie 2–3 min; górna granica potwierdzonego
+/// zakresu przyjęta tu jako twardy próg (zaokrąglenie w górę, bezpieczniej).
+/// To twardy zakaz (silnik nigdy nie zaplanuje ciaśniej), nie tylko
+/// ostrzeżenie — w odróżnieniu od [kXferBufferMin] (5 min, R20/crossTrack),
+/// które tylko FLAGUJE ⚠ podmiany ciaśniejsze niż 5 min mimo spełnienia tego
+/// twardego minimum.
+const int _kMinCrossPlatformSec = 3 * 60;
+
+/// Wymagany odstęp (s) między KOŃCEM wcześniejszej i POCZĄTKIEM późniejszej
+/// podmiany tego samego rezerwowego na stacji [station]: zwykłe
+/// [_kMinHandoverSec], albo [_kMinCrossPlatformSec] gdy [laterDir] różni się
+/// od kierunku, w którym rezerwowy faktycznie kończy poprzednią podmianę
+/// ([earlierKind]/[earlierDir] — patrz [returnsOppositeTrack]) — pociąg
+/// jadący DALEJ w tym samym kierunku i tak wymusza kolejność wsiadania, więc
+/// nie trzeba nigdzie iść. Krańcówki (A1/A23) nigdy nie liczą się jako
+/// przeskok — pociąg i tak tam zawraca na tym samym peronie.
+int _requiredGapSec(BreakStation station, BreakKind earlierKind, ReliefDir earlierDir, ReliefDir laterDir) {
+  if (station == BreakStation.a1 || station == BreakStation.a23) return _kMinHandoverSec;
+  final handover = returnsOppositeTrack(earlierKind) ? earlierDir.opposite : earlierDir;
+  return laterDir != handover ? _kMinCrossPlatformSec : _kMinHandoverSec;
+}
+
+/// Czy dwie podmiany TEGO SAMEGO rezerwowego na stacji [station] są za
+/// blisko siebie w czasie — patrz [_requiredGapSec]. Kolejność (która jest
+/// "wcześniejsza") wyznaczana tu z czasów startu, nie z góry zakładana przez
+/// wywołującego.
+bool _tooClose(
+  BreakStation station,
+  int aS,
+  int aE,
+  BreakKind aKind,
+  ReliefDir aDir,
+  int bS,
+  int bE,
+  BreakKind bKind,
+  ReliefDir bDir,
+) {
+  final aFirst = aS <= bS;
+  final gap = _requiredGapSec(station, aFirst ? aKind : bKind, aFirst ? aDir : bDir, aFirst ? bDir : aDir);
+  final earlyEnd = aFirst ? aE : bE;
+  final lateStart = aFirst ? bS : aS;
+  return lateStart < earlyEnd + gap;
+}
 const int _startTolerance = 15 * 60;
 const int _dirPenalty = 6 * 60;
 const int _a11CalaPenalty = 12 * 3600; // scarcity: odepchnij całe z A11, gdy są połówki do zrobienia
@@ -189,7 +236,9 @@ class _Job {
   final int s;
   final int e;
   final String obiegId;
-  const _Job(this.s, this.e, this.obiegId);
+  final BreakKind kind;
+  final ReliefDir dir;
+  const _Job(this.s, this.e, this.obiegId, this.kind, this.dir);
 }
 
 class _RState {
@@ -200,20 +249,12 @@ class _RState {
   final List<_Job> jobs = [];
   final int cap;
 
-  /// Minimalny odstęp (sekundy) między KAŻDĄ parą podmian tego samego
-  /// rezerwowego — fizycznie nie da się oddać pociągu o np. 17:00 i o
-  /// dokładnie 17:00 wsiąść w kolejny (chwila na zejście/wejście, nawet bez
-  /// przejścia na drugi peron — to osobna, dodatkowa sprawa, patrz R20/
-  /// crossTrack). Domyślnie [PlanOptions.xferBufferMin] — ten sam bufor już
-  /// używany do wykrywania ciasnego przeskoku na drugi tor, tu stosowany
-  /// jako ogólny dolny próg, nie tylko przy zmianie peronu.
-  final int minGapSec;
-
-  _RState(this.ref, this.cap, {this.minGapSec = 0});
+  _RState(this.ref, this.cap);
 
   BreakStation get station => ref.station;
 
-  bool freeAt(int s, int e) => !jobs.any((j) => s < j.e + minGapSec && j.s - minGapSec < e);
+  bool freeAt(int s, int e, {required BreakKind kind, required ReliefDir dir}) =>
+      !jobs.any((j) => _tooClose(station, j.s, j.e, j.kind, j.dir, s, e, kind, dir));
 }
 
 _RState? _pickReserve(List<_RState> rs, Slot slot) {
@@ -222,7 +263,7 @@ _RState? _pickReserve(List<_RState> rs, Slot slot) {
       !r.ref.blocked &&
       !r.ref.manualOnly &&
       r.station == slot.station &&
-      r.freeAt(slot.startT, endSec) &&
+      r.freeAt(slot.startT, endSec, kind: slot.kind, dir: slot.dir) &&
       (r.ref.availFrom == null || slot.startT >= r.ref.availFrom!) &&
       (r.ref.availTo == null || endSec <= r.ref.availTo!) &&
       fitsLoad(r.loadEq, slot.kind) &&
@@ -289,7 +330,6 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
   // planu ograniczony (~450 ms start), żeby UI zostało płynne.
   final planDeadline = opts.deadline ?? (DateTime.now().millisecondsSinceEpoch + 450);
   final window = opts.window;
-  final minGapSec = _kMinHandoverSec;
 
   int stationEarliest(BreakStation s) => opts.earliestByStation[s] ?? opts.earliest;
   int floorOf(ReliefObieg o, BreakStation s) => opts.earliestByObieg[o.id] ?? stationEarliest(s);
@@ -404,13 +444,13 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
       return numOf(a.id).compareTo(numOf(b.id));
     });
 
-  final rs = reserves.map((r) => _RState(r, capOf(r), minGapSec: minGapSec)).toList();
+  final rs = reserves.map((r) => _RState(r, capOf(r))).toList();
   final assignments = <String, List<BreakAssignment>>{};
   final driverFreeAt = <String, int>{};
   final unassigned = <String>[];
 
   void commit(ReliefObieg o, Slot slot, _RState r, {bool manual = false}) {
-    r.jobs.add(_Job(slot.startT, slot.endT, o.id));
+    r.jobs.add(_Job(slot.startT, slot.endT, o.id, slot.kind, slot.dir));
     r.loadMin += slot.durationMin;
     r.loadEq += slot.kind.calaEq;
     r.count += 1;
@@ -506,7 +546,9 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
             .toList()
           ..sort((a, b) => score(a).compareTo(score(b)));
         for (final slot in slots) {
-          if (r.freeAt(slot.startT, slot.endT) && fitsLoad(r.loadEq, slot.kind) && r.count < r.cap) {
+          if (r.freeAt(slot.startT, slot.endT, kind: slot.kind, dir: slot.dir) &&
+              fitsLoad(r.loadEq, slot.kind) &&
+              r.count < r.cap) {
             commit(o, slot, r, manual: true);
             done = true;
             break;
@@ -574,11 +616,12 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
             (r.ref.availFrom == null || slot.startT >= r.ref.availFrom!) &&
             (r.ref.availTo == null || slot.endT <= r.ref.availTo!))
         .toList();
-    bool free(String rid, int s, int e) => !jobs[rid]!.any((j) => s < j.e + minGapSec && j.s - minGapSec < e);
+    bool free(String rid, int s, int e, BreakStation station, BreakKind kind, ReliefDir dir) =>
+        !jobs[rid]!.any((j) => _tooClose(station, j.s, j.e, j.kind, j.dir, s, e, kind, dir));
     bool canTake(_RState r, Slot slot) =>
         load[r.ref.id]! + slot.kind.calaEq <= kMaxReserveLoadEq + 1e-6 &&
         cnt[r.ref.id]! < r.cap &&
-        free(r.ref.id, slot.startT, slot.endT);
+        free(r.ref.id, slot.startT, slot.endT, r.station, slot.kind, slot.dir);
 
     // FAST PATH — pełne dopasowanie BEZ downgrade (augmenting paths / Kuhn).
     // Naiwny B&B nie znajduje upakowania przy zerowym luzie bez inkumbenta;
@@ -625,7 +668,9 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
             if (!availOk(r, slot)) continue;
             final cur = asg[rid] ?? const <_AJob>[];
             final conflicts = cur
-                .where((j) => (s < j.e + minGapSec && j.s - minGapSec < e) || crossTight(j, nb, r.ref.station))
+                .where((j) =>
+                    _tooClose(r.ref.station, j.s, j.e, j.slot.kind, j.slot.dir, s, e, slot.kind, slot.dir) ||
+                    crossTight(j, nb, r.ref.station))
                 .toList();
             if (conflicts.any((c) => moving.contains(c.oid))) continue;
             if (cur.length - conflicts.length + 1 > (capN[rid] ?? 0)) continue;
@@ -746,7 +791,7 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
             if (emptyTried) continue;
             emptyTried = true;
           }
-          jobs[rid]!.add(_Job(p.slot.startT, e, o.id));
+          jobs[rid]!.add(_Job(p.slot.startT, e, o.id, p.slot.kind, p.slot.dir));
           load[rid] = load[rid]! + p.slot.kind.calaEq;
           cnt[rid] = cnt[rid]! + 1;
           cur.add(_Pick(o, p.slot, rid));
@@ -828,7 +873,8 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
         if (r.ref.availFrom != null && so.startT < r.ref.availFrom!) continue;
         if (r.ref.availTo != null && soE > r.ref.availTo!) continue;
         if (!fitsLoad(r.loadEq, so.kind) || r.count >= r.cap) continue;
-        final overlap = r.jobs.where((j) => so.startT < j.e + minGapSec && j.s - minGapSec < soE).toList();
+        final overlap =
+            r.jobs.where((j) => _tooClose(r.station, j.s, j.e, j.kind, j.dir, so.startT, soE, so.kind, so.dir)).toList();
         if (overlap.length != 1) continue;
         final ov = overlap.first;
         final o2 = obiegi.where((x) => x.id == ov.obiegId).firstOrNull;
@@ -850,7 +896,7 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
         }
         // przywróć stan o2
         assignments[o2.id] = [a2];
-        r.jobs.add(_Job(a2.startT, a2.endT, a2.obiegId));
+        r.jobs.add(_Job(a2.startT, a2.endT, a2.obiegId, a2.kind, a2.dir));
         r.loadMin += a2.durationMin;
         r.loadEq += a2.kind.calaEq;
         r.count += 1;
@@ -920,7 +966,7 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
 
   void moveJob(BreakAssignment a, _RState from, _RState to, void Function(BreakAssignment updated) onUpdate) {
     removeJob(from, a);
-    to.jobs.add(_Job(a.startT, a.endT, a.obiegId));
+    to.jobs.add(_Job(a.startT, a.endT, a.obiegId, a.kind, a.dir));
     to.loadMin += a.durationMin;
     to.loadEq += a.kind.calaEq;
     to.count += 1;
@@ -960,7 +1006,11 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
             final a = arr[0];
             if (a.reserveId != donor.ref.id || a.manual) continue;
             final e = a.endT;
-            if (!fill.freeAt(a.startT, e) || !fitsLoad(fill.loadEq, a.kind) || fill.count >= fill.cap) continue;
+            if (!fill.freeAt(a.startT, e, kind: a.kind, dir: a.dir) ||
+                !fitsLoad(fill.loadEq, a.kind) ||
+                fill.count >= fill.cap) {
+              continue;
+            }
             if (fill.ref.availFrom != null && a.startT < fill.ref.availFrom!) continue;
             if (fill.ref.availTo != null && e > fill.ref.availTo!) continue;
             moveJob(a, donor, fill, (updated) => assignments[j.obiegId] = [updated]);
@@ -1025,7 +1075,8 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
         if (!(cur.dir != handoverDir && cur.startT - prevEnd <= xfer)) continue;
         final o = obiegi.where((x) => x.id == cur.obiegId).firstOrNull;
         if (o == null || (assignments[o.id]?.length ?? 0) != 1) continue;
-        final others = jobs.where((j) => j != cur).map((j) => (s: j.startT, e: j.endT)).toList();
+        final others =
+            jobs.where((j) => j != cur).map((j) => (s: j.startT, e: j.endT, kind: j.kind, dir: j.dir)).toList();
         final cw = coverWindow(o, cur.kind);
         final cands = candidateSlots(o, cur.kind, cw.floor, cw.hi, window: window)
             .where((s) => s.station == cur.station && s.startT >= prevEnd)
@@ -1034,7 +1085,7 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
         for (final ns in cands) {
           final nS = ns.startT;
           final nE = ns.endT;
-          if (others.any((j) => nS < j.e + minGapSec && j.s - minGapSec < nE)) continue;
+          if (others.any((j) => _tooClose(cur.station, j.s, j.e, j.kind, j.dir, nS, nE, ns.kind, ns.dir))) continue;
           if (!(ns.dir == handoverDir || nS - prevEnd > xfer)) continue;
           if (next != null && next.station != BreakStation.a1 && next.station != BreakStation.a23) {
             final hd2 = returnsOppositeTrack(ns.kind) ? ns.dir.opposite : ns.dir;

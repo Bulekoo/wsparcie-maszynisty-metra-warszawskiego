@@ -83,6 +83,52 @@ void main() {
     }
   });
 
+  group('przejście na drugi peron (zmiana kierunku) wymaga 2–3 min, nie tylko 60 s', () {
+    // entryB dobrane tak (analogicznie do testu 0-sekundowego wyżej), żeby
+    // druga połówka (B) zaczynała się dokładnie 80 s po końcu pierwszej (A)
+    // — obie na A11, obie "połówka" (zawsze kończy się ZMIANĄ kierunku, patrz
+    // returnsOppositeTrack). 80 s spełnia stary, ogólny próg 60 s, ale NIE
+    // spełnia nowego, twardszego progu dla przeskoku na drugi peron (180 s) —
+    // zweryfikowane odtwarzalnie: bez tej poprawki (git stash na
+    // relief_engine.dart) silnik faktycznie przydzielał tu obu B z gap=80.
+    test('zbyt ciasny przeskok (80 s) NIE jest akceptowany — obieg zostaje bez przerwy zamiast złamać bufor', () {
+      final obiegA = _obieg('A', entryT: entry2, laps: 1);
+      final obiegB = _obieg('B', entryT: entry2 + 2900, laps: 1);
+      final reserves = [const Reserve(id: 'r1', name: 'Jedyny', station: BreakStation.a11)];
+      final forced = {'A': BreakKind.polowka, 'B': BreakKind.polowka};
+      final plan = planBreaks([obiegA, obiegB], reserves, opts: PlanOptions(window: window2, forcedKinds: forced));
+      final jobs = plan.assignments.values.expand((l) => l).where((a) => a.reserveId == 'r1').toList();
+      expect(jobs.length, 1,
+          reason: 'jedyny rezerwowy nie może wziąć obu — 80 s to za mało na przejście peronu, więc B zostaje BRAK');
+      expect(plan.unassigned, contains('B'));
+    });
+
+    test('gdy przeskok ma dokładnie 180 s, jest już akceptowany', () {
+      final obiegA = _obieg('A', entryT: entry2, laps: 1);
+      final obiegB = _obieg('B', entryT: entry2 + 3000, laps: 1);
+      final reserves = [const Reserve(id: 'r1', name: 'Jedyny', station: BreakStation.a11)];
+      final forced = {'A': BreakKind.polowka, 'B': BreakKind.polowka};
+      final plan = planBreaks([obiegA, obiegB], reserves, opts: PlanOptions(window: window2, forcedKinds: forced));
+      final jobs = plan.assignments.values.expand((l) => l).where((a) => a.reserveId == 'r1').toList()
+        ..sort((a, b) => a.startT.compareTo(b.startT));
+      expect(jobs.length, 2);
+      expect(jobs[1].startT - jobs[0].endT, greaterThanOrEqualTo(180));
+    });
+
+    test('krańcówka A1: zmiana kierunku NIE wymaga przeskoku (pociąg i tak tam zawraca)', () {
+      // Ten sam gap (80 s), ale na A1 (krańcówka, 2 koła żeby "cała" miała
+      // gdzie się domknąć) zamiast A11 — wystarcza zwykłe 60 s, tak jak przed
+      // tą zmianą, mimo że kierunek zdarzenia startowego też się "zmienia".
+      final obiegA = _obieg('A', entryT: entry2, laps: 2);
+      final obiegB = _obieg('B', entryT: entry2 + 5480, laps: 2);
+      final reserves = [const Reserve(id: 'r1', name: 'Jedyny', station: BreakStation.a1)];
+      final forced = {'A': BreakKind.cala, 'B': BreakKind.cala};
+      final plan = planBreaks([obiegA, obiegB], reserves, opts: PlanOptions(window: window2, forcedKinds: forced));
+      final jobs = plan.assignments.values.expand((l) => l).where((a) => a.reserveId == 'r1').toList();
+      expect(jobs.length, 2, reason: 'na krańcówce A1 nie ma przeskoku na drugi peron, sam 60 s bufor wystarcza');
+    });
+  });
+
   group('R9 — pokrycie: każdy obieg dostaje ≥1 przerwę', () {
     test('przy wystarczającej rezerwie żaden obieg nie zostaje bez przerwy', () {
       final obiegi = [
