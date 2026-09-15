@@ -267,15 +267,16 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
                       : GridView.builder(
                           padding: const EdgeInsets.all(6),
                           gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                            maxCrossAxisExtent: 84,
+                            maxCrossAxisExtent: 108,
                             mainAxisSpacing: 4,
                             crossAxisSpacing: 4,
-                            childAspectRatio: 1,
+                            childAspectRatio: 0.85,
                           ),
                           itemCount: _obiegi.length,
                           itemBuilder: (context, index) => _ObiegTile(
                             obieg: _obiegi[index],
                             assignments: _plan.assignments[_obiegi[index].id] ?? const [],
+                            reserves: _reserves,
                             onTap: () => _editAssignment(_obiegi[index]),
                           ),
                         ),
@@ -359,20 +360,28 @@ extension _FirstOrNullIterable<T> on Iterable<T> {
   T? get firstOrNull => isEmpty ? null : first;
 }
 
-/// Jeden mały kwadrat siatki obiegów — pełne szczegóły (stacja/rezerwowy/
-/// czas każdej przerwy) są w arkuszu edycji po dotknięciu ([_AssignmentEditSheet]),
-/// tu tylko status na pierwszy rzut oka, żeby zmieścić cały dzień bez
-/// przewijania (siatka zamiast listy, na życzenie).
+/// Jeden mały prostokąt siatki obiegów — pokazuje od razu stację/godzinę/
+/// rodzaj przerwy I kto ją robi, bez wchodzenia w środek; pełny edytor
+/// ([_AssignmentEditSheet], z wyborem slotu/rezerwowego) jest nadal za
+/// dotknięciem, dla zmiany albo drugiej/kolejnej przerwy tego obiegu.
 class _ObiegTile extends StatelessWidget {
   final ReliefObieg obieg;
   final List<BreakAssignment> assignments;
+  final List<Reserve> reserves;
   final VoidCallback onTap;
 
   const _ObiegTile({
     required this.obieg,
     required this.assignments,
+    required this.reserves,
     required this.onTap,
   });
+
+  String _reserveName(String? id) {
+    if (id == null) return '';
+    final r = reserves.where((r) => r.id == id).firstOrNull;
+    return r?.name ?? '?';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -393,9 +402,8 @@ class _ObiegTile extends StatelessWidget {
       fg = Colors.green.shade800;
     }
 
-    final subtitle = assignments.isEmpty
-        ? (obieg.loops.isFinite ? '🔁${obieg.loops.toStringAsFixed(1)}' : '🔁∞')
-        : hhmm(assignments.first.startT) + (assignments.length > 1 ? ' +${assignments.length - 1}' : '');
+    final first = assignments.firstOrNull;
+    final extra = assignments.length > 1 ? ' +${assignments.length - 1}' : '';
 
     return Material(
       color: bg,
@@ -407,20 +415,41 @@ class _ObiegTile extends StatelessWidget {
           decoration: hasManual
               ? BoxDecoration(borderRadius: BorderRadius.circular(8), border: Border.all(color: fg, width: 1.5))
               : null,
-          padding: const EdgeInsets.all(2),
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
           child: Stack(
             children: [
-              Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
+              Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Text(
+                    obieg.id,
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: fg),
+                  ),
+                  if (first == null)
                     Text(
-                      obieg.id,
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: fg),
+                      obieg.loops.isFinite ? '🔁${obieg.loops.toStringAsFixed(1)}' : '🔁∞',
+                      style: TextStyle(fontSize: 9, color: fg),
+                    )
+                  else ...[
+                    Text(
+                      '${first.station.code} ${hhmm(first.startT)}$extra',
+                      style: TextStyle(fontSize: 9, color: fg),
+                      textAlign: TextAlign.center,
                     ),
-                    Text(subtitle, style: TextStyle(fontSize: 9, color: fg)),
+                    Text(
+                      first.kind.label,
+                      style: TextStyle(fontSize: 9, color: fg),
+                    ),
+                    Text(
+                      first.reserveId == null ? 'BRAK' : _reserveName(first.reserveId),
+                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: fg),
+                      textAlign: TextAlign.center,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ],
-                ),
+                ],
               ),
               if (hasCrossTrack)
                 const Positioned(top: 0, right: 0, child: Text('⚠', style: TextStyle(fontSize: 9))),
