@@ -376,49 +376,49 @@ class _ObiegCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final loopsLabel = obieg.loops.isFinite ? obieg.loops.toStringAsFixed(1) : 'cała zm.';
     return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               SizedBox(
-                width: 64,
+                width: 52,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(obieg.id, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                    Text('🔁$loopsLabel', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                    Text(obieg.id, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                    Text('🔁$loopsLabel', style: const TextStyle(fontSize: 9, color: Colors.grey)),
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               Expanded(
                 child: assignments.isEmpty
-                    ? const Text('— brak —', style: TextStyle(color: Colors.grey))
+                    ? const Text('— brak —', style: TextStyle(color: Colors.grey, fontSize: 11))
                     : Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
                         children: assignments.map((a) {
                           final unassigned = a.reserveId == null;
-                          return Padding(
-                            padding: const EdgeInsets.only(bottom: 2),
-                            child: Text(
-                              unassigned
-                                  ? 'BRAK — sugerowane: ${a.station.code} ${hhmm(a.startT)} ${a.kind.label}'
-                                  : '${a.station.code} ${hhmm(a.startT)} ${a.kind.label} (${a.durationMin}′) → '
-                                      '${_reserveName(a.reserveId)}${a.crossTrack ? ' ⚠' : ''}',
-                              style: TextStyle(
-                                color: unassigned ? Colors.red : null,
-                                fontWeight: a.manual ? FontWeight.w600 : null,
-                              ),
+                          return Text(
+                            unassigned
+                                ? 'BRAK — sugerowane: ${a.station.code} ${hhmm(a.startT)} ${a.kind.label}'
+                                : '${a.station.code} ${hhmm(a.startT)} ${a.kind.label} (${a.durationMin}′) → '
+                                    '${_reserveName(a.reserveId)}${a.crossTrack ? ' ⚠' : ''}',
+                            style: TextStyle(
+                              fontSize: 11,
+                              height: 1.3,
+                              color: unassigned ? Colors.red : null,
+                              fontWeight: a.manual ? FontWeight.w600 : null,
                             ),
                           );
                         }).toList(),
                       ),
               ),
-              const Icon(Icons.edit, size: 18, color: Colors.grey),
+              const Icon(Icons.edit, size: 14, color: Colors.grey),
             ],
           ),
         ),
