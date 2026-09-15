@@ -43,6 +43,15 @@ String? _driverNameFromCrewRoster(CrewRoster? roster, String obiegId, int shift)
   return null;
 }
 
+/// Podgląd "S36-Jeleń" na liście jeszcze niezgłoszonych szczytów, zanim
+/// pisarz w ogóle dotknie "Zgłosił się" — żeby nie musiał pamiętać/zgadywać,
+/// kto jedzie którym obiegiem. Sam numer, gdy Płachta drużyn nie ma jeszcze
+/// wpisanego nazwiska dla tej zmiany.
+String obiegLabelWithDriver(ReliefObieg o, CrewRoster? crewRoster, int shift) {
+  final name = _driverNameFromCrewRoster(crewRoster, o.id, shift);
+  return name == null ? o.id : '${o.id}-$name';
+}
+
 /// Generator przerw — natywny, dla 1. i 2. zmiany (M1). Zastępuje dawne
 /// "Przerwy (beta)"/"Przerwy (beta 2)": ten sam sprawdzony silnik
 /// ([planBreaks], patrz `relief_engine.dart`) i adapter rozkładu, ale
@@ -168,6 +177,40 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
         SnackBar(content: Text('Nie udało się wygenerować planu: $e')),
       );
     }
+  }
+
+  /// Skrót obok "Generuj" — ten sam dwu-dotknięciowy przepływ co sekcja
+  /// "Wolni maszyniści ze szczytów" w arkuszu Rezerwowi, ale bez otwierania
+  /// arkusza: który obieg się zgłosił → na którą stację → gotowe.
+  Future<void> _reportPeakDriver() async {
+    final eligible = eligibleFinishedPeaks(_obiegi, _window, _freedPeakDrivers);
+    if (eligible.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Brak zakończonych szczytów do zgłoszenia')),
+      );
+      return;
+    }
+    final obieg = await showDialog<ReliefObieg>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Który szczyt się zgłosił?'),
+        children: eligible
+            .map((o) => SimpleDialogOption(
+                  onPressed: () => Navigator.pop(context, o),
+                  child: Text(
+                    '${obiegLabelWithDriver(o, _crewRoster, _shift)} — koniec wg rozkładu ${hhmm(peakEndInWindow(o, _window))}',
+                  ),
+                ))
+            .toList(),
+      ),
+    );
+    if (obieg == null || !mounted) return;
+    final station = await _pickStationDialog(context);
+    if (station == null) return;
+    setState(() => _freedPeakDrivers = [
+          ..._freedPeakDrivers,
+          buildFreedPeakDriverReserve(obieg, station, _crewRoster, _shift),
+        ]);
   }
 
   Future<void> _confirmGenerate() async {
@@ -369,10 +412,25 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
                 ),
               ],
             ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _loading ? null : _confirmGenerate,
-        icon: const Icon(Icons.auto_awesome),
-        label: const Text('Generuj'),
+      floatingActionButton: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_shift == 1) ...[
+            FloatingActionButton.extended(
+              heroTag: 'reportPeak',
+              onPressed: _loading ? null : _reportPeakDriver,
+              icon: const Icon(Icons.directions_walk),
+              label: const Text('Zgłoś szczytowca'),
+            ),
+            const SizedBox(width: 12),
+          ],
+          FloatingActionButton.extended(
+            heroTag: 'generate',
+            onPressed: _loading ? null : _confirmGenerate,
+            icon: const Icon(Icons.auto_awesome),
+            label: const Text('Generuj'),
+          ),
+        ],
       ),
     );
   }
@@ -603,6 +661,40 @@ class _ReservesSheetResult {
 /// zgłoszenia wolnego maszynisty ze szczytu (patrz `_markFreed`/
 /// `_repickStation`); [current] zaznacza dotychczasowy wybór ptaszkiem, gdy
 /// to zmiana stacji, nie pierwsze zgłoszenie.
+/// Koniec TEJ tury (np. porannej, nie wieczornej — patrz [lastEventAtOrBefore])
+/// w obrębie wybranej zmiany — NIE `obieg.lastT` (bezwzględny koniec całego
+/// dnia), które dla obiegów jeżdżących dwiema turami (rano+wieczór, typowe
+/// dla szczytów) pokazywałoby wieczorny zjazd nawet na 1. zmianie.
+int peakEndInWindow(ReliefObieg o, BreakShiftWindow window) => lastEventAtOrBefore(o.events, window.end) ?? o.lastT;
+
+/// Obiegi szczytowe, których tura w obrębie [window] się skończyła (można
+/// zgłosić maszynistę jako wolnego) i które nie są już zgłoszone —
+/// posortowane od najwcześniej skończonej. Współdzielone między szybkim
+/// przyciskiem "Zgłoś szczytowca" a sekcją w arkuszu "Rezerwowi".
+List<ReliefObieg> eligibleFinishedPeaks(List<ReliefObieg> obiegi, BreakShiftWindow window, List<Reserve> freed) {
+  final list = obiegi
+      .where((o) =>
+          o.type == ObiegType.s && !o.throughShift && o.loops.isFinite && !freed.any((f) => f.id == 'freed:${o.id}'))
+      .toList()
+    ..sort((a, b) => peakEndInWindow(a, window).compareTo(peakEndInWindow(b, window)));
+  return list;
+}
+
+/// Buduje wpis rezerwowego dla zgłoszonego wolnego maszynisty ze szczytu —
+/// imię z Płachty drużyn (patrz [_driverNameFromCrewRoster]), zawsze
+/// dokładnie jedna przerwa, "wolny od" = teraz (moment zgłoszenia).
+Reserve buildFreedPeakDriverReserve(ReliefObieg obieg, BreakStation station, CrewRoster? crewRoster, int shift) {
+  final name = _driverNameFromCrewRoster(crewRoster, obieg.id, shift) ?? 'Maszynista ${obieg.id}';
+  final now = TimeOfDay.now();
+  return Reserve(
+    id: 'freed:${obieg.id}',
+    name: name,
+    station: station,
+    maxJobs: 1,
+    availFrom: now.hour * 3600 + now.minute * 60,
+  );
+}
+
 Future<BreakStation?> _pickStationDialog(BuildContext context, {BreakStation? current}) {
   return showDialog<BreakStation>(
     context: context,
@@ -688,41 +780,15 @@ class _ReservesSheetState extends State<_ReservesSheet> {
     setState(() => _overrides[base.id] = result);
   }
 
-  /// Koniec TEJ tury (np. porannej, nie wieczornej — patrz [lastEventAtOrBefore])
-  /// w obrębie wybranej zmiany — NIE `obieg.lastT` (bezwzględny koniec całego
-  /// dnia), które dla obiegów jeżdżących dwiema turami (rano+wieczór,
-  /// typowe dla szczytów) pokazywałoby wieczorny zjazd nawet na 1. zmianie.
-  int _peakEndInWindow(ReliefObieg o) => lastEventAtOrBefore(o.events, widget.window.end) ?? o.lastT;
-
-  List<ReliefObieg> get _eligibleFinishedPeaks {
-    final list = widget.obiegi
-        .where((o) =>
-            o.type == ObiegType.s &&
-            !o.throughShift &&
-            o.loops.isFinite &&
-            !_freed.any((f) => f.id == 'freed:${o.id}'))
-        .toList()
-      ..sort((a, b) => _peakEndInWindow(a).compareTo(_peakEndInWindow(b)));
-    return list;
-  }
+  List<ReliefObieg> get _eligibleFinishedPeaks => eligibleFinishedPeaks(widget.obiegi, widget.window, _freed);
 
   /// Dokładnie dwa dotknięcia, nic więcej: dotknięcie obiegu = zgłoszenie
   /// gotowości (maszynista właśnie wrócił i się zgłosił — patrz opis niżej),
-  /// wybór stacji na liście = gotowe. Imię z Płachty drużyn, "wolny od" =
-  /// teraz (moment zgłoszenia to i tak jedyny pewny sygnał, że realnie
-  /// skończył — nie licząc od rozkładu, patrz opis sekcji).
+  /// wybór stacji na liście = gotowe.
   Future<void> _markFreed(ReliefObieg obieg) async {
     final station = await _pickStationDialog(context);
     if (station == null) return;
-    final name = _driverNameFromCrewRoster(widget.crewRoster, obieg.id, widget.shift) ?? 'Maszynista ${obieg.id}';
-    final now = TimeOfDay.now();
-    setState(() => _freed.add(Reserve(
-          id: 'freed:${obieg.id}',
-          name: name,
-          station: station,
-          maxJobs: 1,
-          availFrom: now.hour * 3600 + now.minute * 60,
-        )));
+    setState(() => _freed.add(buildFreedPeakDriverReserve(obieg, station, widget.crewRoster, widget.shift)));
   }
 
   Future<void> _repickStation(Reserve existing) async {
@@ -776,8 +842,8 @@ class _ReservesSheetState extends State<_ReservesSheet> {
           ListTile(
             dense: true,
             leading: const Icon(Icons.directions_walk),
-            title: Text(o.id),
-            subtitle: Text('koniec szczytu wg rozkładu ${hhmm(_peakEndInWindow(o))} (orientacyjnie)'),
+            title: Text(obiegLabelWithDriver(o, widget.crewRoster, widget.shift)),
+            subtitle: Text('koniec szczytu wg rozkładu ${hhmm(peakEndInWindow(o, widget.window))} (orientacyjnie)'),
             trailing: TextButton(
               onPressed: () => _markFreed(o),
               child: const Text('Zgłosił się — wolny'),
