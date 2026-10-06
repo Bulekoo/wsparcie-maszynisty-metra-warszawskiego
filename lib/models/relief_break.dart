@@ -389,6 +389,52 @@ class ReliefPlan {
   const ReliefPlan({required this.assignments, required this.unassigned});
 
   static const empty = ReliefPlan(assignments: {}, unassigned: []);
+
+  // Ręczne poprawki ekranu NIGDY nie mutują `assignments`/`unassigned` w
+  // miejscu: [empty] i plan z `planBreaks` przy samych zablokowanych
+  // rezerwowych niosą `const {}`, więc `.add`/`.remove` rzucało
+  // UnsupportedError (w release — cicho nic nie zapisywało). Każda poprawka
+  // buduje nowy plan z kopią kolekcji.
+
+  /// Obieg jest obsadzony tylko wtedy, gdy ma wpis z rezerwowym — sam
+  /// placeholder "BRAK" (reserveId == null) zostawiony przez silnik
+  /// (fallbackBrak) obsadą nie jest.
+  static bool _hasReserve(List<BreakAssignment> list) => list.any((a) => a.reserveId != null);
+
+  /// Nowy plan, w którym obieg [obiegId] ma dokładnie [list] przerw (pusta
+  /// lista = obieg bez przerw). Przynależność do `unassigned` wynika z tego,
+  /// czy w [list] jest ktoś obsadzony — żeby nagłówek "N BRAK" i pula
+  /// obiegów do obsadzenia przez wolnego szczytowca nie rozjeżdżały się
+  /// z kafelkami.
+  ReliefPlan withObiegAssignments(String obiegId, List<BreakAssignment> list) {
+    final newAssignments = {
+      for (final e in assignments.entries)
+        if (e.key != obiegId) e.key: List<BreakAssignment>.of(e.value),
+    };
+    if (list.isNotEmpty) newAssignments[obiegId] = List<BreakAssignment>.of(list);
+    final newUnassigned = unassigned.where((id) => id != obiegId).toList();
+    if (!_hasReserve(list)) newUnassigned.add(obiegId);
+    return ReliefPlan(assignments: newAssignments, unassigned: newUnassigned);
+  }
+
+  /// Dokłada [assignment] obiegowi, ZASTĘPUJĄC jego placeholdery "BRAK" —
+  /// inaczej kafelek po obsadzeniu szczytowcem dalej świecił na czerwono
+  /// „BRAK +1", bo placeholder zostawał pierwszy na liście.
+  ReliefPlan withAssignment(BreakAssignment assignment) {
+    final kept = (assignments[assignment.obiegId] ?? const []).where((a) => a.reserveId != null);
+    return withObiegAssignments(assignment.obiegId, [...kept, assignment]);
+  }
+
+  /// Cofa WYŁĄCZNIE przerwy należące do [reserveId]; obieg, któremu zostały
+  /// same placeholdery albo nic, wraca do `unassigned`.
+  ReliefPlan withoutReserve(String reserveId) {
+    var plan = this;
+    for (final e in assignments.entries) {
+      if (!e.value.any((a) => a.reserveId == reserveId)) continue;
+      plan = plan.withObiegAssignments(e.key, e.value.where((a) => a.reserveId != reserveId).toList());
+    }
+    return plan;
+  }
 }
 
 String hhmm(int sec) {

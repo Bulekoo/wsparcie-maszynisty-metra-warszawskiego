@@ -157,6 +157,7 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
   int _orderSwapsApplied = 0;
   ReliefPlan _plan = ReliefPlan.empty;
   bool _loading = true;
+  String? _loadError;
   bool _hasManualEdits = false;
   int _delayMin = 0;
   int? _suggestedDelayMin;
@@ -178,30 +179,74 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
     _init();
   }
 
+  // Każdy odczyt w _init/_loadAll idzie przez try/catch: bez tego wyjątek
+  // (np. permission-denied z Firestore dla konta bez pełnych uprawnień)
+  // urywał ładowanie, zanim `_loading` wróciło na false — wieczny spinner
+  // bez żadnej informacji. Zamiast tego ekran pokazuje komunikat i
+  // "Spróbuj ponownie".
   Future<void> _init() async {
-    final lines = await _scheduleRepo.getLines();
-    _lineId = lines.where((l) => l.name == _lineName).map((l) => l.id).firstOrNull;
+    try {
+      final lines = await _scheduleRepo.getLines();
+      _lineId = lines.where((l) => l.name == _lineName).map((l) => l.id).firstOrNull;
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadError = 'Nie udało się wczytać linii: $e';
+        _loading = false;
+      });
+      return;
+    }
     if (_lineId != null) await _loadAll();
     if (mounted) setState(() => _loading = false);
+  }
+
+  Future<void> _retryLoad() {
+    setState(() {
+      _loading = true;
+      _loadError = null;
+    });
+    return _lineId == null ? _init() : _loadAll();
   }
 
   Future<void> _loadAll() async {
     final lineId = _lineId;
     if (lineId == null) return;
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _loadError = null;
+    });
     final dateKey = DateFormat('yyyy-MM-dd').format(_date);
-    final obiegiFuture = _adapter.buildObiegi(lineId: lineId, dayType: _dayType.code, window: _window);
-    final rosterFuture = _rosterSync.get(line: _lineName, date: dateKey);
-    final crewRosterFuture = _crewRosterSync.get(line: _lineName, date: dateKey);
-    // Jednorazowy odczyt (nie subskrypcja) — spójnie z resztą ekranu:
-    // odświeża się przy przeładowaniu (zmiana/data), nie na żywo w tle.
-    final swapsFuture = _swapSync.watchToday(line: _lineName, confirmationDate: dateKey).first;
-    final delayFuture = estimateLineDelayMinutes(_shiftRepo, lineName: _lineName);
-    final rawObiegi = await obiegiFuture;
-    final ReliefRoster? roster = await rosterFuture;
-    final crewRoster = await crewRosterFuture;
-    final swaps = await swapsFuture;
-    final suggestedDelay = await delayFuture;
+    final List<ReliefObieg> rawObiegi;
+    final ReliefRoster? roster;
+    final CrewRoster? crewRoster;
+    final List<TrainOrderSwap> swaps;
+    final int? suggestedDelay;
+    try {
+      // Future.wait zamiast kolejnych await: gdy pierwszy odczyt padnie,
+      // błędy pozostałych (już uruchomionych) nie zostają "bez właściciela"
+      // jako unhandled async error.
+      final results = await Future.wait<Object?>([
+        _adapter.buildObiegi(lineId: lineId, dayType: _dayType.code, window: _window),
+        _rosterSync.get(line: _lineName, date: dateKey),
+        _crewRosterSync.get(line: _lineName, date: dateKey),
+        // Jednorazowy odczyt (nie subskrypcja) — spójnie z resztą ekranu:
+        // odświeża się przy przeładowaniu (zmiana/data), nie na żywo w tle.
+        _swapSync.watchToday(line: _lineName, confirmationDate: dateKey).first,
+        estimateLineDelayMinutes(_shiftRepo, lineName: _lineName),
+      ]);
+      rawObiegi = results[0] as List<ReliefObieg>;
+      roster = results[1] as ReliefRoster?;
+      crewRoster = results[2] as CrewRoster?;
+      swaps = results[3] as List<TrainOrderSwap>;
+      suggestedDelay = results[4] as int?;
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadError = 'Nie udało się wczytać danych generatora: $e';
+        _loading = false;
+      });
+      return;
+    }
     final obiegi = applyOrderSwaps(rawObiegi, swaps);
     final rosterResult = roster == null ? RosterReserveResult.empty : reservesFromRoster(roster, shift: _shift);
     if (!mounted) return;
@@ -312,24 +357,14 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
   void _applyFreedDriverAssignment(Reserve reserve) {
     final assignment = _findSlotForFreedDriver(reserve);
     if (assignment == null) return;
-    (_plan.assignments[assignment.obiegId] ??= []).add(assignment);
-    _plan.unassigned.remove(assignment.obiegId);
+    _plan = _plan.withAssignment(assignment);
   }
 
   /// Cofa TYLKO przydział należący do [reserveId] (np. gdy pisarz odznaczy
   /// pomyłkowo zgłoszonego wolnego maszynistę) — nigdy niczyj inny, więc nie
   /// rusza już potwierdzonych/trwających przerw pozostałych obiegów.
   void _revertReserveAssignment(String reserveId) {
-    for (final obiegId in _plan.assignments.keys.toList()) {
-      final list = _plan.assignments[obiegId]!;
-      final idx = list.indexWhere((a) => a.reserveId == reserveId);
-      if (idx == -1) continue;
-      list.removeAt(idx);
-      if (list.isEmpty) {
-        _plan.assignments.remove(obiegId);
-        if (!_plan.unassigned.contains(obiegId)) _plan.unassigned.add(obiegId);
-      }
-    }
+    _plan = _plan.withoutReserve(reserveId);
   }
 
   Future<void> _confirmGenerate() async {
@@ -477,9 +512,9 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
     if (result == null) return;
     setState(() {
       if (result.clear) {
-        _plan.assignments.remove(obieg.id);
+        _plan = _plan.withObiegAssignments(obieg.id, const []);
       } else if (result.slot != null && result.reserveId != null) {
-        _plan.assignments[obieg.id] = [
+        _plan = _plan.withObiegAssignments(obieg.id, [
           BreakAssignment(
             obiegId: obieg.id,
             station: result.slot!.station,
@@ -490,7 +525,7 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
             reserveId: result.reserveId,
             manual: true,
           ),
-        ];
+        ]);
       }
       _hasManualEdits = true;
     });
@@ -517,7 +552,25 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
-          : Column(
+          : _loadError != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(_loadError!, textAlign: TextAlign.center),
+                        const SizedBox(height: 12),
+                        FilledButton.icon(
+                          onPressed: _retryLoad,
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Spróbuj ponownie'),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : Column(
               children: [
                 _buildHeader(),
                 const Divider(height: 1),
@@ -633,7 +686,12 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
               ),
             ],
           ),
-          if (_suggestedDelayMin != null && _suggestedDelayMin != _delayMin)
+          if (_suggestedDelayMin == null)
+            const Text(
+              'Brak podpowiedzi opóźnienia z aktywnych służb — wpisz ręcznie',
+              style: TextStyle(fontSize: 11, color: Colors.grey),
+            )
+          else if (_suggestedDelayMin != _delayMin)
             Text(
               'Podpowiedź z aktywnych służb: $_suggestedDelayMin′',
               style: const TextStyle(fontSize: 11, color: Colors.grey),

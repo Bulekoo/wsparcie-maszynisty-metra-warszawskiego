@@ -12,6 +12,14 @@ service cloud.firestore {
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['instruktor', 'administrator'];
     }
 
+    // Grant "generator przerw" dla maszynisty (patrz home_screen /
+    // AdminService.updateUser) — nadaje go wyłącznie administrator, sam
+    // użytkownik nie może go sobie nadać (patrz reguła update w /users).
+    function canUseBreakPlanner() {
+      return request.auth != null &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('canUseBreakPlanner', false) == true;
+    }
+
     // Konta sprzed wprowadzenia flagi `approved` (bez tego pola w dokumencie)
     // są traktowane jako już zatwierdzone — patrz AuthService.
     function isApproved() {
@@ -44,7 +52,12 @@ service cloud.firestore {
                         && request.resource.data.get('serviceNumber', '') == resource.data.get('serviceNumber', '')
                         && request.resource.data.get('licenseNumber', '') == resource.data.get('licenseNumber', '')
                         && request.resource.data.get('licenseStatus', '') == resource.data.get('licenseStatus', '')
-                        && request.resource.data.get('authorizations', null) == resource.data.get('authorizations', null))
+                        && request.resource.data.get('authorizations', null) == resource.data.get('authorizations', null)
+                        // Uprawnienia nadawane przez administratora — bez
+                        // przypięcia użytkownik mógł sobie sam nadać grant
+                        // generatora przerw albo flagę beta.
+                        && request.resource.data.get('canUseBreakPlanner', false) == resource.data.get('canUseBreakPlanner', false)
+                        && request.resource.data.get('isBetaTester', false) == resource.data.get('isBetaTester', false))
                       || isAdmin()
                       // Instruktor może edytować cudze konto tylko po to, by
                       // nadać/zmienić autoryzacje (patrz
@@ -95,9 +108,13 @@ service cloud.firestore {
     // zakończeniu. Właściciel odczytuje i tworzy/aktualizuje tylko swoje
     // zmiany; instruktor/administrator odczytują zmiany wszystkich (np.
     // przefiltrowane po linii w zapytaniu), żeby zobaczyć raporty maszynistów.
+    // Konto z grantem generatora przerw też czyta wszystkie — generator
+    // szacuje opóźnienie linii z aktywnych służb (patrz
+    // estimateLineDelayMinutes); bez tego maszynista z grantem dostawał
+    // permission-denied.
     match /shifts/{shiftId} {
       allow read: if request.auth != null &&
-        (resource.data.uid == request.auth.uid || isInstruktorOrAdmin());
+        (resource.data.uid == request.auth.uid || isInstruktorOrAdmin() || canUseBreakPlanner());
       allow create: if isApproved() && request.resource.data.uid == request.auth.uid;
       // Właściciel kończy tylko WŁASNĄ, już istniejącą zmianę i tylko pola
       // zapisywane przez ShiftRepository.endShift — reszta (uid, linia,
