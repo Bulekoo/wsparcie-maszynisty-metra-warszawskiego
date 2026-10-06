@@ -180,21 +180,19 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
     }, onError: (_) {});
   }
 
-  /// Kursy nocne bywają zapisane w rozkładzie poprzedniego typu dnia (np.
-  /// kurs z piątkowej nocy kończący się kilka minut po północy w sobotę) —
-  /// tuż po północy dociągamy więc też wczorajszy typ dnia, żeby taki kurs
-  /// nie zniknął z widoku, zanim faktycznie się skończy.
+  /// Ładuje kursy DOBY ROZKŁADOWEJ (patrz DayTypeCode.fromServiceDay): przed
+  /// 3:00 to wciąż wczorajszy typ dnia, bo tylko jego kursy nocne jeżdżą, a
+  /// pierwsze kursy nowego typu startują ok. 4:00 — dokładnie tak, jak liczy
+  /// to zegar punktualności i start zmiany. Dwa wcześniejsze błędy brały się
+  /// z mieszania typów: okno "wczorajszy typ tylko do 1:00" gubiło kursy
+  /// nocne między 1:00 a 3:00 (ekran mówił "brak kursów", gdy jechało
+  /// kilkanaście składów), a dokładanie DZISIEJSZEGO typu po północy
+  /// sprawiało, że kurs jutrzejszej nocy (np. sobota 23:55→00:25) pasował do
+  /// `rawNow + 86400` w _computeActiveTrain, uchodził za jadący teraz i
+  /// wygrywał deduplikację po numerze obiegu z prawdziwym kursem piątkowym.
   Future<List<TrainRun>> _loadCandidateRuns(int lineId) async {
-    final now = _simulatedNow;
-    final todayType = DayTypeCode.fromDate(now);
-    final runs = await _scheduleRepository.getAllRunsForDay(lineId, todayType.code);
-    if (now.hour < 1) {
-      final yesterdayType = DayTypeCode.fromDate(now.subtract(const Duration(days: 1)));
-      if (yesterdayType != todayType) {
-        runs.addAll(await _scheduleRepository.getAllRunsForDay(lineId, yesterdayType.code));
-      }
-    }
-    return runs;
+    final serviceType = DayTypeCode.fromServiceDay(_simulatedNow);
+    return _scheduleRepository.getAllRunsForDay(lineId, serviceType.code);
   }
 
   List<_ActiveTrain> get _activeTrains {

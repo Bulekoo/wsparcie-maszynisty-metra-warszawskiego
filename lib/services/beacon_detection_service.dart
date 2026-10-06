@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
+import '../utils/beacon_absence_tracker.dart';
 import '../utils/beacon_matching.dart';
 
 /// Wykrywanie odjazdu po zniknięciu beacona BLE zarejestrowanego dla
@@ -9,17 +10,23 @@ import '../utils/beacon_matching.dart';
 /// tylko na pierwszym planie, związane z cyklem życia ekranu, dokładnie jak
 /// MotionDetectionService dziś (bez prób skanowania w tle). Wykrywa odjazd,
 /// gdy zarejestrowany nadajnik był widoczny z wystarczającym RSSI, a potem
-/// zniknął (albo zasłabł) na kilka kolejnych skanów z rzędu — skład
-/// fizycznie odjechał z zasięgu.
+/// przez [absenceToConfirmDeparture] nie było ani jednego dobrego odczytu —
+/// skład fizycznie odjechał z zasięgu. Decyzję podejmuje zegar
+/// ([BeaconAbsenceTracker]), nie liczba emisji strumienia — patrz komentarz
+/// tam, dlaczego zliczanie emisji dawało fałszywe odjazdy na pełnym peronie
+/// i żadnych w nocy.
 class BeaconDetectionService {
   StreamSubscription<List<ScanResult>>? _sub;
-  bool _wasPresentOnce = false;
-  int _consecutiveMisses = 0;
-  DateTime? _lastTrigger;
-  Duration _cooldown = defaultCooldown;
+  Timer? _ticker;
 
   static const _presenceRssiThreshold = -85;
-  static const _missesToConfirmDeparture = 3;
+
+  /// Beacony nadają co ~1 s (w trybie oszczędnym co 2–3 s), a pełen peron
+  /// daje pojedyncze zaniki — 8 s to kilka kolejnych nieudanych odbiorów z
+  /// rzędu, nie jeden słaby pakiet. Dłużej niż 5 s `removeIfGone` niżej, żeby
+  /// zniknięcie z listy skanowania samo w sobie nie decydowało.
+  static const Duration absenceToConfirmDeparture = Duration(seconds: 8);
+  static const Duration _checkEvery = Duration(seconds: 1);
 
   /// Domyślny odstęp minimalny między kolejnymi wykryciami, gdy administrator
   /// nie skonfigurował jeszcze czasu przejazdu dla danego szlaku (patrz
@@ -35,35 +42,21 @@ class BeaconDetectionService {
     Duration cooldown = defaultCooldown,
   }) async {
     if (_sub != null) return;
-    _wasPresentOnce = false;
-    _consecutiveMisses = 0;
-    _cooldown = cooldown;
+    final tracker = BeaconAbsenceTracker(absence: absenceToConfirmDeparture, cooldown: cooldown);
 
     _sub = FlutterBluePlus.scanResults.listen(
       (results) {
-        final match = results.where((r) => deriveBeaconMatchIdentifier(r) == matchIdentifier);
-        final present = match.isNotEmpty && match.any((r) => r.rssi >= _presenceRssiThreshold);
-
-        if (present) {
-          _wasPresentOnce = true;
-          _consecutiveMisses = 0;
-          return;
-        }
-
-        if (!_wasPresentOnce) return;
-        _consecutiveMisses++;
-        if (_consecutiveMisses < _missesToConfirmDeparture) return;
-
-        final now = DateTime.now();
-        if (_lastTrigger != null && now.difference(_lastTrigger!) < _cooldown) return;
-        _lastTrigger = now;
-        _wasPresentOnce = false;
-        _consecutiveMisses = 0;
-        onDepartureDetected();
+        final present = results.any(
+          (r) => r.rssi >= _presenceRssiThreshold && deriveBeaconMatchIdentifier(r) == matchIdentifier,
+        );
+        if (present) tracker.seen(DateTime.now());
       },
       onError: (_) => stop(),
       cancelOnError: true,
     );
+    _ticker = Timer.periodic(_checkEvery, (_) {
+      if (tracker.departureAt(DateTime.now())) onDepartureDetected();
+    });
 
     if (!FlutterBluePlus.isScanningNow) {
       await FlutterBluePlus.startScan(continuousUpdates: true, removeIfGone: const Duration(seconds: 5));
@@ -73,6 +66,8 @@ class BeaconDetectionService {
   void stop() {
     _sub?.cancel();
     _sub = null;
+    _ticker?.cancel();
+    _ticker = null;
     if (FlutterBluePlus.isScanningNow) {
       unawaited(FlutterBluePlus.stopScan());
     }
