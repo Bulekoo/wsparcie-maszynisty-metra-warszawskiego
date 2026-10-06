@@ -48,6 +48,44 @@ void main() {
     expect(hasEstimated, isTrue, reason: 'powinny istnieć interpolowane przystanki pośrednie');
   });
 
+  test('żaden kurs nie ma czasów cofających się o więcej niż 5 minut', () async {
+    // Tripwire na import rozkładu: wrześniowy import przeniósł z arkusza
+    // przewoźnika trzy kursy nocne M1 piątek (ob. 3/4/6) z czasami
+    // A5=09:32, A6=16:53, A7=00:13 po A4=02:11 — zegar punktualności
+    // pokazywał maszyniście absurdy. Tolerancja 5 minut, bo kilka kursów
+    // "M/S" (wyjazd z STP w trasę) ma w ORYGINALNYM arkuszu A5 o minutę
+    // wcześniej niż A4 — to prawdziwe dane, nie błąd parsera. Przejście
+    // przez północ (duży skok wstecz, > 20 h) jest dozwolone.
+    final raw = await rootBundle.loadString('assets/schedules.json');
+    final data = json.decode(raw) as Map<String, dynamic>;
+    final runs = data['runs'] as Map<String, dynamic>;
+    final problems = <String>[];
+    for (final line in runs.keys) {
+      final lineRuns = runs[line] as Map<String, dynamic>;
+      for (final dayType in lineRuns.keys) {
+        for (final run in lineRuns[dayType] as List) {
+          final r = run as Map<String, dynamic>;
+          int? prev;
+          String? prevCode;
+          for (final stop in r['stops'] as List) {
+            final s = stop as Map<String, dynamic>;
+            final sec = s['seconds'] as int?;
+            if (sec == null) continue;
+            if (prev != null) {
+              final back = prev - sec;
+              if (back > 5 * 60 && back < 20 * 3600) {
+                problems.add('$line/$dayType ob. ${r['obieg']}: $prevCode=$prev -> ${s['stationCode']}=$sec');
+              }
+            }
+            prev = sec;
+            prevCode = s['stationCode'] as String;
+          }
+        }
+      }
+    }
+    expect(problems, isEmpty, reason: problems.join('\n'));
+  });
+
   test('kurs startujący po północy (przed 3:00) to końcówka doby — nie początek listy obiegu', () async {
     // Dokumentuje stan danych, na którym opiera się service_day_seconds.dart:
     // flaga isNight NIE jest wiarygodna (dni powszednie i niedziele nie

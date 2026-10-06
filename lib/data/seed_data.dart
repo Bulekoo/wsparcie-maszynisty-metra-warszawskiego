@@ -18,7 +18,10 @@ class SeedData {
   // pliku — inaczej lokalne dane zostają nawet po wgraniu poprawki.
   // Ponowny zasiew zachowuje id kursów (patrz ReseedIdMap), więc podbicie
   // nie gubi już potwierdzeń ani aktywnej służby.
-  static const _schedulesVersion = 6;
+  // 7: naprawa ostatnich kursów nocnych M1 piątek ob. 3/4/6 — błąd był już w
+  //    arkuszu przewoźnika (czasy od A7 liczone z błędnego zaczepu, o 2:03
+  //    za wcześnie, A23 puste), importer przeniósł go wiernie.
+  static const _schedulesVersion = 7;
   static const _schedulesVersionKey = 'schedules_data_version';
 
   static Future<void> seedIfEmpty() async {
