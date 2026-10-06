@@ -164,6 +164,29 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
   // odcinka nie ma jeszcze opublikowanego profilu (wtedy metoda po cichu
   // spada do zwykłego szlaku administratora, patrz _resolveCooldown).
   String? _referenceTraceStatusMessage;
+  // Powód, dla którego akcelerometr/profil wzorcowy akurat nic nie
+  // nasłuchuje mimo włączonego auto-wykrywania — dziś jeden: strumień
+  // czujnika okazał się martwy (patrz MotionDetectionService.onUnavailable,
+  // web). Bez tego UI pokazywało zieloną ikonę przy nasłuchu, który nigdy
+  // niczego nie wykryje.
+  String? _motionStatusMessage;
+  // Licznik generacji _applyAutoDetectMethod — każde wywołanie podbija go na
+  // starcie i po każdym await sprawdza, czy wciąż jest najnowsze. Metoda jest
+  // fire-and-forget i ma w środku kilka await-ów (Firestore/SQLite), więc dwa
+  // nakładające się wywołania (szybka zmiana przystanku, potwierdzenie +
+  // zmiana kontekstu) kończyły się w dowolnej kolejności: starsze uruchamiało
+  // nasłuch z parametrami NIEAKTUALNEGO przystanku, a callback potwierdzał
+  // bieżący — zły wynik zamiast braku wyniku.
+  int _autoDetectGeneration = 0;
+  // Numer ostatniego wywołania [_applyAutoDetectMethod]. Każde wywołanie
+  // zaczyna od stop() i dopiero po kilku await (Firestore, geometria,
+  // profil taboru) woła start(), a start() jest no-op, gdy detektor już
+  // działa — więc bez tego numeru przy dwóch równoległych wywołaniach
+  // (np. potwierdzony odjazd z A5, a chwilę później ręczne dotknięcie A7,
+  // zanim wrócił getEntry dla A6) wygrywało to, które skończyło PIERWSZE,
+  // a starsze dodatkowo nadpisywało profil/estymatę i komunikat parametrami
+  // nieaktualnego odcinka: baner „Strefa hamowania" i próg uzbrojenia
+  // dotyczyły A5→A6, a detektor na A6→A7 zbroił się za wcześnie.
   // Aktywny profil dla bieżącego odcinka (ustawiany przy okazji odczytu w
   // _resolveCooldown) — zasila wskaźnik strefy hamowania w UI.
   LineReferenceProfile? _activeReferenceProfile;
@@ -714,36 +737,29 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     unawaited(_applyAutoDetectMethod());
   }
 
-  /// Numer ostatniego wywołania [_applyAutoDetectMethod]. Każde wywołanie
-  /// zaczyna od stop() i dopiero po kilku await (Firestore, geometria,
-  /// profil taboru) woła start(), a start() jest no-op, gdy detektor już
-  /// działa — więc bez tego numeru przy dwóch równoległych wywołaniach
-  /// (np. potwierdzony odjazd z A5, a chwilę później ręczne dotknięcie A7,
-  /// zanim wrócił getEntry dla A6) wygrywało to, które skończyło PIERWSZE,
-  /// a starsze dodatkowo nadpisywało profil/estymatę i komunikat parametrami
-  /// nieaktualnego odcinka: baner „Strefa hamowania" i próg uzbrojenia
-  /// dotyczyły A5→A6, a detektor na A6→A7 zbroił się za wcześnie.
-  int _autoDetectGeneration = 0;
-
   Future<void> _applyAutoDetectMethod() async {
-    final generation = ++_autoDetectGeneration;
-    bool stale() => !mounted || generation != _autoDetectGeneration;
-
     final stop = _selectedStop;
     final run = _selectedRun;
     final alreadyConfirmed =
         stop != null && _confirmations[stop.sequence] != null;
+
+    final generation = ++_autoDetectGeneration;
+    // Po każdym await: przestarzałe wywołanie NIGDY nie może dojść do
+    // start() ani setState — patrz komentarz przy _autoDetectGeneration.
+    bool stale() => !mounted || generation != _autoDetectGeneration;
 
     _motionService.stop();
     _beaconService.stop();
     if (stale()) return;
     if (_beaconStatusMessage != null ||
         _referenceTraceStatusMessage != null ||
+        _motionStatusMessage != null ||
         _activeReferenceProfile != null ||
         _activeKinematicEstimate != null) {
       setState(() {
         _beaconStatusMessage = null;
         _referenceTraceStatusMessage = null;
+        _motionStatusMessage = null;
         _activeReferenceProfile = null;
         _activeKinematicEstimate = null;
       });
@@ -855,6 +871,17 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
         // niezależnie kiedy zaczęła się cisza).
         armOnlyOnFreshQuiet: resolved.armOnlyOnFreshQuiet,
         onDepartureDetected: _onAutoDepartureDetected,
+        // Martwy strumień czujnika (web) — serwis już się zwinął, tu tylko
+        // gasimy zieloną ikonę i mówimy maszyniście, żeby NIE polegał na
+        // auto-wykrywaniu na tym urządzeniu.
+        onUnavailable: () {
+          if (stale()) return;
+          setState(
+            () => _motionStatusMessage =
+                'Czujnik ruchu nie dostarcza odczytów — auto-wykrywanie NIE działa na tym '
+                'urządzeniu (w przeglądarce potrzebna jest aplikacja natywna). Potwierdzaj odjazdy ręcznie.',
+          );
+        },
       );
       return;
     }
@@ -894,12 +921,25 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     }
     final cooldown = (await _resolveCooldown(line, run, stop, generation)).cooldown;
     if (stale()) return;
-    await _beaconService.start(
-      matchIdentifier: entry.matchIdentifier,
-      cooldown: cooldown,
-      onDepartureDetected: _onAutoDepartureDetected,
-    );
-    if (mounted) setState(() {});
+    try {
+      await _beaconService.start(
+        matchIdentifier: entry.matchIdentifier,
+        cooldown: cooldown,
+        onDepartureDetected: _onAutoDepartureDetected,
+      );
+    } catch (_) {
+      // Wyłączony Bluetooth albo brak uprawnień do skanowania — serwis już
+      // się zwinął (isActive == false); bez tego komunikatu maszynista
+      // widział "Nasłuchuję…" przy nasłuchu, który nie miał prawa zadziałać.
+      if (stale()) return;
+      setState(
+        () => _beaconStatusMessage =
+            'Nie udało się uruchomić skanowania BLE — włącz Bluetooth i sprawdź '
+            'uprawnienia aplikacji (Urządzenia w pobliżu / lokalizacja).',
+      );
+      return;
+    }
+    if (!stale()) setState(() {});
   }
 
   void _onAutoDepartureDetected() {
@@ -2241,6 +2281,14 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
                 ),
               ),
             ] else ...[
+              if (_motionStatusMessage != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: Text(
+                    _motionStatusMessage!,
+                    style: const TextStyle(fontSize: 11, color: Colors.orange),
+                  ),
+                ),
               if (_autoDetectMethod == AutoDetectMethod.referenceTrace)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),

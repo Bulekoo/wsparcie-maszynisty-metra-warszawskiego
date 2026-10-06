@@ -306,4 +306,39 @@ void main() {
 
     expect(candidates, isEmpty);
   });
+
+  test('przyspieszenie odjazdu z B zaczynające się w koszyku potwierdzenia nie jest brane za hamowanie', () {
+    // Regresja: potwierdzenie odjazdu następuje już PO ruszeniu składu, więc
+    // koszyk o t == b.t zawiera przyspieszenie odjazdu z B. W trybie magnitude
+    // (bez znaku) skan wsteczny brał go za pierwszy koszyk "hamowania", dwa
+    // koszyki postoju kończyły skan i realne hamowanie (150–194) w ogóle nie
+    // było wykrywane — strefa spadała do klamry legDuration-30 = 170.
+    final resolved = [
+      _point(actualSeconds: 72000, stationCode: 'A1'),
+      _point(actualSeconds: 72200, stationCode: 'A4'), // potwierdzenie w t=200
+    ];
+    final samples = <ShiftMotionSample>[];
+    void addRange(int fromT, int toT, double value) {
+      for (var t = fromT; t <= toT; t += 2) {
+        samples.add(_sample(baseMs, t, value));
+      }
+    }
+
+    addRange(0, 14, 1.0); // przyspieszenie z A1
+    addRange(16, 148, 0.08); // wybieg
+    addRange(150, 194, 1.0); // prawdziwe hamowanie do A4
+    addRange(196, 198, 0.05); // krótki postój na A4
+    addRange(200, 214, 1.0); // odjazd z A4 — zaczyna się DOKŁADNIE w koszyku potwierdzenia
+
+    final candidates = extractCandidateLegsFromResolved(
+      resolved: resolved,
+      samples: samples,
+      referenceStart: referenceStart,
+      stationName: _stationName,
+    );
+
+    expect(candidates, hasLength(1));
+    expect(candidates.first.legDurationSeconds, 200);
+    expect(candidates.first.brakingZoneOnsetSeconds, 150);
+  });
 }

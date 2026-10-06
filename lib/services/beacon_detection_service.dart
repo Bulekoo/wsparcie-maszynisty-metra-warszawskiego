@@ -16,6 +16,23 @@ import '../utils/beacon_matching.dart';
 /// tam, dlaczego zliczanie emisji dawało fałszywe odjazdy na pełnym peronie
 /// i żadnych w nocy.
 class BeaconDetectionService {
+  /// Seamy wyłącznie do testów jednostkowych — produkcyjnie zawsze statyczne
+  /// FlutterBluePlus (nie da się go podmienić inaczej niż przez wstrzyknięcie
+  /// tych dwóch wywołań).
+  BeaconDetectionService({
+    Stream<List<ScanResult>> Function()? scanResults,
+    Future<void> Function()? startScan,
+  })  : _scanResults = scanResults ?? _bleScanResults,
+        _startScan = startScan ?? _startBleScan;
+
+  final Stream<List<ScanResult>> Function() _scanResults;
+  final Future<void> Function() _startScan;
+
+  static Stream<List<ScanResult>> _bleScanResults() => FlutterBluePlus.scanResults;
+
+  static Future<void> _startBleScan() =>
+      FlutterBluePlus.startScan(continuousUpdates: true, removeIfGone: const Duration(seconds: 5));
+
   StreamSubscription<List<ScanResult>>? _sub;
   Timer? _ticker;
 
@@ -36,6 +53,15 @@ class BeaconDetectionService {
 
   bool get isActive => _sub != null;
 
+  /// Rzuca dalej błąd uruchomienia skanu (FlutterBluePlus robi `throw` przy
+  /// wyłączonym adapterze albo braku uprawnień BLUETOOTH_SCAN/lokalizacji na
+  /// Androidzie) — ale dopiero PO zwinięciu subskrypcji i zegara, żeby
+  /// [isActive] nie zostało na true przy martwym nasłuchu. Wcześniej wyjątek
+  /// wylatywał z nieawaitowanego wywołania, `_sub` zostawał ustawiony, UI
+  /// pokazywało zieloną ikonę i "Nasłuchuję…", a kolejne [start] wracały od
+  /// razu (bo `_sub != null`) — maszynista z wyłączonym Bluetooth nie dostawał
+  /// żadnego sygnału, że nic nie jest wykrywane. Ekran wywołujący łapie ten
+  /// wyjątek i pokazuje komunikat.
   Future<void> start({
     required String matchIdentifier,
     required void Function() onDepartureDetected,
@@ -44,7 +70,7 @@ class BeaconDetectionService {
     if (_sub != null) return;
     final tracker = BeaconAbsenceTracker(absence: absenceToConfirmDeparture, cooldown: cooldown);
 
-    _sub = FlutterBluePlus.scanResults.listen(
+    _sub = _scanResults().listen(
       (results) {
         final present = results.any(
           (r) => r.rssi >= _presenceRssiThreshold && deriveBeaconMatchIdentifier(r) == matchIdentifier,
@@ -59,7 +85,12 @@ class BeaconDetectionService {
     });
 
     if (!FlutterBluePlus.isScanningNow) {
-      await FlutterBluePlus.startScan(continuousUpdates: true, removeIfGone: const Duration(seconds: 5));
+      try {
+        await _startScan();
+      } catch (_) {
+        stop();
+        rethrow;
+      }
     }
   }
 

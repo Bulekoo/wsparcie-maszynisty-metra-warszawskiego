@@ -75,6 +75,23 @@ const _fallbackBrakingZoneFraction = 0.85;
 /// pomyleniem postoju w tunelu z przyjazdem.
 const _minBrakingZoneSeconds = 30;
 
+/// Ile sekund przed potwierdzeniem odjazdu z B kończy się okno próbek
+/// odcinka A→B. Potwierdzenie (ręczne tapnięcie albo auto po ~400 ms
+/// podtrzymanego ruchu) następuje już PO ruszeniu składu, a koszyk próbki
+/// trwa 2 s i ma `t` zaokrąglone do startu — koszyk o `t == b.t` sięga więc
+/// ~2,5 s za potwierdzenie i zawiera przyspieszenie ODJAZDU z B. W domyślnym
+/// trybie magnitude (bez znaku) wyglądał jak "hamowanie" tuż przy b.t: skan
+/// wsteczny brał go za początek strefy, dwa koszyki postoju kończyły skan i
+/// prawdziwe hamowanie (40–60 s) w ogóle nie było wykrywane — strefa spadała
+/// do minimum 30 s, a minArmDelay w PunctualityClockScreen uzbrajał
+/// wykrywanie dopiero w chwili przyjazdu. 5 s = koszyk (2 s) + zaokrąglenie
+/// (0,5 s) + opóźnienie potwierdzenia do ~2,5 s; postój na B trwa 20–40 s,
+/// więc ucięcie tych paru sekund ciszy niczego nie gubi. Nie wolno też
+/// "pomijać podwyższonych koszyków na końcu okna" zamiast ich ucinać —
+/// zostawałyby w szczycie okna i zawyżały próg [_elevatedFraction] dokładnie
+/// tak, jak kiedyś szczyt całego odcinka.
+const _postConfirmationGuardSeconds = 5;
+
 /// Fragment odcinka (od odjazdu) użyty do empirycznego ustalenia, który znak
 /// odpowiada przyspieszaniu — patrz [_findBrakingOnset]. Pierwsze 30%
 /// odcinka z pewnością obejmuje cały wybieg przyspieszenia, nawet na
@@ -268,7 +285,9 @@ List<CandidateLeg> extractCandidateLegsFromResolved({
     final legDuration = b.t - a.t;
     if (legDuration <= 0 || legDuration > _maxLegDurationSeconds) continue;
 
-    final legSamples = sampleTs.where((s) => s.t >= a.t && s.t <= b.t).toList();
+    // Okno odcinka kończy się [_postConfirmationGuardSeconds] PRZED
+    // potwierdzeniem odjazdu z B, nie na nim — patrz doc-comment stałej.
+    final legSamples = sampleTs.where((s) => s.t >= a.t && s.t <= b.t - _postConfirmationGuardSeconds).toList();
     if (legSamples.isEmpty) continue;
 
     final onsetT = _findBrakingOnset(legSamples: legSamples, legStart: a.t, legDuration: legDuration);

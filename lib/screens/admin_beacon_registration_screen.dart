@@ -112,7 +112,21 @@ class _AdminBeaconRegistrationScreenState
         }
       });
     });
-    await FlutterBluePlus.startScan(timeout: const Duration(seconds: 30));
+    try {
+      await FlutterBluePlus.startScan(timeout: const Duration(seconds: 30));
+    } catch (_) {
+      // Zgoda na Bluetooth nie oznacza włączonego adaptera (na iOS
+      // Permission.bluetooth jest "granted" także przy wyłączonym BT) —
+      // startScan rzuca wtedy wyjątek, który z nieawaitowanego onPressed
+      // ginął bez śladu: przycisk dalej "Skanuj", lista pusta, a administrator
+      // uznawał, że na peronie nie ma nadajników.
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Nie udało się uruchomić skanowania — włącz Bluetooth i sprawdź uprawnienia aplikacji'),
+        ),
+      );
+    }
   }
 
   @override

@@ -26,6 +26,14 @@ class _AdminSzlakTravelTimesScreenState extends State<AdminSzlakTravelTimesScree
 
   List<MetroLine> _lines = [];
   MetroLine? _selectedLine;
+  // Linia, dla której FAKTYCZNIE zbudowano _stations/_controllers — może
+  // różnić się od _selectedLine, dopóki trwa wczytywanie. Zapis bierze
+  // nazwę stąd, nie z dropdownu: inaczej szybka zmiana M2→M1 zapisywała
+  // klucze stacji M2 pod dokumentem M1 (set bez merge kasował realne czasy).
+  MetroLine? _loadedLine;
+  // Licznik wczytań — wygrywa OSTATNIO wybrana linia, nie ta, której
+  // odpowiedź z Firestore przyszła jako ostatnia.
+  int _loadGeneration = 0;
   List<Station> _stations = [];
   final Map<String, TextEditingController> _controllers = {};
   bool _loading = true;
@@ -56,11 +64,12 @@ class _AdminSzlakTravelTimesScreenState extends State<AdminSzlakTravelTimesScree
   }
 
   Future<void> _loadLine(MetroLine line) async {
+    final generation = ++_loadGeneration;
     setState(() => _loading = true);
     final stations = await _scheduleRepo.getStations(line.id!);
     stations.sort((a, b) => a.sequence.compareTo(b.sequence));
     final times = await _travelTimeService.get(line.name);
-    if (!mounted) return;
+    if (!mounted || generation != _loadGeneration) return;
     for (final c in _controllers.values) {
       c.dispose();
     }
@@ -74,6 +83,7 @@ class _AdminSzlakTravelTimesScreenState extends State<AdminSzlakTravelTimesScree
     }
     setState(() {
       _stations = stations;
+      _loadedLine = line;
       _loading = false;
     });
   }
@@ -82,8 +92,8 @@ class _AdminSzlakTravelTimesScreenState extends State<AdminSzlakTravelTimesScree
       stationCodeNumber(codeA) <= stationCodeNumber(codeB) ? codeA : codeB;
 
   Future<void> _save() async {
-    final line = _selectedLine;
-    if (line == null) return;
+    final line = _loadedLine;
+    if (line == null || _loading) return;
     setState(() => _saving = true);
     final map = <String, int>{};
     for (final entry in _controllers.entries) {

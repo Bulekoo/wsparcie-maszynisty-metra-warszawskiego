@@ -54,8 +54,18 @@ class _ShiftSmoothnessScreenState extends State<ShiftSmoothnessScreen> {
           ? widget.shift.startedAt
           : DateTime.fromMillisecondsSinceEpoch(local.first.timestampMs);
     } else {
-      points = await _syncService.fetchSynced(widget.shift.id);
-      referenceStart = widget.shift.startedAt;
+      final synced = await _syncService.fetchSynced(widget.shift.id);
+      points = synced.points;
+      // Ten sam układ odniesienia co wyżej: `t` zsynchronizowanych punktów
+      // też liczy się od PIERWSZEJ próbki czujnika (patrz
+      // buildSyncedMotionPayload), więc znaczniki stacji muszą startować w
+      // tym samym momencie — inaczej instruktor widział hamowanie kilka
+      // minut "po" etykiecie stacji. startedAt zostaje wyłącznie dla
+      // dokumentów sprzed dodania startMs.
+      final startMs = synced.startMs;
+      referenceStart = startMs != null
+          ? DateTime.fromMillisecondsSinceEpoch(startMs)
+          : widget.shift.startedAt;
     }
     final stationMarkers = _buildStationMarkers(referenceStart);
     if (!mounted) return;

@@ -15,7 +15,20 @@ import 'motion_settings_service.dart';
 /// realnych testów w terenie przed udostępnieniem szerszemu gronu
 /// maszynistów.
 class MotionDetectionService {
+  /// Seam wyłącznie do testów jednostkowych — produkcyjnie zawsze
+  /// `userAccelerometerEventStream` z sensors_plus.
+  MotionDetectionService({
+    Stream<UserAccelerometerEvent> Function(Duration samplingPeriod)? streamFactory,
+  }) : _streamFactory = streamFactory ?? _sensorStream;
+
+  static Stream<UserAccelerometerEvent> _sensorStream(Duration samplingPeriod) =>
+      userAccelerometerEventStream(samplingPeriod: samplingPeriod);
+
+  final Stream<UserAccelerometerEvent> Function(Duration samplingPeriod) _streamFactory;
+
   StreamSubscription<UserAccelerometerEvent>? _sub;
+  Timer? _watchdog;
+  int _samplesSinceStart = 0;
   DateTime? _aboveThresholdSince;
   DateTime? _lastTrigger;
   DateTime? _quietSince;
@@ -76,6 +89,19 @@ class MotionDetectionService {
   /// bezwzględnej.
   static const double defaultQuietTolerance = 0.10;
 
+  /// Po tylu sekundach od [start] bez minimum [watchdogMinSamples] próbek
+  /// uznajemy, że strumień czujnika jest martwy, i zwijamy nasłuch
+  /// ([onUnavailable]). Prawdziwy akcelerometr przy gameInterval (20 ms)
+  /// daje w tym czasie setki próbek, więc próg jest z ogromnym zapasem.
+  /// Potrzebne, bo na web (sensors_plus 7.1.0) strumień userAccelerometer
+  /// NIGDY nie zgłasza błędu: w Safari (brak LinearAccelerationSensor)
+  /// dostarcza dokładnie jedną zerową próbkę, a w Chrome odczyty trafiają
+  /// przez błąd biblioteki do kontrolera żyroskopu — w obu przypadkach
+  /// `onError` nie odpali, `_sub` zostaje ustawiony, a UI pokazuje zieloną
+  /// ikonę "czujnik aktywny" przy nasłuchu, który nigdy nic nie wykryje.
+  static const Duration defaultWatchdogTimeout = Duration(seconds: 5);
+  static const int watchdogMinSamples = 3;
+
   bool get isActive => _sub != null;
 
   /// Szczyt (wartość bezwzględna) ze ostatnich ~2,5s — kandydat na próbkę
@@ -125,8 +151,18 @@ class MotionDetectionService {
     Duration minArmDelay = Duration.zero,
     Duration minSustainedMotion = defaultMinSustainedMotion,
     bool armOnlyOnFreshQuiet = false,
+    void Function()? onUnavailable,
+    Duration watchdogTimeout = defaultWatchdogTimeout,
   }) {
-    if (_sub != null) return;
+    // OSTATNIE wywołanie wygrywa, nie pierwsze. Wywołujący
+    // (PunctualityClockScreen._applyAutoDetectMethod) jest fire-and-forget i
+    // między swoim stop() a start() ma kilka await-ów (Firestore, SQLite) —
+    // dwa nakładające się wywołania (szybka zmiana przystanku) kończyły się
+    // tak, że pierwsze, które dobiegło do start(), uruchamiało nasłuch z
+    // cooldown/minArmDelay POPRZEDNIEGO odcinka, a aktualne trafiało na
+    // `_sub != null` i było po cichu ignorowane — detektor uzbrajał się w
+    // złej strefie dla bieżącego przystanku.
+    stop();
     _aboveThresholdSince = null;
     // Bez tego resetu cooldown nowego odcinka liczył się od WYZWOLENIA
     // POPRZEDNIEGO odcinka (ten sam obiekt serwisu żyje przez cały kurs;
@@ -147,8 +183,15 @@ class MotionDetectionService {
     _peakBuffer.clear();
     _currentQuietRunPeak = null;
     _lastQuietFloorPeak = null;
-    _sub = userAccelerometerEventStream(samplingPeriod: SensorInterval.gameInterval).listen(
+    _samplesSinceStart = 0;
+    _watchdog = Timer(watchdogTimeout, () {
+      if (_sub == null || _samplesSinceStart >= watchdogMinSamples) return;
+      stop();
+      onUnavailable?.call();
+    });
+    _sub = _streamFactory(SensorInterval.gameInterval).listen(
       (event) {
+        _samplesSinceStart++;
         var value = _sampleValue(event, axis);
         if (axisInverted && axis != MotionAxis.magnitude) value = -value;
 
@@ -255,6 +298,8 @@ class MotionDetectionService {
   }
 
   void stop() {
+    _watchdog?.cancel();
+    _watchdog = null;
     _sub?.cancel();
     _sub = null;
     _aboveThresholdSince = null;
