@@ -105,7 +105,7 @@ class BreakResumeService {
             ),
           );
 
-        case BreakWalkNeedsObieg(:final obiegNumber, :final remainingTargets):
+        case BreakWalkNeedsObieg(:final obiegNumber, :final remainingTargets, :final handoffAtSeconds):
           hopCount++;
           if (hopCount > _maxHops) {
             return const BreakResumeFailed('Zbyt wiele zmian obiegu — sprawdź ręcznie.');
@@ -116,7 +116,21 @@ class BreakResumeService {
           if (chain.isEmpty) {
             return BreakResumeFailed('Obieg $obiegNumber nie istnieje w rozkładzie — sprawdź ręcznie.');
           }
-          runIndex = 0;
+          // Nowy obieg jeździ od rana, a skład przejmuje go dopiero o godzinie
+          // handoffu — wędrówka musi zacząć od pierwszego kursu PO tej
+          // godzinie, inaczej zwracała poranny kurs sprzed wielu godzin jako
+          // miejsce powrotu z przerwy (patrz firstRunIndexAtOrAfter).
+          if (handoffAtSeconds == null) {
+            return BreakResumeFailed(
+              'Nie udało się ustalić godziny przejścia na obieg $obiegNumber — sprawdź ręcznie.',
+            );
+          }
+          runIndex = firstRunIndexAtOrAfter(chain: chain, handoffAtSeconds: handoffAtSeconds);
+          if (runIndex == -1) {
+            return BreakResumeFailed(
+              'Obieg $obiegNumber nie ma już dziś kursów po przejęciu — sprawdź ręcznie.',
+            );
+          }
           stopIndex = -1;
 
         case BreakWalkUnresolvable(:final reason):

@@ -3,6 +3,7 @@ import 'package:meta/meta.dart';
 import '../data/repositories/schedule_repository.dart';
 import '../models/relief_break.dart';
 import '../models/train_run.dart';
+import '../utils/service_day_seconds.dart';
 import 'relief_shift_window.dart';
 
 /// Buduje oś czasu obiegów ([ReliefObieg]) z danych rozkładu tej aplikacji
@@ -56,16 +57,32 @@ class ReliefScheduleAdapter {
     return ObiegType.full;
   }
 
-  /// Spłaszcza wszystkie kursy obiegu (posortowane już wg startSeconds) w
-  /// jedną, monotonicznie rosnącą oś czasu (sekundy od północy pierwszego
-  /// kursu) — dodaje 86400 za każdym razem, gdy kolejny kurs "zawija się"
-  /// względem poprzedniego (przejście przez północ między kursami).
+  /// Spłaszcza wszystkie kursy obiegu w jedną, monotonicznie rosnącą oś
+  /// czasu (sekundy od północy pierwszego kursu) — dodaje 86400 za każdym
+  /// razem, gdy kolejny kurs "zawija się" względem poprzedniego (przejście
+  /// przez północ między kursami).
+  ///
+  /// Kursy są tu NAJPIERW układane w kolejności doby rozkładowej (patrz
+  /// [serviceDaySeconds]), a nie brane tak, jak przyszły: kurs po północy z
+  /// gołą godziną (np. powszedni obieg 5: A23 0:02, isNight=false) ustawiony
+  /// na początku listy nie robi żadnego skoku wstecz, więc obieg dostawał
+  /// "widmową" turę 0:02–0:40 PRZED realnym wjazdem 5:23, a jego prawdziwy
+  /// koniec (~0:40 następnej doby) nie był na końcu osi — generator pokazywał
+  /// go na górze listy, a slot podmiany z powrotem po północy nie istniał.
+  /// ScheduleRepository sortuje już tak samo; tu pilnujemy tego niezależnie
+  /// od ORDER BY, bo cała dalsza logika osi na tej kolejności polega.
   List<({String code, int t, int seq})> _flatten(List<TrainRun> runs, Map<String, int> seqByCode) {
     final out = <({String code, int t, int seq})>[];
     var dayOffset = 0;
     var lastT = -1;
-    for (final run in runs) {
-      for (final stop in run.stopTimes) {
+    final indexed = [for (var i = 0; i < runs.length; i++) (index: i, run: runs[i])];
+    indexed.sort((a, b) {
+      final byTime = _serviceDayStart(a.run).compareTo(_serviceDayStart(b.run));
+      // Stabilnie — przy równym starcie zostaje kolejność z repozytorium.
+      return byTime != 0 ? byTime : a.index.compareTo(b.index);
+    });
+    for (final entry in indexed) {
+      for (final stop in entry.run.stopTimes) {
         final raw = stop.scheduledSeconds;
         if (raw == null) continue;
         final seq = seqByCode[stop.stationCode];
@@ -81,6 +98,18 @@ class ReliefScheduleAdapter {
       }
     }
     return out;
+  }
+
+  /// Start kursu w sekundach doby rozkładowej — z pierwszego realnego
+  /// przystanku (tak samo liczy go zegar), z `startSeconds` jako zapasem;
+  /// kurs bez żadnej godziny ląduje na końcu (i tak nie da zdarzeń).
+  int _serviceDayStart(TrainRun run) {
+    for (final stop in run.stopTimes) {
+      final raw = stop.scheduledSeconds;
+      if (raw != null) return serviceDaySeconds(raw);
+    }
+    final start = run.startSeconds;
+    return start != null ? serviceDaySeconds(start) : 1 << 30;
   }
 
   /// Publiczne (mimo nazwy sugerującej wewnętrzność żeby nie kusić do

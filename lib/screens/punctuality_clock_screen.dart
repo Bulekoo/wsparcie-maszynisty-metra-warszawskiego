@@ -597,11 +597,23 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     );
   }
 
+  /// [generation] to numer wywołania [_applyAutoDetectMethod], dla którego
+  /// liczymy parametry — po każdym await sprawdzamy, czy to wciąż
+  /// najnowsze, bo ta metoda ustawia [_activeReferenceProfile] i
+  /// [_activeKinematicEstimate] (stan ekranu), a starsze wywołanie kończące
+  /// się później nadpisałoby je profilem nieaktualnego odcinka. Wynik dla
+  /// nieaktualnego wywołania nie ma znaczenia — wywołujący i tak go odrzuca.
   Future<({Duration cooldown, Duration? minArmDelay, bool armOnlyOnFreshQuiet})> _resolveCooldown(
     MetroLine line,
     TrainRun run,
     StopTime stop,
+    int generation,
   ) async {
+    const staleResult = (
+      cooldown: MotionDetectionService.defaultCooldown,
+      minArmDelay: null,
+      armOnlyOnFreshQuiet: false,
+    );
     final previous = previousRealStop(run.stopTimes, stop.sequence);
     if (previous == null) {
       final startSeconds = run.startSeconds;
@@ -631,6 +643,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
               fromStationCode: previous.stationCode,
               toStationCode: stop.stationCode,
             );
+      if (generation != _autoDetectGeneration) return staleResult;
       _activeReferenceProfile = profile;
       if (profile != null) {
         _activeKinematicEstimate = null;
@@ -650,6 +663,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
       // znanej fizyki pociągu, zanim spadniemy do najgrubszego poziomu
       // (płaski szlak administratora, bez strefy hamowania w ogóle).
       final estimate = await _estimateKinematicProfile(line, run, previous, stop);
+      if (generation != _autoDetectGeneration) return staleResult;
       _activeKinematicEstimate = estimate;
       if (estimate != null) {
         final minArmSeconds = (estimate.brakingZoneOnsetSeconds - _referenceSafetyMarginSeconds).clamp(
@@ -700,7 +714,21 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     unawaited(_applyAutoDetectMethod());
   }
 
+  /// Numer ostatniego wywołania [_applyAutoDetectMethod]. Każde wywołanie
+  /// zaczyna od stop() i dopiero po kilku await (Firestore, geometria,
+  /// profil taboru) woła start(), a start() jest no-op, gdy detektor już
+  /// działa — więc bez tego numeru przy dwóch równoległych wywołaniach
+  /// (np. potwierdzony odjazd z A5, a chwilę później ręczne dotknięcie A7,
+  /// zanim wrócił getEntry dla A6) wygrywało to, które skończyło PIERWSZE,
+  /// a starsze dodatkowo nadpisywało profil/estymatę i komunikat parametrami
+  /// nieaktualnego odcinka: baner „Strefa hamowania" i próg uzbrojenia
+  /// dotyczyły A5→A6, a detektor na A6→A7 zbroił się za wcześnie.
+  int _autoDetectGeneration = 0;
+
   Future<void> _applyAutoDetectMethod() async {
+    final generation = ++_autoDetectGeneration;
+    bool stale() => !mounted || generation != _autoDetectGeneration;
+
     final stop = _selectedStop;
     final run = _selectedRun;
     final alreadyConfirmed =
@@ -708,7 +736,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
 
     _motionService.stop();
     _beaconService.stop();
-    if (!mounted) return;
+    if (stale()) return;
     if (_beaconStatusMessage != null ||
         _referenceTraceStatusMessage != null ||
         _activeReferenceProfile != null ||
@@ -751,9 +779,11 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
           armOnlyOnFreshQuiet: false,
         );
       } else {
-        resolved = await _resolveCooldown(line, run, stop);
+        resolved = await _resolveCooldown(line, run, stop, generation);
       }
-      if (!mounted) return;
+      // Jawne `mounted` (nie tylko stale()) — linter use_build_context_synchronously
+      // widzi tylko dosłowny warunek przed użyciem context poniżej.
+      if (!mounted || stale()) return;
       final cooldown = resolved.cooldown;
       if (_autoDetectMethod == AutoDetectMethod.referenceTrace) {
         setState(() {
@@ -776,7 +806,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
         final trainNumber = context.read<ShiftProvider>().currentTrainNumber;
         if (trainNumber != null && trainNumber.isNotEmpty) {
           final train = await _fleetRepo.findTrainByNumber(trainNumber);
-          if (!mounted) return;
+          if (stale()) return;
           if (train != null) {
             final profile = await _adaptiveMotionProfiles.get(
               train.modelGroup,
@@ -788,7 +818,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
           }
         }
       }
-      if (!mounted) return;
+      if (stale()) return;
 
       _motionService.start(
         sensitivity: sensitivity,
@@ -854,7 +884,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
       stationCode: stop.stationCode,
       track: track,
     );
-    if (!mounted) return;
+    if (stale()) return;
     if (entry == null) {
       setState(
         () => _beaconStatusMessage =
@@ -862,8 +892,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
       );
       return;
     }
-    final cooldown = (await _resolveCooldown(line, run, stop)).cooldown;
-    if (!mounted) return;
+    final cooldown = (await _resolveCooldown(line, run, stop, generation)).cooldown;
+    if (stale()) return;
     await _beaconService.start(
       matchIdentifier: entry.matchIdentifier,
       cooldown: cooldown,

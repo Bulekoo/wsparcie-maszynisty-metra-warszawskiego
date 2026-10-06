@@ -96,6 +96,10 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
   StreamSubscription<List<LineClosure>>? _closuresSub;
   DateTime _now = DateTime.now();
 
+  /// Klucz doby rozkładowej, pod którym założono bieżące subskrypcje
+  /// zgłoszeń/zamian — do wykrycia zmiany doby w tickerze (patrz initState).
+  String? _subscribedDateKey;
+
   /// Numer obiegu wybranego jako pierwszy do zamiany kolejności — czekamy na
   /// wskazanie drugiego pociągu na schemacie, żeby dokończyć zamianę.
   String? _swapSourceObieg;
@@ -113,7 +117,22 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) => _init());
     _tickTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (mounted) setState(() => _now = _simulatedNow);
+      if (!mounted) return;
+      setState(() => _now = _simulatedNow);
+      // Subskrypcje zgłoszeń i lista kursów są przypięte do doby
+      // rozkładowej z chwili wyboru linii. Ekran bywa otwarty na stałe
+      // (dyspozytor), więc gdy o 3:00 zaczyna się nowa doba, trzeba je
+      // założyć na nowo — inaczej do końca dnia nasłuchiwałby wczorajszego
+      // klucza i pokazywał pociągi "czysto rozkładowo", bez żadnego sygnału,
+      // że zgłoszenia maszynistów już do niego nie docierają.
+      final subscribedKey = _subscribedDateKey;
+      if (subscribedKey != null &&
+          !_isLoading &&
+          subscribedKey != DepartureConfirmationRepository.todayKey()) {
+        final lineId = _lineId;
+        final lines = context.read<ScheduleProvider>().lines.where((l) => l.id == lineId);
+        if (lines.isNotEmpty) unawaited(_selectLine(lines.first));
+      }
     });
   }
 
@@ -155,9 +174,15 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
       _isLoading = false;
     });
 
+    // Jeden klucz dla obu subskrypcji i do porównania w tickerze (patrz
+    // initState) — liczony raz, żeby zmiana doby między tymi dwiema liniami
+    // nie rozjechała zgłoszeń i zamian na dwie różne daty.
+    final dateKey = DepartureConfirmationRepository.todayKey();
+    _subscribedDateKey = dateKey;
+
     await _confirmationsSub?.cancel();
     _confirmationsSub = _syncService
-        .watchToday(line: line.name, confirmationDate: DepartureConfirmationRepository.todayKey())
+        .watchToday(line: line.name, confirmationDate: dateKey)
         .listen((confirmations) {
       if (!mounted) return;
       setState(() => _confirmations = confirmations);
@@ -165,7 +190,7 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
 
     await _swapsSub?.cancel();
     _swapsSub = _swapSyncService
-        .watchToday(line: line.name, confirmationDate: DepartureConfirmationRepository.todayKey())
+        .watchToday(line: line.name, confirmationDate: dateKey)
         .listen((swaps) {
       if (!mounted) return;
       setState(() => _swaps = swaps);

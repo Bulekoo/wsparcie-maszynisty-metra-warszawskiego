@@ -94,6 +94,41 @@ void main() {
     expect(o.loops.isFinite, isTrue);
   });
 
+  test('kurs po północy (0:02, isNight=false) ustawiony PRZED porannym nie tworzy widmowej tury na początku osi', () {
+    // Powszedni obieg 5 w danych: ostatni kurs A23 0:02 → A1 0:40 ma gołe
+    // sekundy i isNight=false. Przekazany jako PIERWSZY (tak sortował kiedyś
+    // repozytorium: po samym startSeconds) nie robił skoku wstecz, więc oś
+    // zaczynała się o 0:02, a prawdziwy koniec ~0:40 następnej doby nie był
+    // ostatnim zdarzeniem — generator pokazywał obieg na górze listy jako
+    // startujący przed obiegiem 1, a slot podmiany po powrocie po północy
+    // nie istniał.
+    const half = 2700;
+    final night = <StopTime>[
+      StopTime(runId: 0, sequence: 0, stationCode: 'A23', scheduledSeconds: 120),
+      StopTime(runId: 0, sequence: 1, stationCode: 'A11', scheduledSeconds: 120 + half - 1296),
+      StopTime(runId: 0, sequence: 2, stationCode: 'A1', scheduledSeconds: 120 + half),
+    ];
+    final day = <StopTime>[];
+    for (var i = 0; i < 4; i++) {
+      day.addAll(_lapStops(5 * 3600 + 23 * 60 + i * 5400));
+    }
+    final unsorted = [_run(night), _run(day)];
+    final sorted = [_run(day), _run(night)];
+
+    final fromUnsorted = adapter.buildObiegForTesting('5', unsorted, _seqByCode, BreakShiftWindow.shift2);
+    final fromSorted = adapter.buildObiegForTesting('5', sorted, _seqByCode, BreakShiftWindow.shift2);
+    expect(fromUnsorted, isNotNull);
+    expect(fromSorted, isNotNull);
+
+    // Oś zaczyna się realnym wjazdem 5:23, a kończy po północy (+24h).
+    expect(fromUnsorted!.firstT, 5 * 3600 + 23 * 60);
+    expect(fromUnsorted.lastT, 86400 + 120 + half);
+    // Kolejność na wejściu nie ma znaczenia — ten sam obieg, ta sama oś.
+    expect(fromUnsorted.firstT, fromSorted!.firstT);
+    expect(fromUnsorted.lastT, fromSorted.lastT);
+    expect(fromUnsorted.events.map((e) => e.t).toList(), fromSorted.events.map((e) => e.t).toList());
+  });
+
   test('brak przystanków na obsługiwanych stacjach → null (nie crashuje)', () {
     final stops = [StopTime(runId: 0, sequence: 0, stationCode: 'ZZZ', scheduledSeconds: 100)];
     final o = adapter.buildObiegForTesting('X', [_run(stops)], _seqByCode, BreakShiftWindow.shift1);

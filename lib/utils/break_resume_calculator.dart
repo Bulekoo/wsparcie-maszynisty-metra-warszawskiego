@@ -1,6 +1,7 @@
 import '../models/break_option.dart';
 import '../models/stop_time.dart';
 import '../models/train_run.dart';
+import 'service_day_seconds.dart';
 import 'station_direction.dart';
 
 /// Wynik wędrówki po jednym już wczytanym łańcuchu kursów (jedno wywołanie
@@ -35,7 +36,21 @@ class BreakWalkNeedsObieg extends BreakWalkStep {
   final String obiegNumber;
   final List<String> remainingTargets;
 
-  const BreakWalkNeedsObieg({required this.obiegNumber, required this.remainingTargets});
+  /// Rozkładowy czas ostatniego realnego przystanku tego łańcucha (w jego
+  /// znormalizowanej osi, patrz [walkForTargetSequence]) — czyli godzina, o
+  /// której skład faktycznie przechodzi na [obiegNumber]. Bez niej wędrówka
+  /// po nowym łańcuchu zaczynała się od jego PIERWSZEGO kursu (od rana) i
+  /// pierwsze napotkanie stacji docelowej w porannym kursie wracało jako
+  /// miejsce powrotu z przerwy zgłoszonej o 15:00 — patrz
+  /// [firstRunIndexAtOrAfter]. Null tylko, gdy łańcuch nie miał żadnego
+  /// przystanku z godziną (dane uszkodzone).
+  final int? handoffAtSeconds;
+
+  const BreakWalkNeedsObieg({
+    required this.obiegNumber,
+    required this.remainingTargets,
+    required this.handoffAtSeconds,
+  });
 }
 
 class BreakWalkUnresolvable extends BreakWalkStep {
@@ -226,6 +241,7 @@ BreakWalkStep walkForTargetSequence({
       return BreakWalkNeedsObieg(
         obiegNumber: classified.obiegNumber!,
         remainingTargets: targets,
+        handoffAtSeconds: prevNormalized,
       );
     }
     // Brak handoffu na tym kursie — kontynuuj na kolejnym w TYM SAMYM
@@ -233,6 +249,38 @@ BreakWalkStep walkForTargetSequence({
   }
 
   return const BreakWalkEndOfService();
+}
+
+/// Indeks pierwszego kursu w [chain] (łańcuch obiegu, na który skład
+/// przechodzi), który zaczyna się nie wcześniej niż [handoffAtSeconds]
+/// (patrz [BreakWalkNeedsObieg.handoffAtSeconds]) — od niego trzeba wznowić
+/// wędrówkę, bo wcześniejsze kursy nowego obiegu już odjechały, zanim ten
+/// skład go przejął. -1, gdy nowy obieg nie ma już dziś żadnego kursu po
+/// przejęciu (lepiej odmówić niż wskazać poranny kurs sprzed kilku godzin).
+///
+/// Oba czasy porównywane w sekundach DOBY ROZKŁADOWEJ (patrz
+/// [serviceDaySeconds]): oś wędrówki po poprzednim łańcuchu może już mieć
+/// doliczone +24h za przejście przez północ, a kursy nowego obiegu mają gołe
+/// godziny — po zrzutowaniu obu na jedną dobę rozkładową handoff o 0:30
+/// (po północy) poprawnie trafia na kurs 0:45, a nie na poranny 5:20.
+int firstRunIndexAtOrAfter({
+  required List<TrainRun> chain,
+  required int handoffAtSeconds,
+}) {
+  final handoff = serviceDaySeconds(handoffAtSeconds % 86400);
+  for (var i = 0; i < chain.length; i++) {
+    int? start;
+    for (final stop in chain[i].stopTimes) {
+      if (stop.scheduledSeconds != null) {
+        start = stop.scheduledSeconds;
+        break;
+      }
+    }
+    start ??= chain[i].startSeconds;
+    if (start == null) continue;
+    if (serviceDaySeconds(start) >= handoff) return i;
+  }
+  return -1;
 }
 
 /// Sprawdza, czy kierunek jazdy na znalezionym przystanku zgadza się z tym,

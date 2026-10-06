@@ -490,7 +490,10 @@ class _HomeScreenState extends State<HomeScreen> {
     String? instructorNotes;
     if (isInstructorOrAdmin && activeLineName != null) {
       if (!mounted) return;
-      instructorNotes = await _recordStpTrips(lineName: activeLineName);
+      instructorNotes = await _recordStpTrips(
+        lineName: activeLineName,
+        shiftStartedAt: shiftProvider.activeShift?.startedAt ?? DateTime.now(),
+      );
     }
     if (!mounted) return;
 
@@ -528,8 +531,17 @@ class _HomeScreenState extends State<HomeScreen> {
   /// każdy wybór jest od razu powiązany z realnym numerem ewidencyjnym, więc
   /// od razu odświeżamy tej osobie autoryzację STP (jeśli ma konto w
   /// aplikacji) — nie tylko dopisujemy notatkę do raportu.
-  Future<String?> _recordStpTrips({required String lineName}) async {
-    final dateKey = DateFormat('yyyy-MM-dd').format(DateTime.now());
+  Future<String?> _recordStpTrips({
+    required String lineName,
+    required DateTime shiftStartedAt,
+  }) async {
+    // Płachta DNIA ROZPOCZĘCIA służby, nie dzisiejsza: instruktor kończący
+    // III zmianę po północy (typowo 00:30–02:00) dostawałby obsadę
+    // jutrzejszego dnia — innych ludzi niż ci, którzy tej nocy faktycznie
+    // wyjeżdżali na STP, więc nie dało się ich zaznaczyć i autoryzacja STP
+    // nie była odświeżana. Ten sam klucz, którym ShiftProvider śledzi
+    // płachtę bieżącej służby.
+    final dateKey = DateFormat('yyyy-MM-dd').format(shiftStartedAt);
     final selected = await showStpTripPicker(
       context,
       lineName: lineName,
