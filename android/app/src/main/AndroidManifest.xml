@@ -57,5 +57,22 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
+        <!-- Widoczność pakietów dla url_launcher (Android 11+/API 30): bez tych
+             wpisów canLaunchUrl dla tel:/sms:/https: zwraca false, więc spis
+             telefonów nie dzwonił, a kafelek „Przerwy" kończył się błędem.
+             url_launcher sprawdza i uruchamia przez ACTION_VIEW (nie DIAL),
+             dlatego filtry są na VIEW — patrz README url_launcher. -->
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="tel"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="sms"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="https"/>
+        </intent>
     </queries>
 </manifest>

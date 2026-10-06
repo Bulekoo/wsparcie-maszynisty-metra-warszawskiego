@@ -4,13 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../data/vcard_export.dart';
 import '../models/contact.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/directory_provider.dart';
+import '../utils/external_launch.dart';
 import 'add_contact_screen.dart';
 import 'directory_upload_screen.dart';
 
@@ -139,9 +139,11 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
   }
 
   Future<void> _call(String mobile) async {
-    final uri = Uri.parse('tel:+48$mobile');
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri);
+    final ok = await launchExternal(contactTelUri(mobile));
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nie udało się otworzyć telefonu')),
+      );
     }
   }
 

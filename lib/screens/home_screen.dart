@@ -25,6 +25,7 @@ import '../services/crew_roster_sync_service.dart';
 import '../services/app_notification_service.dart';
 import '../services/shift_reminder_scheduler.dart';
 import '../services/team_shift_hours_service.dart';
+import '../utils/external_launch.dart';
 import '../utils/roster_codes.dart';
 import '../utils/shift_visibility.dart';
 import '../widgets/stp_trip_picker.dart';
@@ -425,7 +426,7 @@ class _HomeScreenState extends State<HomeScreen> {
               title: const Text('Zadzwoń'),
               onTap: () {
                 Navigator.pop(context);
-                launchUrl(Uri.parse('tel:+48$mobile'));
+                _launchOrNotify(contactTelUri(mobile), 'Nie udało się otworzyć telefonu');
               },
             ),
             ListTile(
@@ -433,7 +434,7 @@ class _HomeScreenState extends State<HomeScreen> {
               title: const Text('SMS'),
               onTap: () {
                 Navigator.pop(context);
-                launchUrl(Uri.parse('sms:+48$mobile'));
+                _launchOrNotify(contactSmsUri(mobile), 'Nie udało się otworzyć SMS-ów');
               },
             ),
           ],
@@ -574,15 +575,24 @@ class _HomeScreenState extends State<HomeScreen> {
   /// strona — na razie nie ma wspólnego logowania ani danych z tą aplikacją
   /// (patrz `metro-relief-planner-main`), więc otwieramy je zwyczajnie w
   /// przeglądarce zamiast integrować na siłę.
-  Future<void> _openReliefPlanner() async {
-    final uri = Uri.parse('https://przerwy-metro.web.app');
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } else if (mounted) {
+  Future<void> _openReliefPlanner() => _launchOrNotify(
+        Uri.parse('https://przerwy-metro.web.app'),
+        'Nie udało się otworzyć narzędzia Przerwy',
+        mode: LaunchMode.externalApplication,
+      );
+
+  /// Jedna obsługa porażki dla telefonu/SMS-a/przeglądarki: zamiast cichego
+  /// „nic się nie stało" użytkownik widzi snackbar (patrz launchExternal —
+  /// dlaczego nie ma tu canLaunchUrl).
+  Future<void> _launchOrNotify(
+    Uri uri,
+    String failureMessage, {
+    LaunchMode mode = LaunchMode.platformDefault,
+  }) async {
+    final ok = await launchExternal(uri, mode: mode);
+    if (!ok && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Nie udało się otworzyć narzędzia Przerwy'),
-        ),
+        SnackBar(content: Text(failureMessage)),
       );
     }
   }
