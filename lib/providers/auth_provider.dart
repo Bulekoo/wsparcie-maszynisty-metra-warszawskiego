@@ -1,10 +1,17 @@
 import 'dart:async';
 
+import 'package:firebase_auth/firebase_auth.dart' show User;
 import 'package:flutter/foundation.dart';
 
 import '../services/auth_service.dart';
+import '../utils/service_number_login.dart';
 
-enum AuthStatus { loading, signedOut, signedIn }
+/// [error]: Firebase pamięta sesję, ale profilu `users/{uid}` nie dało się
+/// wczytać (np. web bez cache offline w tunelu, brak uprawnień). Bez tego
+/// stanu wyjątek ginął w subskrypcji strumienia, status zostawał [loading]
+/// i AuthGate kręcił spinnerem bez końca — bez przycisku „Ponów” ani
+/// „Wyloguj”.
+enum AuthStatus { loading, signedOut, signedIn, error }
 
 class AuthProvider extends ChangeNotifier {
   final AuthService _authService;
@@ -16,29 +23,50 @@ class AuthProvider extends ChangeNotifier {
   bool isSubmitting = false;
 
   AuthProvider({AuthService? authService}) : _authService = authService ?? AuthService() {
-    _authSub = _authService.authStateChanges.listen((user) async {
-      if (user == null) {
-        appUser = null;
-        status = AuthStatus.signedOut;
-        notifyListeners();
-        return;
-      }
-      final loaded = await _authService.loadCurrentAppUser();
-      if (loaded == null || !loaded.exists) {
-        // Profil usunięty przez administratora — nie ma już czego pokazać,
-        // więc od razu wylogowujemy zamiast wpuszczać do aplikacji z pustym
-        // kontem (patrz komentarz przy AppUser.exists).
-        errorMessage = 'To konto zostało usunięte przez administratora.';
-        await _authService.signOut();
-        appUser = null;
-        status = AuthStatus.signedOut;
-        notifyListeners();
-        return;
-      }
-      appUser = loaded;
-      status = AuthStatus.signedIn;
+    _authSub = _authService.authStateChanges.listen(_handleAuthUser);
+  }
+
+  Future<void> _handleAuthUser(User? user) async {
+    if (user == null) {
+      appUser = null;
+      status = AuthStatus.signedOut;
       notifyListeners();
-    });
+      return;
+    }
+    final AppUser? loaded;
+    try {
+      loaded = await _authService.loadCurrentAppUser();
+    } catch (e) {
+      // Nie wylogowujemy: sesja jest dobra, zawiódł tylko odczyt profilu —
+      // po odzyskaniu sieci wystarczy „Ponów” (patrz retryLoad).
+      errorMessage = 'Nie udało się wczytać danych konta — sprawdź połączenie i spróbuj ponownie.';
+      status = AuthStatus.error;
+      notifyListeners();
+      return;
+    }
+    if (loaded == null || !loaded.exists) {
+      // Profil usunięty przez administratora — nie ma już czego pokazać,
+      // więc od razu wylogowujemy zamiast wpuszczać do aplikacji z pustym
+      // kontem (patrz komentarz przy AppUser.exists).
+      errorMessage = 'To konto zostało usunięte przez administratora.';
+      await _authService.signOut();
+      appUser = null;
+      status = AuthStatus.signedOut;
+      notifyListeners();
+      return;
+    }
+    appUser = loaded;
+    status = AuthStatus.signedIn;
+    notifyListeners();
+  }
+
+  /// Ponawia wczytanie profilu po [AuthStatus.error] — strumień
+  /// authStateChanges nie wyemituje użytkownika drugi raz sam z siebie.
+  Future<void> retryLoad() {
+    errorMessage = null;
+    status = AuthStatus.loading;
+    notifyListeners();
+    return _handleAuthUser(_authService.currentUser);
   }
 
   @override
@@ -48,6 +76,13 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<bool> signIn(String email, String password) => _submit(() => _authService.signIn(email, password));
+
+  /// Logowanie numerem służbowym może mieć kilka adresów do sprawdzenia
+  /// (patrz loginCandidatesFromLookup) — bierzemy pierwszy, który przyjmie
+  /// hasło.
+  Future<bool> signInWithAny(List<String> identifiers, String password) => _submit(
+        () => signInFirstMatching(identifiers, (identifier) => _authService.signIn(identifier, password)),
+      );
 
   Future<bool> updateProfile({
     required String phoneNumber,

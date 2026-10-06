@@ -87,6 +87,8 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
         );
         Navigator.pop(context, true);
       }
+    } on ServiceNumberTakenException catch (e) {
+      setState(() => _errorMessage = e.toString());
     } catch (e) {
       setState(() => _errorMessage = 'Nie udało się zapisać zmian');
     } finally {

@@ -16,6 +16,21 @@ class ProvisionedAccount {
   ProvisionedAccount({required this.serviceNumber, required this.tempPassword});
 }
 
+/// Konto logowania w Firebase Auth powstało, profil `users/{uid}` nie, a
+/// próba skasowania konta logowania też się nie udała. Takiego konta nie
+/// da się ani założyć ponownie (email-already-in-use), ani naprawić z
+/// aplikacji — administrator musi usunąć użytkownika w konsoli Firebase.
+class OrphanedAuthAccountException implements Exception {
+  final String serviceNumber;
+  final Object cause;
+
+  OrphanedAuthAccountException(this.serviceNumber, this.cause);
+
+  @override
+  String toString() =>
+      'Konto logowania $serviceNumber powstało bez profilu i nie dało się go cofnąć: $cause';
+}
+
 /// Zakłada konta maszynistów na podstawie spisu telefonów: administrator
 /// dostaje tylko login (numer służbowy) i hasło tymczasowe do przekazania
 /// kierowcy, a ten musi je zmienić przy pierwszym logowaniu (patrz
@@ -27,6 +42,19 @@ class ProvisionedAccount {
 /// na dodatkowej, pomocniczej instancji FirebaseApp, żeby sesja
 /// administratora w głównej aplikacji w ogóle się nie zmieniła.
 class AccountProvisioningService {
+  AccountProvisioningService({
+    FirebaseFirestore? firestore,
+    Future<FirebaseAuth> Function()? secondaryAuth,
+  })  : _firestoreOverride = firestore,
+        _secondaryAuthOverride = secondaryAuth;
+
+  // Leniwie, nie w polu — ekran tworzy serwis w inicjalizatorze pola, a
+  // testy podstawiają atrapy bez inicjalizacji Firebase.
+  final FirebaseFirestore? _firestoreOverride;
+  final Future<FirebaseAuth> Function()? _secondaryAuthOverride;
+
+  FirebaseFirestore get _firestore => _firestoreOverride ?? FirebaseFirestore.instance;
+
   static const _secondaryAppName = 'AccountProvisioning';
   static const _upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
   static const _lower = 'abcdefghijkmnopqrstuvwxyz';
@@ -55,37 +83,63 @@ class AccountProvisioningService {
     return password;
   }
 
+  Future<FirebaseAuth> _resolveSecondaryAuth() async {
+    if (_secondaryAuthOverride != null) return _secondaryAuthOverride();
+    return FirebaseAuth.instanceFor(app: await _secondaryApp());
+  }
+
+  /// Trzy kroki (konto Auth, profil `users/{uid}`, wpis `login_lookup`) nie
+  /// są jedną transakcją — Auth i Firestore to osobne usługi. Jeśli konto
+  /// Auth już powstało, a zapis profilu padł (słaby zasięg w zajezdni,
+  /// błąd reguł), zostawało konto logowania bez profilu: ponowne „Utwórz
+  /// konto” kończyło się email-already-in-use, konta nie było na liście,
+  /// a maszynista po zalogowaniu widział „usunięte przez administratora”.
+  /// Dlatego profil i wpis logowania idą jednym batchem, a gdy batch padnie,
+  /// kasujemy świeżo założone konto Auth (jesteśmy nim jeszcze zalogowani
+  /// na pomocniczej instancji), żeby dało się spróbować jeszcze raz.
   Future<ProvisionedAccount> createAccountForContact(Contact contact) async {
-    final app = await _secondaryApp();
-    final secondaryAuth = FirebaseAuth.instanceFor(app: app);
+    final secondaryAuth = await _resolveSecondaryAuth();
     final password = generateTempPassword();
     final email = pseudoEmailForServiceNumber(contact.evidenceNumber);
 
     final credential =
         await secondaryAuth.createUserWithEmailAndPassword(email: email, password: password);
-    final uid = credential.user!.uid;
-    await secondaryAuth.signOut();
-
-    await FirebaseFirestore.instance.collection('users').doc(uid).set({
-      'email': email,
-      'role': UserRole.maszynista.code,
-      'approved': true,
-      'mustChangePassword': true,
-      'firstName': contact.firstName,
-      'lastName': contact.lastName,
-      'serviceNumber': contact.evidenceNumber,
-      'licenseNumber': contact.driverNumber ?? '',
-      'licenseStatus': contact.driverNumber == null ? (contact.driverStatus ?? '') : '',
-      'phoneNumber': contact.mobile,
-      'secondaryPhone': contact.secondaryPhone ?? '',
-      'createdAt': FieldValue.serverTimestamp(),
-    });
-    // Pozwala ekranowi logowania zamienić numer służbowy na e-mail konta bez
-    // wcześniejszego zalogowania (patrz resolveLoginIdentifier).
-    await FirebaseFirestore.instance
-        .collection('login_lookup')
-        .doc(contact.evidenceNumber)
-        .set({'uid': uid, 'email': email});
+    final user = credential.user!;
+    try {
+      final batch = _firestore.batch();
+      batch.set(_firestore.collection('users').doc(user.uid), {
+        'email': email,
+        'role': UserRole.maszynista.code,
+        'approved': true,
+        'mustChangePassword': true,
+        'firstName': contact.firstName,
+        'lastName': contact.lastName,
+        'serviceNumber': contact.evidenceNumber,
+        'licenseNumber': contact.driverNumber ?? '',
+        'licenseStatus': contact.driverNumber == null ? (contact.driverStatus ?? '') : '',
+        'phoneNumber': contact.mobile,
+        'secondaryPhone': contact.secondaryPhone ?? '',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      // Pozwala ekranowi logowania zamienić numer służbowy na e-mail konta bez
+      // wcześniejszego zalogowania (patrz resolveLoginIdentifiers).
+      batch.set(
+        _firestore.collection('login_lookup').doc(contact.evidenceNumber),
+        {'uid': user.uid, 'email': email},
+      );
+      await batch.commit();
+    } catch (e) {
+      try {
+        await user.delete();
+      } catch (deleteError) {
+        throw OrphanedAuthAccountException(contact.evidenceNumber, deleteError);
+      }
+      rethrow;
+    } finally {
+      // Wylogowanie dopiero tutaj — do skasowania konta Auth potrzebna jest
+      // jeszcze sesja tego użytkownika na pomocniczej instancji.
+      await secondaryAuth.signOut();
+    }
 
     return ProvisionedAccount(serviceNumber: contact.evidenceNumber, tempPassword: password);
   }

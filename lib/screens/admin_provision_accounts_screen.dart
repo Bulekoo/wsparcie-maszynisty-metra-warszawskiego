@@ -67,9 +67,25 @@ class _AdminProvisionAccountsScreenState
       };
       if (mounted) await _showCredentialsDialog(contact, account);
     } catch (e) {
-      final message = e.toString().contains('email-already-in-use')
-          ? 'Konto dla tego numeru służbowego już istnieje'
-          : 'Nie udało się założyć konta';
+      final String message;
+      if (e is OrphanedAuthAccountException) {
+        message =
+            'Konto logowania ${contact.evidenceNumber} powstało, ale zapis profilu się nie '
+            'udał i nie dało się go cofnąć — usuń tego użytkownika w konsoli Firebase '
+            '(Authentication) i spróbuj ponownie.';
+      } else if (e.toString().contains('email-already-in-use')) {
+        // Numer bez dokumentu `users` na liście = konto logowania w Firebase
+        // Auth bez profilu (np. po „Usuń konto”, które z aplikacji nie może
+        // skasować konta Auth) — nie da się go odtworzyć stąd, a sam
+        // komunikat „już istnieje” odsyłał administratora w ślepy zaułek.
+        message = _existingServiceNumbers.contains(contact.evidenceNumber.trim())
+            ? 'Konto dla tego numeru służbowego już istnieje'
+            : 'Konto logowania ${contact.evidenceNumber} istnieje w Firebase Auth, ale bez '
+                'profilu w aplikacji (np. po wcześniejszym usunięciu konta). Usuń tego '
+                'użytkownika w konsoli Firebase (Authentication) i załóż konto ponownie.';
+      } else {
+        message = 'Nie udało się założyć konta';
+      }
       if (mounted) {
         ScaffoldMessenger.of(
           context,

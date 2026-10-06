@@ -3,7 +3,21 @@ import 'package:cloud_functions/cloud_functions.dart';
 
 import '../models/machinist_authorization.dart';
 import '../models/user_role.dart';
+import '../utils/service_number_login.dart';
 import 'auth_service.dart';
+
+/// Nowy numer służbowy ma już wpis w `login_lookup` należący do INNEGO
+/// konta — zapis przepiąłby logowanie tym numerem na cudze konto, więc
+/// odmawiamy zamiast nadpisywać.
+class ServiceNumberTakenException implements Exception {
+  final String serviceNumber;
+
+  ServiceNumberTakenException(this.serviceNumber);
+
+  @override
+  String toString() =>
+      'Numer służbowy $serviceNumber jest już przypisany do innego konta';
+}
 
 /// Operacje dostępne wyłącznie dla administratora: przegląd i edycja
 /// kont innych użytkowników. Firestore Rules egzekwują to niezależnie
@@ -35,7 +49,16 @@ class AdminService {
     required bool isBetaTester,
     required bool canUseBreakPlanner,
   }) async {
-    await _firestore.collection('users').doc(uid).update({
+    final userRef = _firestore.collection('users').doc(uid);
+    // Stary numer bierzemy z bazy, nie z ekranu — to on wskazuje, który wpis
+    // `login_lookup` należy przenieść.
+    final current = await userRef.get();
+    final currentData = current.data() ?? const <String, dynamic>{};
+    final oldServiceNumber =
+        (currentData['serviceNumber'] as String? ?? '').trim();
+
+    final batch = _firestore.batch();
+    batch.update(userRef, {
       'role': role.code,
       'firstName': firstName,
       'lastName': lastName,
@@ -45,6 +68,61 @@ class AdminService {
       'approved': approved,
       'isBetaTester': isBetaTester,
       'canUseBreakPlanner': canUseBreakPlanner,
+    });
+    if (serviceNumber.trim() != oldServiceNumber) {
+      await _moveLoginLookup(
+        batch,
+        uid: uid,
+        from: oldServiceNumber,
+        to: serviceNumber.trim(),
+        accountEmail: currentData['email'] as String? ?? '',
+      );
+    }
+    await batch.commit();
+  }
+
+  /// Konto założone z listy kontaktów loguje się numerem służbowym przez
+  /// wpis `login_lookup/{numer}` (patrz resolveLoginIdentifiers). Sama
+  /// zmiana pola `serviceNumber` w profilu zostawiała ten wpis pod starym
+  /// numerem: nowym numerem nie dało się zalogować, stary logował dalej
+  /// przez osierocony wpis, a deleteUser (kasujący po nowym numerze) nigdy
+  /// go nie sprzątał. Dlatego wpis wędruje razem z numerem, w tym samym
+  /// batchu co profil.
+  Future<void> _moveLoginLookup(
+    WriteBatch batch, {
+    required String uid,
+    required String from,
+    required String to,
+    required String accountEmail,
+  }) async {
+    final lookups = _firestore.collection('login_lookup');
+
+    Map<String, dynamic>? oldEntry;
+    if (from.isNotEmpty) {
+      final oldDoc = await lookups.doc(from).get();
+      // Wpis innego konta pod starym numerem (np. numer odzyskany po kimś)
+      // nie jest nasz — nie ruszamy go.
+      if (oldDoc.exists && oldDoc.data()?['uid'] == uid) {
+        oldEntry = oldDoc.data();
+        batch.delete(oldDoc.reference);
+      }
+    }
+
+    if (to.isEmpty) return;
+    final newDoc = await lookups.doc(to).get();
+    if (newDoc.exists && newDoc.data()?['uid'] != uid) {
+      throw ServiceNumberTakenException(to);
+    }
+    // E-mail logowania: ze starego wpisu (może już być prawdziwy adres po
+    // potwierdzeniu, patrz AuthService._loadAppUser), a gdy wpisu nie było
+    // — pseudo-adres z profilu, o ile konto w ogóle loguje się numerem.
+    final loginEmail = oldEntry?['email'] as String? ??
+        (accountEmail.endsWith('@$pseudoEmailDomain') ? accountEmail : null);
+    if (loginEmail == null || loginEmail.isEmpty) return;
+    batch.set(newDoc.reference, {
+      ...?oldEntry,
+      'uid': uid,
+      'email': loginEmail,
     });
   }
 

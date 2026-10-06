@@ -29,8 +29,8 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _submit(AuthProvider auth) async {
     if (!_formKey.currentState!.validate()) return;
-    final identifier = await resolveLoginIdentifier(_emailController.text);
-    final success = await auth.signIn(identifier, _passwordController.text);
+    final identifiers = await resolveLoginIdentifiers(_emailController.text);
+    final success = await auth.signInWithAny(identifiers, _passwordController.text);
     if (success) {
       TextInput.finishAutofillContext();
       if (mounted) {

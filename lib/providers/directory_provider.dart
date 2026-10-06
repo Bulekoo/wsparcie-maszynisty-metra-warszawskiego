@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../data/repositories/directory_repository.dart';
 import '../models/contact.dart';
+import '../utils/evidence_number.dart';
 
 class DirectoryProvider extends ChangeNotifier {
   final _repository = DirectoryRepository();
@@ -70,7 +71,7 @@ class DirectoryProvider extends ChangeNotifier {
   /// jeśli numer ewidencyjny już istnieje w spisie (musi być unikalny —
   /// to na nim opiera się m.in. zakładanie kont, patrz AccountProvisioningService).
   Future<bool> addContact(Contact contact, {required String updatedByUid}) async {
-    final duplicate = contacts.any((c) => c.evidenceNumber.trim() == contact.evidenceNumber.trim());
+    final duplicate = contacts.any((c) => _sameEvidenceNumber(c.evidenceNumber, contact.evidenceNumber));
     if (duplicate) {
       errorMessage = 'Kontakt z numerem ewidencyjnym ${contact.evidenceNumber} już istnieje';
       notifyListeners();
@@ -96,8 +97,8 @@ class DirectoryProvider extends ChangeNotifier {
     Contact updated, {
     required String updatedByUid,
   }) async {
-    final duplicate = original.evidenceNumber != updated.evidenceNumber &&
-        contacts.any((c) => c.evidenceNumber.trim() == updated.evidenceNumber.trim());
+    final duplicate = !_sameEvidenceNumber(original.evidenceNumber, updated.evidenceNumber) &&
+        contacts.any((c) => _sameEvidenceNumber(c.evidenceNumber, updated.evidenceNumber));
     if (duplicate) {
       errorMessage = 'Kontakt z numerem ewidencyjnym ${updated.evidenceNumber} już istnieje';
       notifyListeners();
@@ -129,8 +130,13 @@ class DirectoryProvider extends ChangeNotifier {
     final key = evidenceNumber.trim();
     if (key.isEmpty) return null;
     for (final c in contacts) {
-      if (c.evidenceNumber.trim() == key) return c;
+      if (_sameEvidenceNumber(c.evidenceNumber, key)) return c;
     }
     return null;
   }
+
+  // '123' i '0123' to ta sama osoba — starsze ręczne wpisy mogły trafić do
+  // spisu bez zer wiodących, a numer z płachty/OCR/konta zawsze ma 4 cyfry.
+  static bool _sameEvidenceNumber(String a, String b) =>
+      normalizeEvidenceNumber(a) == normalizeEvidenceNumber(b);
 }

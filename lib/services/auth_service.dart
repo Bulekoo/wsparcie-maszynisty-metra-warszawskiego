@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 
 import '../models/machinist_authorization.dart';
 import '../models/user_role.dart';
@@ -148,7 +149,25 @@ class AuthService {
     final user = _auth.currentUser!;
     await user.verifyBeforeUpdateEmail(newEmail);
     await _firestore.collection('users').doc(user.uid).update({'recoveryEmail': newEmail});
-    return _loadAppUser(user);
+    final appUser = await _loadAppUser(user);
+    // Od razu dopisujemy adres jako `pendingEmail` do mapowania numeru
+    // służbowego — po kliknięciu linku Firebase wylogowuje wszystkie
+    // sesje, więc ekran logowania musi znać nowy adres ZANIM ktokolwiek
+    // zdąży się zalogować i naprawić wpis (patrz loginCandidatesFromLookup).
+    // Jesteśmy online (verifyBeforeUpdateEmail właśnie się udało), więc
+    // czekamy na zapis; błąd nie cofa już wysłanego linku, tylko go
+    // odnotowujemy — awaryjnie wpis naprawi _loadAppUser po logowaniu.
+    if (appUser.serviceNumber.isNotEmpty) {
+      try {
+        await _firestore
+            .collection('login_lookup')
+            .doc(appUser.serviceNumber)
+            .set({'uid': user.uid, 'pendingEmail': newEmail}, SetOptions(merge: true));
+      } catch (e) {
+        debugPrint('login_lookup/${appUser.serviceNumber}: nie zapisano pendingEmail: $e');
+      }
+    }
+    return appUser;
   }
 
   /// Dane tożsamości (imię, nazwisko, numer służbowy, numer maszynisty)
@@ -193,14 +212,26 @@ class AuthService {
 
     // Użytkownik kliknął link weryfikacyjny wysłany przez addRecoveryEmail —
     // Firebase już zmienił faktyczny e-mail konta. Zaktualizuj mapowanie
-    // numeru służbowego, żeby kolejne logowanie trafiało pod nowy adres.
+    // numeru służbowego, żeby kolejne logowanie trafiało pod nowy adres
+    // od razu, bez próbowania `pendingEmail` (patrz loginCandidatesFromLookup).
+    // Celowo bez await: na natywnych platformach zapis bez sieci (pod
+    // ziemią) czeka na potwierdzenie serwera i zablokowałby start aplikacji;
+    // błąd tylko odnotowujemy — logowanie i tak działa przez pendingEmail.
     if (recoveryEmail.isNotEmpty &&
         refreshedUser.email == recoveryEmail &&
         serviceNumber.isNotEmpty) {
-      unawaited(_firestore.collection('login_lookup').doc(serviceNumber).set(
-        {'uid': refreshedUser.uid, 'email': recoveryEmail},
-        SetOptions(merge: true),
-      ));
+      unawaited(
+        _firestore.collection('login_lookup').doc(serviceNumber).set(
+          {
+            'uid': refreshedUser.uid,
+            'email': recoveryEmail,
+            'pendingEmail': FieldValue.delete(),
+          },
+          SetOptions(merge: true),
+        ).catchError((Object e) {
+          debugPrint('login_lookup/$serviceNumber: nie zaktualizowano e-maila: $e');
+        }),
+      );
     }
 
     return AppUser(

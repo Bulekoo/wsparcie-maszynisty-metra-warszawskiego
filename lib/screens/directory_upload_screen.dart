@@ -18,6 +18,10 @@ class DirectoryUploadScreen extends StatefulWidget {
 
 class _DirectoryUploadScreenState extends State<DirectoryUploadScreen> {
   List<Contact>? _parsedContacts;
+  // Wiersze, które parser odrzucił — pokazujemy je PRZED przyciskiem
+  // zastąpienia spisu, bo po zapisie te osoby po prostu znikają z aplikacji
+  // i nikt się o tym nie dowie (patrz SkippedContactRow).
+  List<SkippedContactRow> _skippedRows = const [];
   String? _fileName;
   String? _parseError;
   bool _isSaving = false;
@@ -26,6 +30,7 @@ class _DirectoryUploadScreenState extends State<DirectoryUploadScreen> {
     setState(() {
       _parseError = null;
       _parsedContacts = null;
+      _skippedRows = const [];
       _fileName = null;
     });
 
@@ -44,12 +49,13 @@ class _DirectoryUploadScreenState extends State<DirectoryUploadScreen> {
     }
 
     try {
-      final List<Contact> contacts;
+      final ContactParseResult result;
       if (file.extension?.toLowerCase() == 'csv') {
-        contacts = ContactFileParser.parseCsv(utf8.decode(bytes));
+        result = ContactFileParser.parseCsv(utf8.decode(bytes));
       } else {
-        contacts = ContactFileParser.parseXlsx(bytes);
+        result = ContactFileParser.parseXlsx(bytes);
       }
+      final contacts = result.contacts;
       if (contacts.isEmpty) {
         setState(() => _parseError =
             'Nie znaleziono kontaktów. Sprawdź układ kolumn: NAZWISKO, IMIĘ, Nr ew., Nr M-sty, Nr telefonu.');
@@ -57,6 +63,7 @@ class _DirectoryUploadScreenState extends State<DirectoryUploadScreen> {
       }
       setState(() {
         _parsedContacts = contacts;
+        _skippedRows = result.skipped;
         _fileName = file.name;
       });
     } catch (e) {
@@ -91,6 +98,8 @@ class _DirectoryUploadScreenState extends State<DirectoryUploadScreen> {
   Widget build(BuildContext context) {
     final directory = context.watch<DirectoryProvider>();
     final parsed = _parsedContacts;
+    final currentCount = directory.contacts.length;
+    final errorColor = Theme.of(context).colorScheme.error;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Wgraj nowy spis telefonów')),
@@ -135,6 +144,32 @@ class _DirectoryUploadScreenState extends State<DirectoryUploadScreen> {
                   ),
                   trailing: Text(c.mobile),
                 )),
+            if (_skippedRows.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              Text(
+                'Pominięto ${_skippedRows.length} wierszy — tych osób NIE będzie w nowym spisie:',
+                style: TextStyle(fontWeight: FontWeight.w600, color: errorColor),
+              ),
+              const SizedBox(height: 4),
+              ..._skippedRows.map((r) => ListTile(
+                    dense: true,
+                    leading: Icon(Icons.warning_amber, color: errorColor),
+                    title: Text('Wiersz ${r.rowNumber}: ${r.label}'),
+                    subtitle: Text(r.reason),
+                  )),
+              const Text(
+                'Popraw te wiersze w pliku i wgraj go ponownie albo dodaj te osoby ręcznie po zapisie.',
+                style: TextStyle(fontSize: 12, fontStyle: FontStyle.italic),
+              ),
+            ],
+            if (currentCount > parsed.length) ...[
+              const SizedBox(height: 16),
+              Text(
+                'Uwaga: obecny spis ma $currentCount kontaktów, nowy plik tylko ${parsed.length} '
+                '— ${currentCount - parsed.length} osób zniknie ze spisu.',
+                style: TextStyle(fontWeight: FontWeight.w600, color: errorColor),
+              ),
+            ],
             const SizedBox(height: 16),
             FilledButton.icon(
               onPressed: _isSaving ? null : _save,

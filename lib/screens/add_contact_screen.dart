@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../models/contact.dart';
 import '../providers/auth_provider.dart';
 import '../providers/directory_provider.dart';
+import '../utils/evidence_number.dart';
 
 /// Ręczne dodanie pojedynczego kontaktu do spisu telefonów — obok
 /// hurtowego wgrywania pliku (patrz DirectoryUploadScreen), na wypadek
@@ -54,7 +55,9 @@ class _AddContactScreenState extends State<AddContactScreen> {
     final contact = Contact(
       lastName: _lastNameController.text.trim(),
       firstName: _firstNameController.text.trim(),
-      evidenceNumber: _evidenceNumberController.text.trim(),
+      // Ten sam format co z pliku operatora ('0123'), inaczej ręczny wpis
+      // '123' byłby inną osobą niż '0123' z importu — patrz normalizeEvidenceNumber.
+      evidenceNumber: normalizeEvidenceNumber(_evidenceNumberController.text),
       driverNumber: _driverNumberController.text.trim().isEmpty
           ? null
           : _driverNumberController.text.trim(),
