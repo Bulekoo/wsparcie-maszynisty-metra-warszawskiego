@@ -17,11 +17,27 @@ import '../models/train_run.dart';
 /// zdarzyć przy pełnej liście nawrotów), kurs zostaje bez zmian dla TEGO
 /// zamknięcia — bezpieczniej pokazać pełną (nieaktualną) trasę niż urwaną
 /// bez żadnego przystanku.
+///
+/// Kurs "leży na zamknięciu", gdy ma przystanek ściśle wewnątrz ALBO gdy
+/// przejeżdża przez zamknięty szlak (ma przystanki po obu stronach granic).
+/// Ten drugi warunek jest konieczny dla zamknięcia jednego szlaku między
+/// sąsiednimi stacjami (A5–A6, najczęstszy przypadek — wypadek z pasażerem):
+/// nie ma wtedy żadnej stacji "wewnątrz" i sam pierwszy warunek nigdy nie
+/// skracał kursu, a zegar prowadził maszynistę w zamknięty tor.
+///
+/// [currentStationCode] — gdzie skład jest TERAZ. Zamknięcie, które skład
+/// już minął (leży za nim w kierunku jazdy), nie ma dla tego kursu znaczenia
+/// i jest pomijane; bez tego zgłoszenie zamknięcia za składem obcinało kurs
+/// do stacji, którą skład dawno minął, bieżący przystanek znikał z listy i
+/// potwierdzenie odjazdu przeskakiwało na pierwszy przystanek KOLEJNEGO
+/// kursu. Skład stojący dokładnie na dalszej granicy zamknięcia też jest już
+/// "za nim".
 TrainRun applyLineClosureTruncation({
   required TrainRun run,
   required List<LineClosure> activeClosuresForLine,
   required List<Station> lineStations,
   required List<String> turnbackStationCodes,
+  String? currentStationCode,
 }) {
   if (activeClosuresForLine.isEmpty || run.stopTimes.isEmpty) return run;
 
@@ -47,10 +63,24 @@ TrainRun applyLineClosureTruncation({
     if (firstSeq == null || lastSeq == null || firstSeq == lastSeq) continue;
     final ascending = firstSeq < lastSeq;
 
-    final isBlocked = stops.any((s) {
+    final currentSeq =
+        currentStationCode == null ? null : seqByCode[currentStationCode];
+    if (currentSeq != null) {
+      final behind = ascending ? hiSeq <= currentSeq : loSeq >= currentSeq;
+      if (behind) continue;
+    }
+
+    var insideClosure = false;
+    var reachesNearSide = false;
+    var reachesFarSide = false;
+    for (final s in stops) {
       final seq = seqByCode[s.stationCode];
-      return seq != null && seq > loSeq && seq < hiSeq;
-    });
+      if (seq == null) continue;
+      if (seq > loSeq && seq < hiSeq) insideClosure = true;
+      if (seq <= loSeq) reachesNearSide = true;
+      if (seq >= hiSeq) reachesFarSide = true;
+    }
+    final isBlocked = insideClosure || (reachesNearSide && reachesFarSide);
     if (!isBlocked) continue;
 
     final target = ascending

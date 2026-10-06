@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'database_helper.dart';
+import 'reseed_id_map.dart';
 
 /// Wczytuje rzeczywisty rozkład jazdy (stacje i obiegi dla M1/M2, cztery typy
 /// dni oraz kursy nocne) z pliku assets/schedules.json i zasiewa nim lokalną
@@ -15,6 +16,8 @@ class SeedData {
   // Podbij przy każdej poprawce danych w assets/schedules.json, która musi
   // dotrzeć do urządzeń, które już wcześniej zasiały bazę ze starszej wersji
   // pliku — inaczej lokalne dane zostają nawet po wgraniu poprawki.
+  // Ponowny zasiew zachowuje id kursów (patrz ReseedIdMap), więc podbicie
+  // nie gubi już potwierdzeń ani aktywnej służby.
   static const _schedulesVersion = 6;
   static const _schedulesVersionKey = 'schedules_data_version';
 
@@ -38,8 +41,13 @@ class SeedData {
     final needsSeed = lineCount == 0 || stopTimesCount == 0 || versionOutdated;
     if (needsSeed) {
       await db.transaction((txn) async {
-        if (lineCount! > 0) await _clearSchedules(txn);
-        await _seedSchedules(txn);
+        ReseedIdMap? preserved;
+        Map<String, int>? preservedLineIds;
+        if (lineCount! > 0) {
+          (preserved, preservedLineIds) = await _snapshotIds(txn);
+          await _clearSchedules(txn);
+        }
+        await _seedSchedules(txn, preserved, preservedLineIds);
       });
       await prefs.setInt(_schedulesVersionKey, _schedulesVersion);
     }
@@ -52,6 +60,39 @@ class SeedData {
     }
   }
 
+  /// Zapamiętuje id linii i kursów sprzed wyczyszczenia tabel, żeby ten sam
+  /// kurs po zasiewie dostał to samo id — patrz ReseedIdMap.
+  static Future<(ReseedIdMap, Map<String, int>)> _snapshotIds(DatabaseExecutor db) async {
+    final lineIds = <String, int>{};
+    final lineNames = <int, String>{};
+    for (final row in await db.query('metro_lines', columns: ['id', 'name'])) {
+      final id = row['id'] as int;
+      final name = row['name'] as String;
+      lineIds[name] = id;
+      lineNames[id] = name;
+    }
+    final runs = ReseedIdMap();
+    final rows = await db.query(
+      'train_runs',
+      columns: ['id', 'lineId', 'dayType', 'obiegNumber', 'startSeconds'],
+      orderBy: 'id ASC',
+    );
+    for (final row in rows) {
+      final lineName = lineNames[row['lineId'] as int];
+      if (lineName == null) continue;
+      runs.remember(
+        ReseedIdMap.runKey(
+          lineName: lineName,
+          dayType: row['dayType'] as String,
+          obiegNumber: row['obiegNumber'] as String,
+          startSeconds: row['startSeconds'] as int?,
+        ),
+        row['id'] as int,
+      );
+    }
+    return (runs, lineIds);
+  }
+
   static Future<void> _clearSchedules(DatabaseExecutor db) async {
     await db.delete('stop_times');
     await db.delete('train_runs');
@@ -59,14 +100,20 @@ class SeedData {
     await db.delete('metro_lines');
   }
 
-  static Future<void> _seedSchedules(DatabaseExecutor db) async {
+  static Future<void> _seedSchedules(
+    DatabaseExecutor db,
+    ReseedIdMap? preserved,
+    Map<String, int>? preservedLineIds,
+  ) async {
     final raw = await rootBundle.loadString('assets/schedules.json');
     final data = json.decode(raw) as Map<String, dynamic>;
     final stations = data['stations'] as Map<String, dynamic>;
     final runs = data['runs'] as Map<String, dynamic>;
 
     for (final lineName in stations.keys) {
+      final oldLineId = preservedLineIds?[lineName];
       final lineId = await db.insert('metro_lines', {
+        'id': ?oldLineId,
         'name': lineName,
         'colorHex': _lineColors[lineName] ?? '888888',
       });
@@ -98,7 +145,14 @@ class SeedData {
             }
           }
 
+          final oldRunId = preserved?.take(ReseedIdMap.runKey(
+            lineName: lineName,
+            dayType: dayType,
+            obiegNumber: r['obieg'] as String,
+            startSeconds: startSeconds,
+          ));
           final runId = await db.insert('train_runs', {
+            'id': ?oldRunId,
             'lineId': lineId,
             'dayType': dayType,
             'obiegNumber': r['obieg'],

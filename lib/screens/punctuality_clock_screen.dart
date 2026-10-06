@@ -55,6 +55,7 @@ import '../utils/kinematic_leg_distance.dart';
 import '../utils/kinematic_leg_profile.dart';
 import '../utils/line_closure_truncation.dart';
 import '../utils/line_speed_restriction_matching.dart';
+import '../utils/service_day_seconds.dart';
 import '../utils/station_direction.dart';
 import '../utils/train_run_stops.dart';
 import '../utils/turnback_stations.dart';
@@ -412,6 +413,9 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
       activeClosuresForLine: _activeClosures,
       lineStations: stations,
       turnbackStationCodes: turnbackStationsForLine(line.name),
+      // Zamknięcie zgłoszone, gdy skład już je minął, nie może obcinać kursu
+      // za plecami maszynisty (patrz applyLineClosureTruncation).
+      currentStationCode: _selectedStop?.stationCode,
     );
     setState(() => _selectedRun = truncated);
     // Nowo wyznaczone _isHeldByClosure (patrz getter) korzysta z tych samych
@@ -977,19 +981,19 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
   /// się jeszcze nie zaczął — pierwszy kurs dnia.
   TrainRun? _autoSelectRun(List<TrainRun> runs) {
     if (runs.isEmpty) return null;
-    final serviceNow = _nowSeconds < 3 * 3600
-        ? _nowSeconds + 86400
-        : _nowSeconds;
+    final serviceNow = serviceDaySeconds(_nowSeconds);
     TrainRun? best;
     for (final run in runs) {
       final start = run.startSeconds;
       if (start == null) continue;
-      // Kursy nocne mają [start] zapisany jako goła godzina zegarowa po
-      // północy (np. 720 = 0:12 — patrz komentarz przy `isNight ASC` w
-      // ScheduleRepository.getRunsForObieg), więc trzeba go tak samo
-      // przesunąć o dobę jak [serviceNow] wyżej, inaczej wypadałby "już
-      // dawno rozpoczęty" o każdej porze dnia.
-      final effectiveStart = run.isNight ? start + 86400 : start;
+      // Kursy po północy mają [start] zapisany jako goła godzina zegarowa
+      // (np. 720 = 0:12), więc trzeba go tak samo przesunąć o dobę jak
+      // [serviceNow] wyżej, inaczej wypadałby "już dawno rozpoczęty" o
+      // każdej porze dnia. Celowo po godzinie, nie po fladze isNight — ta w
+      // danych nie jest wiarygodna (patrz service_day_seconds.dart); z flagą
+      // kurs 00:02 w dzień powszedni sortował się na początek i o 00:05
+      // zegar wybierał zakończony kurs 23:16.
+      final effectiveStart = serviceDaySeconds(start);
       if (effectiveStart <= serviceNow) {
         best = run;
       }
@@ -1294,6 +1298,15 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
         }
       }
     }
+    // Potwierdzony odjazd przy aktywnej przerwie = maszynista wrócił i jedzie
+    // (blokada puszcza dopiero 10 min przed ETA — patrz
+    // _isBlockedByActiveBreak), więc przerwa jest skończona. Bez tego zapis w
+    // ActiveBreakStore żył do ręcznego "Anuluj", a każde ponowne wejście na
+    // zegar cofało wybór na przystanek powrotu z przerwy (patrz
+    // _restoreActiveBreakIfAny).
+    if (_activeBreak != null) {
+      unawaited(_cancelActiveBreak());
+    }
     _syncMotionDetection();
     _checkUpcomingRestriction();
 
@@ -1436,6 +1449,18 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
   Future<void> _restoreActiveBreakIfAny(ScheduleProvider schedule, Shift shift) async {
     final saved = await _activeBreakStore.load(shift.id);
     if (saved == null || !mounted) return;
+    // Zapis bez daty ważności to pułapka: czyszczony był wyłącznie ręcznym
+    // "Anuluj przerwę", więc po normalnym powrocie z przerwy zostawał na
+    // zawsze i każde kolejne wejście na zegar (nowa instancja State) cofało
+    // wybór na przystanek powrotu z przerwy — nawet kilka stacji i godzin
+    // później. Potwierdzenie odjazdu już go czyści (patrz _confirmDeparture);
+    // to zabezpieczenie na wypadek, gdyby nie zdążyło (restart appki tuż po
+    // powrocie): przerwa dawno po ETA nie ma prawa niczego przestawiać.
+    final staleAfter = saved.eta?.add(const Duration(hours: 2));
+    if (staleAfter != null && DateTime.now().isAfter(staleAfter)) {
+      await _activeBreakStore.clear();
+      return;
+    }
     if (schedule.selectedLineId != saved.lineId) {
       await schedule.selectLine(saved.lineId);
     }

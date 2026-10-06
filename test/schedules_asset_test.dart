@@ -47,4 +47,39 @@ void main() {
     final hasEstimated = daytimeStops.any((s) => (s as Map<String, dynamic>)['estimated'] == true);
     expect(hasEstimated, isTrue, reason: 'powinny istnieć interpolowane przystanki pośrednie');
   });
+
+  test('kurs startujący po północy (przed 3:00) to końcówka doby — nie początek listy obiegu', () async {
+    // Dokumentuje stan danych, na którym opiera się service_day_seconds.dart:
+    // flaga isNight NIE jest wiarygodna (dni powszednie i niedziele nie
+    // mają jej wcale), więc kod nie może po niej sortować. Gdyby ktoś
+    // kiedyś naprawił flagi w danych, ten test po prostu przestanie mieć
+    // co liczyć — i to w porządku.
+    final raw = await rootBundle.loadString('assets/schedules.json');
+    final data = json.decode(raw) as Map<String, dynamic>;
+    final runs = data['runs'] as Map<String, dynamic>;
+    var afterMidnight = 0;
+    var afterMidnightUnflagged = 0;
+    for (final line in runs.keys) {
+      final lineRuns = runs[line] as Map<String, dynamic>;
+      for (final dayType in lineRuns.keys) {
+        for (final run in lineRuns[dayType] as List) {
+          final r = run as Map<String, dynamic>;
+          final first = (r['stops'] as List)
+              .map((s) => (s as Map<String, dynamic>)['seconds'] as int?)
+              .firstWhere((s) => s != null, orElse: () => null);
+          if (first == null) continue;
+          if (first < 3 * 3600) {
+            afterMidnight++;
+            if (r['isNight'] != true) afterMidnightUnflagged++;
+          }
+          // Żaden kurs oznaczony jako nocny nie startuje po 3:00 — inaczej
+          // porządek "po godzinie" i "po fladze" by się rozjechały.
+          if (r['isNight'] == true) expect(first, lessThan(3 * 3600), reason: '$line/$dayType ob. ${r['obieg']}');
+        }
+      }
+    }
+    expect(afterMidnight, greaterThan(0));
+    // ignore: avoid_print
+    print('kursów po północy: $afterMidnight, w tym bez flagi isNight: $afterMidnightUnflagged');
+  });
 }
