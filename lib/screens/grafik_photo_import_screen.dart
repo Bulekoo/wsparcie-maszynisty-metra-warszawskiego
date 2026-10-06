@@ -6,10 +6,10 @@ import 'package:flutter/material.dart';
 
 import '../data/repositories/directory_repository.dart';
 import '../models/contact.dart';
-import '../models/crew_roster.dart' show isInstructorTeamId, teamIdForArabicNumber;
 import '../models/monthly_schedule.dart';
 import '../services/monthly_schedule_sync_service.dart';
 import '../utils/contact_name_matching.dart';
+import '../utils/grafik_section_label.dart';
 
 const _contentTypesByExtension = {
   'jpg': 'image/jpeg',
@@ -29,25 +29,6 @@ dynamic _asValue(dynamic v) {
   if (v is Map) return _asStringMap(v);
   if (v is List) return v.map(_asValue).toList();
   return v;
-}
-
-final _teamNumberInLabel = RegExp(r'dru[żz]yn[ae]\D*(\d+)', caseSensitive: false);
-
-// Ten sam rdzeń wzorca co isInstructorTeamId (crew_roster.dart), tylko jako
-// wyszukiwanie tokenu GDZIEKOLWIEK w etykiecie (z granicami słowa) zamiast
-// dopasowania całego ciągu — bo etykieta sekcji ma dookoła inny tekst (np.
-// "Linia 1 - M1", "Linia 1 - MI"), którego separator bywa różny (myślnik,
-// dwukropek, sama spacja).
-final _instructorTokenSearch = RegExp(r'\bM\s*(?:\d+|I{1,2})\b', caseSensitive: false);
-
-/// Czy etykieta sekcji zawiera gdzieś token wyglądający jak drużyna
-/// instruktorów (np. "M1", "MI", "M I") — najpierw znajduje kandydata
-/// (patrz [_instructorTokenSearch]), potem potwierdza go przez
-/// [isInstructorTeamId] (ta sama reguła co przy imporcie płachty dnia), żeby
-/// nie trzymać dwóch rozjeżdżających się definicji "wygląda jak M1".
-bool _hasInstructorToken(String rawLabel) {
-  final match = _instructorTokenSearch.firstMatch(rawLabel);
-  return match != null && isInstructorTeamId(match.group(0)!);
 }
 
 /// Numer ewidencyjny bywa dopisany do nazwiska na zdjęciu (np. "Baran
@@ -156,27 +137,8 @@ class _GrafikPhotoImportScreenState extends State<GrafikPhotoImportScreen> {
 
   void _removeFile(int index) => setState(() => _files.removeAt(index));
 
-  ({String id, String label, bool isReserve}) _resolveSection(String rawLabel) {
-    final match = _teamNumberInLabel.firstMatch(rawLabel);
-    if (match != null) {
-      final n = int.tryParse(match.group(1)!);
-      if (n != null) {
-        final id = teamIdForArabicNumber(widget.line, n);
-        if (id != null) return (id: id, label: 'Drużyna $id', isReserve: false);
-      }
-    }
-    // Sekcja drużyny instruktorów bywa podpisana samą nazwą linii (np.
-    // "Linia 1 - M1"), bez słowa "Drużyna" — rozpoznajemy ją osobno,
-    // zamiast wpadała do rezerwy razem z prawdziwymi rezerwowymi.
-    if (_hasInstructorToken(rawLabel)) {
-      return (id: widget.line, label: 'Drużyna ${widget.line}', isReserve: false);
-    }
-    // Rezerwa dzieli się na kilka niezależnych grup wg przypisania (np.
-    // "Rezerwa A01", "Rezerwa A11/A23", "1/PM5") — każda taka etykieta to
-    // WŁASNA sekcja, nie jedna wspólna pula (patrz reserveSectionId).
-    final cleaned = rawLabel.trim().isEmpty ? 'Rezerwa' : rawLabel.trim();
-    return (id: reserveSectionId(cleaned), label: cleaned, isReserve: true);
-  }
+  ({String id, String label, bool isReserve}) _resolveSection(String rawLabel) =>
+      resolveGrafikSectionLabel(line: widget.line, rawLabel: rawLabel);
 
   Future<void> _submit() async {
     if (_files.isEmpty) return;

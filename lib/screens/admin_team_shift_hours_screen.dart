@@ -114,13 +114,16 @@ class _AdminTeamShiftHoursScreenState
             shift3 = window;
         }
       }
-      if (shift1 != null || shift2 != null || shift3 != null) {
-        byTeam[team] = TeamShiftHours(
-          shift1: shift1,
-          shift2: shift2,
-          shift3: shift3,
-        );
-      }
+      // Drużyna z pustymi polami też trafia do dokumentu (jako pusta mapa)
+      // — to jawne wyłączenie jej okna. Pominięcie jej w dokumencie
+      // oznaczałoby "brak wpisu", a odczyt uzupełnia braki domyślnymi
+      // godzinami (patrz TeamShiftHoursSettings.fromMap), więc wyczyszczone
+      // pola wracały przy każdym wejściu.
+      byTeam[team] = TeamShiftHours(
+        shift1: shift1,
+        shift2: shift2,
+        shift3: shift3,
+      );
     }
 
     setState(() => _saving = true);

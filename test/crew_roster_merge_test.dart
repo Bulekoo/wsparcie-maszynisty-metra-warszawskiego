@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maszynista_metra/models/crew_roster.dart';
+import 'package:maszynista_metra/models/roster_strike.dart';
 import 'package:maszynista_metra/models/train_number_change.dart';
 import 'package:maszynista_metra/utils/crew_roster_merge.dart';
 
@@ -36,6 +37,107 @@ CrewRoster _approvedRoster() => CrewRoster(
     );
 
 void main() {
+  group('applyImportedCrewTeams (F035 — import nie kasuje skreśleń)', () {
+    test('zmiana ze skreśleniem zostaje taka, jak na serwerze, reszta idzie ze zdjęcia', () {
+      // Rano: Nowak skreślony (UW), w to miejsce wpisany Kowalski.
+      final current = CrewRoster(
+        line: _line,
+        date: _date,
+        teams: [
+          CrewTeam(
+            id: 'V',
+            obiegAndTrain: '05082',
+            shift1: _driver('Adamski Jan', '1001'),
+            shift2: ShiftAssignment(
+              machinistName: 'Kowalski Piotr',
+              machinistEvidenceNumber: '1002',
+              machinistStrike: const RosterStrike(name: 'Nowak Jan', evidenceNumber: '1003', code: 'UW'),
+            ),
+          ),
+        ],
+      );
+      // Po południu zdjęcie tej samej papierowej płachty: model czyta
+      // przekreślonego Nowaka jak zwykłe nazwisko, a zmianę I poprawnie.
+      final result = applyImportedCrewTeams(
+        current: current,
+        line: _line,
+        date: _date,
+        imported: [
+          CrewTeam(
+            id: 'V',
+            shift1: _driver('Adamski Jan', '1001'),
+            shift2: _driver('Nowak Jan', '1003'),
+          ),
+        ],
+      );
+
+      final team = result.teams.single;
+      expect(team.shift2.machinistName, 'Kowalski Piotr');
+      expect(team.shift2.machinistStrike?.name, 'Nowak Jan');
+      expect(team.shift2.machinistStrike?.code, 'UW');
+      expect(team.shift1.machinistName, 'Adamski Jan');
+    });
+  });
+
+  group('applyTeamEdit (F058 — edycja drużyny na AKTUALNEJ płachcie)', () {
+    test('edycja zmiany I nie cofa zmiany II wpisanej przez kogoś innego w międzyczasie', () {
+      // Dialog zmiany I był otwarty na migawce bez zmiany II; w tym czasie
+      // drugi instruktor wpisał zmianę II tej samej drużyny.
+      final current = CrewRoster(
+        line: _line,
+        date: _date,
+        teams: [
+          CrewTeam(id: 'V', obiegAndTrain: '05082', shift2: _driver('Nowak Piotr', '1002')),
+          CrewTeam(id: 'X', obiegAndTrain: '10090', shift3: _driver('Lis Adam', '1009')),
+        ],
+      );
+
+      final result = applyTeamEdit(
+        current: current,
+        line: _line,
+        date: _date,
+        teamId: 'V',
+        edit: (team) => team.copyWith(shift1: _driver('Kowalski Jan', '1001')),
+      );
+
+      final teamV = result.teams.firstWhere((t) => t.id == 'V');
+      expect(teamV.shift1.machinistName, 'Kowalski Jan');
+      expect(teamV.shift2.machinistName, 'Nowak Piotr');
+      expect(teamV.obiegAndTrain, '05082');
+      // Cudza drużyna nietknięta.
+      expect(result.teams.firstWhere((t) => t.id == 'X').shift3.machinistName, 'Lis Adam');
+    });
+
+    test('zmiana pociągu z powodem dopisuje wpis do AKTUALNEJ historii i zachowuje zatwierdzenie', () {
+      final result = applyTeamEdit(
+        current: _approvedRoster(),
+        line: _line,
+        date: _date,
+        teamId: 'I',
+        edit: (team) => team.copyWith(obiegAndTrain: '01084'),
+        logEntry: _log('I', '082', '084'),
+      );
+
+      expect(result.approved, isTrue);
+      expect(result.teams.firstWhere((t) => t.id == 'I').obiegAndTrain, '01084');
+      expect(result.teams.firstWhere((t) => t.id == 'I').shift1.machinistName, 'Kowalski Jan');
+      expect(result.trainNumberChanges.map((c) => c.newTrain), ['082', '084']);
+    });
+
+    test('drużynę, której jeszcze nie ma, dopisuje z edycją nałożoną na pustą', () {
+      final result = applyTeamEdit(
+        current: null,
+        line: _line,
+        date: _date,
+        teamId: 'S-26',
+        edit: (team) => team.copyWith(obiegAndTrain: '26120'),
+      );
+      expect(result.teams.map((t) => t.id), ['S-26']);
+      expect(result.teams.single.obiegAndTrain, '26120');
+      expect(result.approved, isFalse);
+    });
+  });
+
   group('applyImportedCrewTeams (F001 — import płachty ze zdjęcia)', () {
     test('zachowuje zatwierdzenie i historię zmian numerów pociągów', () {
       final result = applyImportedCrewTeams(

@@ -10,6 +10,7 @@ import '../providers/shift_provider.dart';
 import '../services/crew_roster_sync_service.dart';
 import '../utils/crew_roster_matching.dart';
 import '../utils/roster_codes.dart';
+import '../utils/start_shift_prefill.dart';
 import 'shift_checklist_gate_screen.dart';
 
 class StartShiftScreen extends StatefulWidget {
@@ -28,10 +29,17 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
   bool _isStarting = false;
   UserRole? _actingRole;
 
-  /// Czy linia/obieg/pociąg zostały uzupełnione automatycznie z dzisiejszej
-  /// płachty — tylko do pokazania informacji w UI, pola zostają edytowalne
-  /// (płachta czasem wymaga korekty w ostatniej chwili).
+  /// Czy linia, obieg I pociąg zostały uzupełnione automatycznie z
+  /// dzisiejszej płachty — tylko do pokazania informacji w UI, pola zostają
+  /// edytowalne (płachta czasem wymaga korekty w ostatniej chwili). Ustawiane
+  /// dopiero, gdy faktycznie wszystko się dopasowało — baner "uzupełnione"
+  /// nad pustym polem Obieg prowadził prosto na walidator.
   bool _prefilledFromRoster = false;
+
+  /// Znaleziono przydział na płachcie, ale nie dało się go w całości
+  /// przełożyć na formularz (kod niepełny albo obiegu nie ma w rozkładzie
+  /// dla tego typu dnia) — komunikat do pokazania zamiast zielonego banera.
+  String? _rosterMismatch;
 
   @override
   void initState() {
@@ -54,46 +62,75 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
     final dateKey = DateFormat('yyyy-MM-dd').format(DateTime.now());
     final crewSync = CrewRosterSyncService();
 
-    for (final line in schedule.lines) {
-      if (!mounted) return;
-      final roster = await crewSync
-          .get(line: line.name, date: dateKey)
-          .catchError((_) => null);
+    // Obie linie naraz — krótsze okno, w którym formularz jest już aktywny,
+    // a płachta jeszcze nie przyszła.
+    final lines = schedule.lines.toList();
+    final rosters = await Future.wait(
+      lines.map(
+        (line) => crewSync
+            .get(line: line.name, date: dateKey)
+            .catchError((_) => null),
+      ),
+    );
+    if (!mounted) return;
+
+    for (var i = 0; i < lines.length; i++) {
+      final roster = rosters[i];
       if (roster == null) continue;
+      final line = lines[i];
 
       final team = findTeamForServiceNumber(roster, appUser.serviceNumber);
       if (team == null) continue;
 
-      if (!mounted) return;
-      setState(() {
-        _lineId = line.id;
-        _prefilledFromRoster = true;
-      });
+      // Jeśli maszynista zdążył cokolwiek wybrać (np. dziś jedzie w
+      // zastępstwie innym obiegiem niż na płachcie), jego wybór zostaje —
+      // płachta nie może go po cichu nadpisać.
+      if (!_formUntouched) return;
+      setState(() => _lineId = line.id);
       await schedule.selectLine(line.id!);
       if (!mounted) return;
       if (_isDriver) await schedule.selectDayType(_dayType);
       if (!mounted) return;
+      // Przez czas ładowania obiegów pole Obieg było już aktywne — jeśli
+      // maszynista coś w nim wybrał albo zmienił linię, nie dotykamy.
+      if (_lineId != line.id ||
+          _obiegNumber != null ||
+          _trainNumberController.text.trim().isNotEmpty) {
+        return;
+      }
 
       final code = team.obiegAndTrain;
-      if (RegExp(r'^\d{5}$').hasMatch(code)) {
-        final obiegRaw = obiegPart(code);
-        final obiegStripped = int.parse(obiegRaw).toString();
-        final trainNumber = trainPart(code);
-        String? matchedObieg;
-        for (final o in schedule.obiegNumbers) {
-          if (o.obiegNumber == obiegRaw || o.obiegNumber == obiegStripped) {
-            matchedObieg = o.obiegNumber;
-            break;
-          }
+      final prefill = resolveRosterPrefill(
+        code: code,
+        obiegNumbers: schedule.obiegNumbers.map((o) => o.obiegNumber),
+      );
+      setState(() {
+        if (prefill != null) {
+          _obiegNumber = prefill.obiegNumber;
+          _trainNumberController.text = prefill.trainNumber;
         }
-        setState(() {
-          if (matchedObieg != null) _obiegNumber = matchedObieg;
-          _trainNumberController.text = trainNumber;
-        });
-      }
+        // Instruktor/administrator na służbie "jako instruktor" nie wybiera
+        // obiegu ani pociągu — dla niego liczy się sama linia.
+        if (!_isDriver || (prefill?.isComplete ?? false)) {
+          _prefilledFromRoster = true;
+        } else {
+          _rosterMismatch = prefill == null
+              ? 'Jesteś na dzisiejszej płachcie linii ${line.name}, ale kod '
+                    '„$code” jest niepełny — obieg i pociąg wybierz ręcznie.'
+              : 'Jesteś na dzisiejszej płachcie linii ${line.name} (kod $code), '
+                    'ale obiegu ${obiegPart(code)} nie ma w rozkładzie dla '
+                    'typu dnia „${_dayType.label}” — wybierz obieg ręcznie.';
+        }
+      });
       return;
     }
   }
+
+  bool get _formUntouched => isStartShiftFormUntouched(
+    lineId: _lineId,
+    obiegNumber: _obiegNumber,
+    trainNumberText: _trainNumberController.text,
+  );
 
   @override
   void dispose() {
@@ -260,6 +297,29 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
                       child: Text(
                         'Linia, obieg i pociąg uzupełnione z dzisiejszej płachty — popraw, jeśli coś się zmieniło.',
                         style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (_rosterMismatch != null) ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.amber),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.info_outline, color: Colors.amber, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _rosterMismatch!,
+                        style: const TextStyle(fontSize: 12),
                       ),
                     ),
                   ],

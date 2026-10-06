@@ -44,6 +44,8 @@ class TeamShiftHours {
     _ => shift3,
   };
 
+  bool get isEmpty => shift1 == null && shift2 == null && shift3 == null;
+
   Map<String, dynamic> toMap() => {
     if (shift1 != null) 'shift1': shift1!.toMap(),
     if (shift2 != null) 'shift2': shift2!.toMap(),
@@ -119,6 +121,12 @@ class TeamShiftHoursSettings {
   /// Zaczyna od [defaults] i nadpisuje wpisami z Firestore — dokument, który
   /// zmienia tylko jedną drużynę, i tak zwraca poprawne domyślne godziny dla
   /// reszty. Brak dokumentu w ogóle (dane == null) zwraca same domyślne.
+  ///
+  /// Wpis drużyny bez żadnej zmiany (pusta mapa, tak zapisuje panel
+  /// administratora po wyczyszczeniu wszystkich pól) to JAWNE wyłączenie —
+  /// drużyna znika z wyniku, a nie wraca do domyślnych. Bez tego
+  /// rozróżnienia wyłączenie okna banera/przypomnień dla drużyny z domyślnymi
+  /// godzinami było niemożliwe: brak klucza = domyślne.
   factory TeamShiftHoursSettings.fromMap(Map<String, dynamic>? data) {
     final result = Map<int, TeamShiftHours>.from(defaults().byTeam);
     final rawByTeam = data?['byTeam'] as Map?;
@@ -126,9 +134,14 @@ class TeamShiftHoursSettings {
       for (final entry in rawByTeam.entries) {
         final n = int.tryParse(entry.key as String);
         if (n == null) continue;
-        result[n] = TeamShiftHours.fromMap(
+        final hours = TeamShiftHours.fromMap(
           Map<String, dynamic>.from(entry.value as Map),
         );
+        if (hours.isEmpty) {
+          result.remove(n);
+        } else {
+          result[n] = hours;
+        }
       }
     }
     return TeamShiftHoursSettings(byTeam: result);

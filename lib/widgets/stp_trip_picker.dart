@@ -14,11 +14,18 @@ class StpCandidate {
 
   const StpCandidate({required this.name, required this.evidenceNumber});
 
+  // Tożsamość to numer ewidencyjny — ale osoba dopisana ręcznie bez numeru
+  // (bo instruktor go nie pamięta) musi być rozróżnialna po nazwisku,
+  // inaczej każda kolejna taka osoba "jest równa" pierwszej i po cichu nie
+  // trafia ani na listę, ani do raportu.
   @override
-  bool operator ==(Object other) => other is StpCandidate && other.evidenceNumber == evidenceNumber;
+  bool operator ==(Object other) =>
+      other is StpCandidate &&
+      other.evidenceNumber == evidenceNumber &&
+      (evidenceNumber.isNotEmpty || other.name == name);
 
   @override
-  int get hashCode => evidenceNumber.hashCode;
+  int get hashCode => evidenceNumber.isNotEmpty ? evidenceNumber.hashCode : Object.hash('', name);
 }
 
 /// Pokazuje wybór osób, które danego dnia wyjeżdżały na STP, na podstawie

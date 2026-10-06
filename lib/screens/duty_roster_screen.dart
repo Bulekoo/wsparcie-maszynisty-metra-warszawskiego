@@ -23,6 +23,8 @@ import '../services/auth_service.dart';
 import '../services/crew_roster_sync_service.dart';
 import '../services/relief_roster_sync_service.dart';
 import '../services/roster_automation_settings_service.dart';
+import '../utils/crew_roster_merge.dart';
+import '../utils/evidence_autofill.dart';
 import '../utils/roster_codes.dart';
 import '../utils/station_direction.dart';
 import 'duty_roster_table_screen.dart';
@@ -531,26 +533,49 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     await _saveRelief(stations);
   }
 
-  Future<void> _updateTeam(CrewTeam updated) async {
-    final roster = _crewRoster;
-    final teams = List<CrewTeam>.from(roster?.teams ?? []);
-    final index = teams.indexWhere((t) => t.id == updated.id);
-    final previous = index != -1 ? teams[index] : null;
+  /// Zapisuje edycję jednej drużyny jako funkcję nakładaną na jej AKTUALNY
+  /// stan (patrz [applyTeamEdit]), a nie jako gotowy obiekt złapany przed
+  /// otwarciem dialogu. Płachtę edytuje równolegle kilku instruktorów, a
+  /// dialog z powodem zmiany pociągu potrafi być otwarty minutami — w tym
+  /// czasie przychodzą snapshoty z cudzymi wpisami, które zapis całego
+  /// dokumentu (set) z migawki sprzed dialogu cicho by cofnął.
+  Future<void> _updateTeam(
+    String teamId,
+    CrewTeam Function(CrewTeam current) edit,
+  ) async {
+    CrewTeam? currentTeam() => _crewRoster?.teams
+        .cast<CrewTeam?>()
+        .firstWhere((t) => t!.id == teamId, orElse: () => null);
 
-    TrainNumberChangeLogEntry? logEntry;
-    if (roster != null && roster.approved && previous != null) {
-      final oldTrain = trainPart(previous.obiegAndTrain);
-      final newTrain = trainPart(updated.obiegAndTrain);
+    String? reason;
+    final before = currentTeam();
+    if (_crewRoster?.approved == true && before != null) {
+      final oldTrain = trainPart(before.obiegAndTrain);
+      final newTrain = trainPart(edit(before).obiegAndTrain);
       if (oldTrain.isNotEmpty && oldTrain != newTrain) {
-        final reason = await _promptTrainChangeReason(
-          teamId: updated.id,
+        reason = await _promptTrainChangeReason(
+          teamId: teamId,
           oldTrain: oldTrain,
           newTrain: newTrain,
         );
         if (reason == null || !mounted) return;
+      }
+    }
+
+    final lineName = _lineName;
+    if (lineName == null) return;
+    // Dopiero TERAZ (po dialogu) bierzemy płachtę i drużynę — snapshot mógł
+    // ją w międzyczasie podmienić.
+    final roster = _crewRoster;
+    final previous = currentTeam();
+    TrainNumberChangeLogEntry? logEntry;
+    if (reason != null && previous != null) {
+      final oldTrain = trainPart(previous.obiegAndTrain);
+      final newTrain = trainPart(edit(previous).obiegAndTrain);
+      if (oldTrain != newTrain) {
         final appUser = context.read<AuthProvider>().appUser;
         logEntry = TrainNumberChangeLogEntry(
-          teamId: updated.id,
+          teamId: teamId,
           oldTrain: oldTrain,
           newTrain: newTrain,
           reason: reason,
@@ -560,23 +585,14 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
         );
       }
     }
-
-    if (index != -1) {
-      teams[index] = updated;
-    } else {
-      teams.add(updated);
-    }
-
-    final lineName = _lineName;
-    if (lineName == null) return;
-    final base =
-        roster ?? CrewRoster(line: lineName, date: _dateKey, teams: teams);
     await _crewSync.save(
-      base.copyWith(
-        teams: teams,
-        trainNumberChanges: logEntry == null
-            ? null
-            : [...base.trainNumberChanges, logEntry],
+      applyTeamEdit(
+        current: roster,
+        line: lineName,
+        date: _dateKey,
+        teamId: teamId,
+        edit: edit,
+        logEntry: logEntry,
       ),
     );
   }
@@ -645,7 +661,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
       ),
     );
     if (value == null) return;
-    await _updateTeam(team.copyWith(obiegAndTrain: value));
+    await _updateTeam(team.id, (current) => current.copyWith(obiegAndTrain: value));
   }
 
   Future<void> _editShift(CrewTeam team, int shiftNumber) async {
@@ -660,12 +676,16 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
           _ShiftDialog(shiftNumber: shiftNumber, existing: current),
     );
     if (result == null) return;
-    final updated = switch (shiftNumber) {
-      1 => team.copyWith(shift1: result),
-      2 => team.copyWith(shift2: result),
-      _ => team.copyWith(shift3: result),
-    };
-    await _updateTeam(updated);
+    // Tylko TA zmiana jest nakładana na aktualną drużynę — pozostałe dwie
+    // mógł w międzyczasie wpisać ktoś inny (patrz [_updateTeam]).
+    await _updateTeam(
+      team.id,
+      (current) => switch (shiftNumber) {
+        1 => current.copyWith(shift1: result),
+        2 => current.copyWith(shift2: result),
+        _ => current.copyWith(shift3: result),
+      },
+    );
   }
 
   Future<void> _editStationName({ReliefStation? existing}) async {
@@ -761,13 +781,22 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     final stationIndex = stations.indexWhere((s) => s.name == station.name);
     if (stationIndex == -1) return;
     final entries = List<ReliefEntry>.from(stations[stationIndex].entries);
+    // indexOf porównuje po wartości (patrz ReliefEntry.==) — lista pochodzi
+    // z aktualnego snapshotu, a [existing] z tego, który był w chwili
+    // otwarcia dialogu. -1 znaczy, że ktoś w międzyczasie zmienił/usunął
+    // ten wpis: lepiej powiedzieć to wprost niż dopisać duplikat albo po
+    // cichu nic nie zrobić.
     final entryIndex = existing == null ? -1 : entries.indexOf(existing);
+    if (existing != null && entryIndex == -1) {
+      _notifyRosterChangedMeanwhile();
+      return;
+    }
 
     // "Skreśl i zastąp": zostaw ISTNIEJĄCY wpis (oznaczony jako skreślony),
     // zamiast go nadpisywać, i od razu otwórz dodawanie zastępstwa na tej
     // samej stacji/zmianie.
     if (result is _StrikeRequest) {
-      if (existing == null || entryIndex == -1) return;
+      if (existing == null) return;
       entries[entryIndex] = existing.copyWith(
         strike: () => RosterStrike(
           name: existing.name,
@@ -805,13 +834,27 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     final stations = List<ReliefStation>.from(_reliefRoster?.stations ?? []);
     final stationIndex = stations.indexWhere((s) => s.name == station.name);
     if (stationIndex == -1) return;
-    final entries = List<ReliefEntry>.from(stations[stationIndex].entries)
-      ..remove(entry);
+    final entries = List<ReliefEntry>.from(stations[stationIndex].entries);
+    if (!entries.remove(entry)) {
+      _notifyRosterChangedMeanwhile();
+      return;
+    }
     stations[stationIndex] = ReliefStation(
       name: station.name,
       entries: entries,
     );
     await _saveRelief(stations);
+  }
+
+  void _notifyRosterChangedMeanwhile() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Płachta zmieniła się w międzyczasie — ten wpis już tak nie wygląda, spróbuj ponownie.',
+        ),
+      ),
+    );
   }
 
   /// Nadpisuje obieg (nie pociąg) każdej JUŻ ISTNIEJĄCEJ drużyny 1-13 wg
@@ -2045,6 +2088,11 @@ class _ShiftDialogState extends State<_ShiftDialog> {
   late String _machinistDriverNumber;
   late String _traineeDriverNumber;
 
+  // Osobny stan autouzupełniania dla każdego z dwóch numerów ewidencyjnych
+  // (patrz [EvidenceAutofill]).
+  final _machinistAutofill = EvidenceAutofill();
+  final _traineeAutofill = EvidenceAutofill();
+
   /// Poprzedni maszynista tej zmiany, skreślony (np. urlop na żądanie) —
   /// patrz [_strikeCurrentMachinist]/[RosterStrike].
   RosterStrike? _machinistStrike;
@@ -2067,6 +2115,7 @@ class _ShiftDialogState extends State<_ShiftDialog> {
       () => _autofill(
         _machinistEvidence,
         _machinistName,
+        _machinistAutofill,
         (n) => _machinistDriverNumber = n,
       ),
     );
@@ -2074,6 +2123,7 @@ class _ShiftDialogState extends State<_ShiftDialog> {
       () => _autofill(
         _traineeEvidence,
         _traineeName,
+        _traineeAutofill,
         (n) => _traineeDriverNumber = n,
       ),
     );
@@ -2087,19 +2137,27 @@ class _ShiftDialogState extends State<_ShiftDialog> {
 
   /// Po wpisaniu numeru służbowego/ewidencyjnego podstawia imię, nazwisko i
   /// numer maszynisty ze spisu telefonów, żeby nie trzeba było wpisywać ich
-  /// ręcznie.
+  /// ręcznie — a gdy numer przestaje pasować, cofa to podstawienie (patrz
+  /// [EvidenceAutofill]): inaczej po ręcznej korekcie na kogoś spoza spisu
+  /// na płachcie zostawał numer prawa kierowania poprzedniej osoby.
   void _autofill(
     TextEditingController evidenceController,
     TextEditingController nameController,
+    EvidenceAutofill tracker,
     void Function(String driverNumber) setDriverNumber,
   ) {
     final contact = context.read<DirectoryProvider>().findByEvidenceNumber(
       evidenceController.text,
     );
-    if (contact != null) {
-      nameController.text = contact.fullName;
-      setDriverNumber(contact.driverNumber ?? '');
+    final step = tracker.onEvidenceChanged(
+      currentName: nameController.text,
+      matchedName: contact?.fullName,
+      matchedDriverNumber: contact?.driverNumber,
+    );
+    if (step.name != null && step.name != nameController.text) {
+      nameController.text = step.name!;
     }
+    setDriverNumber(step.driverNumber);
   }
 
   @override
@@ -2327,11 +2385,22 @@ class _ReliefEntryDialogState extends State<_ReliefEntryDialog> {
     if (directory.contacts.isEmpty) await directory.loadContacts();
   }
 
+  // Ta sama reguła co w _ShiftDialog._autofill: gdy numer przestaje pasować
+  // do spisu, ręcznie wpisane nazwisko wraca (patrz [EvidenceAutofill]).
+  final _autofillTracker = EvidenceAutofill();
+
   void _autofillFromEvidence() {
     final contact = context
         .read<DirectoryProvider>()
         .findByEvidenceNumber(_evidenceController.text);
-    if (contact != null) _nameController.text = contact.fullName;
+    final step = _autofillTracker.onEvidenceChanged(
+      currentName: _nameController.text,
+      matchedName: contact?.fullName,
+      matchedDriverNumber: null,
+    );
+    if (step.name != null && step.name != _nameController.text) {
+      _nameController.text = step.name!;
+    }
   }
 
   @override

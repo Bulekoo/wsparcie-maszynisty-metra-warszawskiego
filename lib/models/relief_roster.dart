@@ -21,6 +21,23 @@ class ReliefEntry {
     this.strike,
   });
 
+  // Równość po wartości, nie po referencji: ekran płachty lokalizuje
+  // edytowany/usuwany wpis przez indexOf/remove na liście z AKTUALNEGO
+  // snapshotu Firestore, a każdy snapshot buduje nowe obiekty — bez tego
+  // edycja otwarta w chwili cudzego zapisu dopisywała duplikat, a usunięcie
+  // było cichym no-opem (patrz DutyRosterScreen._editReliefEntry).
+  @override
+  bool operator ==(Object other) =>
+      other is ReliefEntry &&
+      other.name == name &&
+      other.evidenceNumber == evidenceNumber &&
+      other.note == note &&
+      other.shift == shift &&
+      other.strike == strike;
+
+  @override
+  int get hashCode => Object.hash(name, evidenceNumber, note, shift, strike);
+
   ReliefEntry copyWith({RosterStrike? Function()? strike}) => ReliefEntry(
     name: name,
     evidenceNumber: evidenceNumber,

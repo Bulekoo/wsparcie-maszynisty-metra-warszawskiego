@@ -13,6 +13,18 @@ class RosterStrike {
     required this.code,
   });
 
+  // Równość po wartości — potrzebna do porównywania [ReliefEntry] (patrz
+  // komentarz tam), bo skreślenie jest częścią tożsamości wpisu.
+  @override
+  bool operator ==(Object other) =>
+      other is RosterStrike &&
+      other.name == name &&
+      other.evidenceNumber == evidenceNumber &&
+      other.code == code;
+
+  @override
+  int get hashCode => Object.hash(name, evidenceNumber, code);
+
   Map<String, dynamic> toMap() => {
     'name': name,
     'evidenceNumber': evidenceNumber,

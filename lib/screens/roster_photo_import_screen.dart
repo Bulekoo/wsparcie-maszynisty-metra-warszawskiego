@@ -12,6 +12,7 @@ import '../services/crew_roster_sync_service.dart';
 import '../services/relief_roster_sync_service.dart';
 import '../utils/contact_name_matching.dart';
 import '../utils/crew_roster_merge.dart';
+import '../utils/relief_roster_merge.dart';
 
 const _contentTypesByExtension = {
   'jpg': 'image/jpeg',
@@ -308,6 +309,10 @@ class _RosterPhotoImportScreenState extends State<RosterPhotoImportScreen> {
       final modelWarnings = ((data['warnings'] as List?) ?? []).map((w) => w.toString()).toList();
 
       final allContacts = (await directoryFuture).contacts;
+      // Odczyt trwa do 110 s — instruktor mógł w tym czasie wrócić do
+      // płachty; setState na zdisposowanym State rzuca, a wyjątek z catch
+      // poniżej poleciałby już jako nieobsłużony.
+      if (!mounted) return;
       final byNumber = <String, Contact>{
         for (final c in allContacts)
           if (c.evidenceNumber.isNotEmpty) c.evidenceNumber: c,
@@ -381,9 +386,9 @@ class _RosterPhotoImportScreenState extends State<RosterPhotoImportScreen> {
       }
       setState(() => _warnings = [...modelWarnings, ...crossCheckWarnings]);
     } on FirebaseFunctionsException catch (e) {
-      setState(() => _errorMessage = _messageForError(e));
+      if (mounted) setState(() => _errorMessage = _messageForError(e));
     } catch (_) {
-      setState(() => _errorMessage = 'Nie udało się odczytać zdjęcia — spróbuj ponownie');
+      if (mounted) setState(() => _errorMessage = 'Nie udało się odczytać zdjęcia — spróbuj ponownie');
     } finally {
       if (mounted) setState(() => _isSending = false);
     }
@@ -423,16 +428,13 @@ class _RosterPhotoImportScreenState extends State<RosterPhotoImportScreen> {
       }
       if (_stations != null) {
         final current = await _reliefSync.get(line: widget.line, date: widget.date);
-        final stations = List<ReliefStation>.from(current?.stations ?? []);
-        for (final entry in _stations!) {
-          if (!entry.selected) continue;
-          final index = stations.indexWhere((s) => s.name == entry.station.name);
-          if (index != -1) {
-            stations[index] = entry.station;
-          } else {
-            stations.add(entry.station);
-          }
-        }
+        // Scalanie (nie podmiana całej stacji) — skreślenia i uwagi wpisane
+        // ręcznie w dniu służby nie mogą zniknąć przez zdjęcie, które ich
+        // nie niesie (patrz relief_roster_merge.dart).
+        final stations = applyImportedReliefStations(
+          current: current?.stations ?? const [],
+          imported: [for (final entry in _stations!) if (entry.selected) entry.station],
+        );
         await _reliefSync.save(ReliefRoster(line: widget.line, date: widget.date, stations: stations));
       }
       if (mounted) Navigator.pop(context, true);
@@ -526,7 +528,8 @@ class _RosterPhotoImportScreenState extends State<RosterPhotoImportScreen> {
               'Numery ewidencyjne są już sprawdzone ze spisem telefonów: nazwiska poprawione przy '
               'zgodnym numerze, a wpisy z nierozpoznanym numerem pominięte (patrz uwagi wyżej). '
               'Odznacz wpisy, których nie chcesz zapisywać. Reszta zastąpi dane tych samych '
-              'drużyn/stacji w istniejącej płachcie (numer obiegu i pociągu zostaje bez zmian).',
+              'drużyn/stacji w istniejącej płachcie (numer obiegu i pociągu zostaje bez zmian). '
+              'Zmiany i wpisy ze skreśleniem oraz uwagi wpisane ręcznie zostają — zdjęcie ich nie niesie.',
               style: TextStyle(fontSize: 12, color: Colors.grey),
             ),
             const SizedBox(height: 8),
