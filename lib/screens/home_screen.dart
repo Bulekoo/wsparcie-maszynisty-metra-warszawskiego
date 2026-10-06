@@ -14,6 +14,7 @@ import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/checklist_provider.dart';
 import '../providers/directory_provider.dart';
+import '../providers/incident_provider.dart';
 import '../providers/line_closure_provider.dart';
 import '../providers/line_speed_restriction_provider.dart';
 import '../providers/shift_provider.dart';
@@ -88,6 +89,9 @@ class _HomeScreenState extends State<HomeScreen> {
         _loadExpiringAuthorizations(appUser);
         _loadHandover(appUser);
         ShiftReminderScheduler().refresh(appUser);
+        // Dopiero tu znamy tożsamość zgłaszającego — zgłoszenia zapisane
+        // offline (albo przed zalogowaniem) czekały w SQLite na wypchnięcie.
+        context.read<IncidentProvider>().syncPendingFor(appUser.uid, appUser.displayName);
       }
     });
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {

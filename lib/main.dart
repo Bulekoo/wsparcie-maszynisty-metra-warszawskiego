@@ -50,6 +50,10 @@ class MaszynistaApp extends StatefulWidget {
 
 class _MaszynistaAppState extends State<MaszynistaApp> with WidgetsBindingObserver {
   final _outbox = SyncOutboxService();
+  // Trzymany tu (a nie tworzony w `create:`), żeby powrót na pierwszy plan i
+  // bezpiecznik okresowy mogły ponowić wypchnięcie zgłoszeń zapisanych
+  // offline — to samo, co robimy z kolejką _outbox.
+  final _incidents = IncidentProvider();
   Timer? _flushTimer;
 
   @override
@@ -59,13 +63,18 @@ class _MaszynistaAppState extends State<MaszynistaApp> with WidgetsBindingObserv
     // Bezpiecznik okresowy — powrót na pierwszy plan ([didChangeAppLifecycleState]
     // poniżej) jest głównym wyzwalaczem, ale appka może też po prostu zostać
     // otwarta cały czas na pierwszym planie w trakcie odzyskiwania zasięgu.
-    _flushTimer = Timer.periodic(const Duration(minutes: 2), (_) => unawaited(_outbox.flush()));
+    _flushTimer = Timer.periodic(const Duration(minutes: 2), (_) {
+      unawaited(_outbox.flush());
+      unawaited(_incidents.retryPending());
+    });
+    unawaited(_incidents.loadIncidents());
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_outbox.flush());
+      unawaited(_incidents.retryPending());
     }
   }
 
@@ -73,6 +82,7 @@ class _MaszynistaAppState extends State<MaszynistaApp> with WidgetsBindingObserv
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _flushTimer?.cancel();
+    _incidents.dispose();
     super.dispose();
   }
 
@@ -83,9 +93,7 @@ class _MaszynistaAppState extends State<MaszynistaApp> with WidgetsBindingObserv
         ChangeNotifierProvider(create: (_) => AuthProvider()),
         ChangeNotifierProvider(create: (_) => DirectoryProvider()),
         ChangeNotifierProvider(create: (_) => ScheduleProvider()..loadLines()),
-        ChangeNotifierProvider(
-          create: (_) => IncidentProvider()..loadIncidents(),
-        ),
+        ChangeNotifierProvider<IncidentProvider>.value(value: _incidents),
         ChangeNotifierProvider(
           create: (_) => ChecklistProvider()..loadChecklists(),
         ),

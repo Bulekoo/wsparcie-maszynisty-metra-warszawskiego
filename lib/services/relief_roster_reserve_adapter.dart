@@ -36,6 +36,11 @@ RosterReserveResult reservesFromRoster(ReliefRoster roster, {required int shift}
     }
     for (final entry in station.entries) {
       if (entry.shift != shift) continue;
+      // Skreślony wpis (UW, HDK, NG…) zostaje na Płachcie WYŁĄCZNIE jako
+      // zapis historyczny obok nowego wpisu z zastępstwem ("Skreśl i
+      // zastąp" w DutyRosterScreen) — ta osoba dziś nie dyżuruje, więc
+      // planowanie jej przerw dawałoby plan z nieobecnym rezerwowym.
+      if (entry.strike != null) continue;
       final name = entry.name.trim();
       if (name.isEmpty) continue;
       final evidence = entry.evidenceNumber.trim();

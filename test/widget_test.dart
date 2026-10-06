@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:maszynista_metra/providers/auth_provider.dart';
 import 'package:maszynista_metra/providers/checklist_provider.dart';
 import 'package:maszynista_metra/providers/directory_provider.dart';
+import 'package:maszynista_metra/providers/incident_provider.dart';
 import 'package:maszynista_metra/providers/line_closure_provider.dart';
 import 'package:maszynista_metra/providers/line_speed_restriction_provider.dart';
 import 'package:maszynista_metra/providers/shift_provider.dart';
@@ -27,6 +28,7 @@ Widget _wrap(AuthProvider authProvider) {
       ChangeNotifierProvider(create: (_) => LineClosureProvider()),
       ChangeNotifierProvider(create: (_) => ChecklistProvider()),
       ChangeNotifierProvider(create: (_) => DirectoryProvider()),
+      ChangeNotifierProvider(create: (_) => IncidentProvider()),
     ],
     child: const MaterialApp(home: AuthGate()),
   );

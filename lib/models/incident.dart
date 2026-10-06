@@ -168,6 +168,31 @@ class Incident {
     firestoreId: firestoreId,
   );
 
+  /// Ten sam wpis po zapisie lokalnym i/lub udanym wypchnięciu do Firestore
+  /// — dokleja nadane id, bez ruszania treści zgłoszenia. Potrzebne tam,
+  /// gdzie ekran trzyma świeżo dodany obiekt w pamięci (książka pokładowa),
+  /// bo wpis "usunięto" odnosi się do usterki właśnie po [firestoreId].
+  Incident copyWithSyncState({int? id, String? firestoreId, bool? synced}) => Incident(
+    id: id ?? this.id,
+    timestamp: timestamp,
+    category: category,
+    severity: severity,
+    location: location,
+    description: description,
+    synced: synced ?? this.synced,
+    shiftId: shiftId,
+    isRollingStockFault: isRollingStockFault,
+    trainModelGroup: trainModelGroup,
+    trainNumber: trainNumber,
+    affectedCars: affectedCars,
+    faultCode: faultCode,
+    reporterId: reporterId,
+    reporterName: reporterName,
+    isResolution: isResolution,
+    resolvesIncidentId: resolvesIncidentId,
+    firestoreId: firestoreId ?? this.firestoreId,
+  );
+
   Map<String, dynamic> toMap() => {
     'id': id,
     'timestamp': timestamp.toIso8601String(),

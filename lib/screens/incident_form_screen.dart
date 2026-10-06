@@ -191,14 +191,21 @@ class _IncidentFormScreenState extends State<IncidentFormScreen> {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _isSaving = true);
 
+    final bool saved;
     if (_isSpeedRestriction) {
-      await _submitSpeedRestriction();
+      saved = await _submitSpeedRestriction();
     } else {
       await _submitIncident();
+      // Zwykłe zgłoszenie ląduje w SQLite i dogania chmurę samo
+      // (IncidentProvider) — lokalny zapis to już sukces.
+      saved = true;
     }
 
     if (!mounted) return;
     setState(() => _isSaving = false);
+    // Przy niepowodzeniu komunikat pokazał już _submitSpeedRestriction;
+    // formularz zostaje otwarty z wpisanymi danymi, żeby dało się ponowić.
+    if (!saved) return;
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(const SnackBar(content: Text('Zgłoszenie zapisane')));
@@ -239,9 +246,18 @@ class _IncidentFormScreenState extends State<IncidentFormScreen> {
   /// (confirmed); zgłoszenie starszego maszynisty/maszynisty czeka na
   /// potwierdzenie — patrz firestore.rules, gdzie status jest wymuszony wg
   /// PRAWDZIWEJ roli, nie ufa temu, co ustawiamy tu po stronie klienta.
-  Future<void> _submitSpeedRestriction() async {
+  ///
+  /// Zwraca true tylko po POTWIERDZONYM zapisie w Firestore — przy braku
+  /// sieci, timeoucie czy braku uprawnień pokazuje przyczynę i zwraca false,
+  /// zamiast pozwolić ekranowi ogłosić "Zgłoszenie zapisane".
+  Future<bool> _submitSpeedRestriction() async {
     final lineId = _lineId;
-    if (lineId == null || _stations.length < 2) return;
+    if (lineId == null || _stations.length < 2) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Wybierz linię i szlak, którego dotyczy ograniczenie')),
+      );
+      return false;
+    }
     final line = _lines.firstWhere((l) => l.id == lineId);
     final fromIndex = _szlakFromIndex ?? 0;
     final from = _stations[fromIndex];
@@ -278,7 +294,17 @@ class _IncidentFormScreenState extends State<IncidentFormScreen> {
       confirmedAt: isModerator ? now : null,
       createdAt: now,
     );
-    await _restrictionSync.create(restriction);
+    try {
+      await _restrictionSync.create(restriction);
+      return true;
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(describeRestrictionSaveError(e))),
+        );
+      }
+      return false;
+    }
   }
 
   @override

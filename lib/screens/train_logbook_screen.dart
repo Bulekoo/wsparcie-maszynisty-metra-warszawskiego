@@ -7,11 +7,34 @@ import '../models/incident.dart';
 import '../providers/auth_provider.dart';
 import '../services/incident_sync_service.dart';
 
-class _FaultThread {
+class FaultThread {
   final Incident fault;
   final List<Incident> resolutions;
-  _FaultThread(this.fault, this.resolutions);
+  FaultThread(this.fault, this.resolutions);
   bool get isOpen => resolutions.isEmpty;
+}
+
+/// Łączy wpisy książki pokładowej w wątki "usterka + jej usunięcia",
+/// najnowsze usterki pierwsze. Wyciągnięte z ekranu, żeby dało się to
+/// przetestować bez Firestore.
+///
+/// Dopasowanie WYŁĄCZNIE po niepustym [Incident.firestoreId]: usterka, która
+/// jeszcze nie dotarła do Firestore (zapisana offline), nie ma id, a wpis
+/// "usunięto" bez `resolvesIncidentId` nie wskazuje niczego konkretnego —
+/// zwykłe `==` uznałoby `null == null` za dopasowanie i jeden taki wpis
+/// zamykałby WSZYSTKIE niezsynchronizowane usterki naraz.
+List<FaultThread> buildFaultThreads(List<Incident> entries) {
+  final faults = entries.where((e) => !e.isResolution).toList();
+  final resolutions = entries.where((e) => e.isResolution).toList();
+  final threads = faults.map((f) {
+    final faultId = f.firestoreId;
+    final matches = faultId == null
+        ? const <Incident>[]
+        : resolutions.where((r) => r.resolvesIncidentId == faultId).toList();
+    return FaultThread(f, matches);
+  }).toList();
+  threads.sort((a, b) => b.fault.timestamp.compareTo(a.fault.timestamp));
+  return threads;
 }
 
 /// Książka pokładowa jednego składu: chronologiczny dziennik zgłoszeń
@@ -67,16 +90,7 @@ class _TrainLogbookScreenState extends State<TrainLogbookScreen> {
     }
   }
 
-  List<_FaultThread> get _threads {
-    final faults = _entries.where((e) => !e.isResolution).toList();
-    final resolutions = _entries.where((e) => e.isResolution).toList();
-    final threads = faults.map((f) {
-      final matches = resolutions.where((r) => r.resolvesIncidentId == f.firestoreId).toList();
-      return _FaultThread(f, matches);
-    }).toList();
-    threads.sort((a, b) => b.fault.timestamp.compareTo(a.fault.timestamp));
-    return threads;
-  }
+  List<FaultThread> get _threads => buildFaultThreads(_entries);
 
   Future<void> _addFault() async {
     final result = await showDialog<Incident>(
@@ -92,6 +106,18 @@ class _TrainLogbookScreenState extends State<TrainLogbookScreen> {
   }
 
   Future<void> _resolveFault(Incident fault) async {
+    // Bez id w Firestore wpis "usunięto" nie miałby do czego się odnieść
+    // (patrz buildFaultThreads) — usterka zostałaby otwarta na zawsze, a
+    // maszynista myślałby, że ją zamknął. Uczciwiej odmówić, dopóki push
+    // usterki nie dojdzie (odświeżenie listy po powrocie sieci).
+    if (fault.firestoreId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Usterka nie jest jeszcze zsynchronizowana (brak sieci?) — odśwież listę i spróbuj ponownie'),
+        ),
+      );
+      return;
+    }
     final result = await showDialog<Incident>(
       context: context,
       builder: (context) => _ResolutionEntryDialog(fault: fault),
@@ -112,10 +138,21 @@ class _TrainLogbookScreenState extends State<TrainLogbookScreen> {
       final repository = IncidentRepository();
       final localId = await repository.addIncident(incident);
       try {
-        await _syncService.push(incident, reporterId: appUser.uid, reporterName: appUser.displayName);
+        final firestoreId =
+            await _syncService.push(incident, reporterId: appUser.uid, reporterName: appUser.displayName);
+        // Najpierw firestoreId, potem synced — ta sama kolejność co w
+        // IncidentProvider: po padzie między nimi dogonienie rozpozna wpis
+        // po id i nie wypchnie go drugi raz.
+        await repository.setFirestoreId(localId, firestoreId);
         await repository.markSynced(localId);
+        if (!mounted) return;
+        // Obiekt w pamięci musi znać nadane id — inaczej "Oznacz jako
+        // usuniętą" tuż po zgłoszeniu zbudowałoby wpis bez powiązania.
+        final synced = incident.copyWithSyncState(id: localId, firestoreId: firestoreId, synced: true);
+        setState(() => _entries = [for (final e in _entries) identical(e, incident) ? synced : e]);
       } catch (_) {
-        // Brak sieci — zsynchronizuje się później jak zwykłe zgłoszenia.
+        // Brak sieci — zsynchronizuje się później jak zwykłe zgłoszenia
+        // (IncidentProvider.retryPending), a id pojawi się po odświeżeniu.
       }
     } catch (_) {
       if (mounted) {
@@ -190,7 +227,7 @@ class _TrainLogbookScreenState extends State<TrainLogbookScreen> {
     );
   }
 
-  Widget _buildThreadCard(_FaultThread thread) {
+  Widget _buildThreadCard(FaultThread thread) {
     final dateFormat = DateFormat('dd.MM.yyyy HH:mm');
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
