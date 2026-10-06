@@ -14,6 +14,9 @@
 #
 # Wymaga: odblokowanego iPhone'a w tej samej sieci (na zablokowanym nie da
 # się zamontować obrazu deweloperskiego) oraz zalogowanego Apple ID w Xcode.
+# Po instalacji iOS i tak każe ręcznie zaufać profilowi w Ustawieniach —
+# zdalne uruchomienie na końcu skryptu zwykle pada z tego powodu i to jest
+# normalne; wystarczy zaufać i dotknąć ikony.
 set -euo pipefail
 
 CLONE="${IOS_BUILD_CLONE:-$HOME/Developer/wsparcie-maszynisty-ios-build}"
@@ -66,8 +69,9 @@ if ! xcrun devicectl device process launch --device "$DEVICE_ID" "$BUNDLE_ID"; t
   echo "  - 'Locked' -> telefon zdążył się zablokować. Odblokuj i po prostu dotknij ikony;" >&2
   echo "    instalacja już jest zrobiona, nic nie trzeba powtarzać." >&2
   echo "  - 'not been explicitly trusted' -> Ustawienia > Ogólne > VPN i zarządzanie" >&2
-  echo "    urządzeniem > profil dewelopera > Zaufaj. Tylko po zmianie certyfikatu," >&2
-  echo "    nie co tydzień." >&2
+  echo "    urządzeniem > profil dewelopera > Zaufaj, potem dotknij ikony. iOS prosi" >&2
+  echo "    o to po KAŻDEJ reinstalacji po wygaśnięciu profilu (sprawdzone trzy" >&2
+  echo "    tygodnie z rzędu z tym samym certyfikatem), nie tylko po jego zmianie." >&2
   exit 1
 fi
 
