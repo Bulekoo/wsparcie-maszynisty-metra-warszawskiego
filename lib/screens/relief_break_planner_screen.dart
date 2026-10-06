@@ -498,23 +498,28 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
   }
 
   Future<void> _editAssignment(ReliefObieg obieg) async {
-    final current = _plan.assignments[obieg.id];
+    final current = _plan.assignments[obieg.id] ?? const <BreakAssignment>[];
     final result = await showModalBottomSheet<_AssignmentEdit>(
       context: context,
       isScrollControlled: true,
       builder: (context) => _AssignmentEditSheet(
         obieg: obieg,
         reserves: _reserves,
-        current: current?.firstOrNull,
+        current: current,
         window: _window,
       ),
     );
     if (result == null) return;
+    // Zapis/usunięcie dotyka WYŁĄCZNIE wybranego w arkuszu wpisu — obieg z
+    // dwiema przerwami (R16, kafelek "+1") nie traci drugiej przy zmianie
+    // rezerwowego pierwszej.
     setState(() {
       if (result.clear) {
-        _plan = _plan.withObiegAssignments(obieg.id, const []);
+        _plan = _plan.withObiegAssignmentRemoved(obieg.id, result.index);
       } else if (result.slot != null && result.reserveId != null) {
-        _plan = _plan.withObiegAssignments(obieg.id, [
+        _plan = _plan.withObiegAssignmentReplaced(
+          obieg.id,
+          result.index,
           BreakAssignment(
             obiegId: obieg.id,
             station: result.slot!.station,
@@ -525,7 +530,7 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
             reserveId: result.reserveId,
             manual: true,
           ),
-        ]);
+        );
       }
       _hasManualEdits = true;
     });
@@ -1353,20 +1358,25 @@ class _AssignmentEdit {
   final Slot? slot;
   final String? reserveId;
   final bool clear;
-  const _AssignmentEdit({this.slot, this.reserveId, this.clear = false});
+
+  /// Który wpis z listy przerw obiegu edytowano (R16: może być kilka) —
+  /// zapis/usunięcie dotyka TYLKO tego wpisu; indeks poza listą = nowa,
+  /// dodatkowa przerwa.
+  final int index;
+  const _AssignmentEdit({this.slot, this.reserveId, this.clear = false, this.index = 0});
 }
 
 class _AssignmentEditSheet extends StatefulWidget {
   final ReliefObieg obieg;
   final List<Reserve> reserves;
-  final BreakAssignment? current;
+  final List<BreakAssignment> current;
   final BreakShiftWindow window;
 
   const _AssignmentEditSheet({
     required this.obieg,
     required this.reserves,
     required this.window,
-    this.current,
+    this.current = const [],
   });
 
   @override
@@ -1378,17 +1388,33 @@ class _AssignmentEditSheetState extends State<_AssignmentEditSheet> {
   Slot? _selectedSlot;
   String? _selectedReserveId;
 
+  /// Edytowany wpis (indeks w `widget.current`); równy długości listy =
+  /// dopisywanie nowej przerwy.
+  int _index = 0;
+
   @override
   void initState() {
     super.initState();
     _slots = feasibleSlots(widget.obieg, opts: PlanOptions(window: widget.window));
-    final cur = widget.current;
-    if (cur != null) {
-      _selectedSlot = _slots
-          .where((s) => s.station == cur.station && s.startT == cur.startT && s.kind == cur.kind)
-          .firstOrNull;
-      _selectedReserveId = cur.reserveId;
-    }
+    _selectEntry(0);
+  }
+
+  BreakAssignment? get _editing => _index < widget.current.length ? widget.current[_index] : null;
+
+  bool get _canAddAnother => widget.current.isNotEmpty && widget.current.length < kMaxBreaksPerObieg;
+
+  void _selectEntry(int index) {
+    _index = index;
+    final cur = _editing;
+    _selectedSlot = cur == null
+        ? null
+        : _slots.where((s) => s.station == cur.station && s.startT == cur.startT && s.kind == cur.kind).firstOrNull;
+    _selectedReserveId = cur?.reserveId;
+  }
+
+  String _entryLabel(BreakAssignment a) {
+    final name = a.reserveId == null ? 'BRAK' : (widget.reserves.where((r) => r.id == a.reserveId).firstOrNull?.name ?? '?');
+    return '${a.station.code} ${hhmm(a.startT)} ${a.kind.label} · $name';
   }
 
   List<Reserve> get _eligibleReserves =>
@@ -1410,9 +1436,9 @@ class _AssignmentEditSheetState extends State<_AssignmentEditSheet> {
                 Expanded(
                   child: Text('Obieg ${widget.obieg.id}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                 ),
-                if (widget.current != null)
+                if (_editing != null)
                   TextButton(
-                    onPressed: () => Navigator.pop(context, const _AssignmentEdit(clear: true)),
+                    onPressed: () => Navigator.pop(context, _AssignmentEdit(clear: true, index: _index)),
                     child: const Text('Usuń przerwę'),
                   ),
               ],
@@ -1423,6 +1449,29 @@ class _AssignmentEditSheetState extends State<_AssignmentEditSheet> {
               controller: scrollController,
               padding: const EdgeInsets.symmetric(horizontal: 12),
               children: [
+                // Obieg z kilkoma przerwami (R16): pisarz wybiera, KTÓRĄ
+                // edytuje — bez tego wyboru arkusz pokazywał tylko pierwszą,
+                // a zapis kasował pozostałe.
+                if (widget.current.length > 1 || _canAddAnother) ...[
+                  const Text('Która przerwa', style: TextStyle(fontWeight: FontWeight.w600)),
+                  RadioGroup<int>(
+                    groupValue: _index,
+                    onChanged: (v) => setState(() => _selectEntry(v ?? 0)),
+                    child: Column(
+                      children: [
+                        for (var i = 0; i < widget.current.length; i++)
+                          RadioListTile<int>(dense: true, value: i, title: Text(_entryLabel(widget.current[i]))),
+                        if (_canAddAnother)
+                          RadioListTile<int>(
+                            dense: true,
+                            value: widget.current.length,
+                            title: const Text('Nowa, dodatkowa przerwa'),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 const Text('Slot przerwy', style: TextStyle(fontWeight: FontWeight.w600)),
                 RadioGroup<Slot>(
                   groupValue: _selectedSlot,
@@ -1475,7 +1524,8 @@ class _AssignmentEditSheetState extends State<_AssignmentEditSheet> {
               width: double.infinity,
               child: FilledButton(
                 onPressed: (_selectedSlot != null && _selectedReserveId != null)
-                    ? () => Navigator.pop(context, _AssignmentEdit(slot: _selectedSlot, reserveId: _selectedReserveId))
+                    ? () => Navigator.pop(
+                        context, _AssignmentEdit(slot: _selectedSlot, reserveId: _selectedReserveId, index: _index))
                     : null,
                 child: const Text('Zapisz'),
               ),

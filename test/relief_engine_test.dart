@@ -259,4 +259,74 @@ void main() {
       }
     });
   });
+
+  group('F049 — R20b (relokacja ciasnego przeskoku) respektuje availFrom/availTo rezerwowego', () {
+    test('przesunięta podmiana nie kończy się po availTo — zostaje ciasny slot (⚠) zamiast przydziału poza dostępnością',
+        () {
+      // A (1 koło) dostaje połówkę A11 Młociny 14:51–15:38; B (2 koła) ma
+      // połówkę A11 Młociny dokładnie 180 s po końcu A — dopuszczalne
+      // (twardy próg przeskoku 3 min), ale w buforze R20 (5 min), więc R20b
+      // szuka B innego slotu A11: najbliższy to A11 Kabaty 16:28–17:11.
+      // Rezerwowy pracuje tylko do 16:45 — pierwotny slot B (do 16:28)
+      // mieści się, przesunięty już NIE. Bez poprawki silnik przesuwał B
+      // na 16:28–17:11 mimo availTo, czego żadna inna ścieżka nie robi.
+      final obiegA = _obieg('A', entryT: entry2, laps: 1);
+      final obiegB = _obieg('B', entryT: entry2 + 3000, laps: 2);
+      final availTo = entry2 + 8100; // 16:45
+      final reserves = [Reserve(id: 'r1', name: 'Jedyny', station: BreakStation.a11, availTo: availTo)];
+      final forced = {'A': BreakKind.polowka, 'B': BreakKind.polowka};
+      final plan = planBreaks([obiegA, obiegB], reserves, opts: PlanOptions(window: window2, forcedKinds: forced));
+      final jobs = plan.assignments.values.expand((l) => l).where((a) => a.reserveId == 'r1').toList()
+        ..sort((a, b) => a.startT.compareTo(b.startT));
+      expect(jobs.length, 2, reason: 'oba obiegi mieszczą się w dostępności rezerwowego (do 16:45)');
+      for (final j in jobs) {
+        expect(j.endT, lessThanOrEqualTo(availTo),
+            reason: 'podmiana ${hhmm(j.startT)}–${hhmm(j.endT)} wychodzi poza availTo=${hhmm(availTo)}');
+      }
+    });
+
+    test('bez ograniczenia dostępności R20b nadal rozluźnia ciasny przeskok (kontrola, że scenariusz jest realny)',
+        () {
+      final obiegA = _obieg('A', entryT: entry2, laps: 1);
+      final obiegB = _obieg('B', entryT: entry2 + 3000, laps: 2);
+      final reserves = [const Reserve(id: 'r1', name: 'Jedyny', station: BreakStation.a11)];
+      final forced = {'A': BreakKind.polowka, 'B': BreakKind.polowka};
+      final plan = planBreaks([obiegA, obiegB], reserves, opts: PlanOptions(window: window2, forcedKinds: forced));
+      final jobs = plan.assignments.values.expand((l) => l).where((a) => a.reserveId == 'r1').toList()
+        ..sort((a, b) => a.startT.compareTo(b.startT));
+      expect(jobs.length, 2);
+      expect(jobs[1].startT - jobs[0].endT, greaterThan(kXferBufferMin * 60),
+          reason: 'R20b powinien przesunąć B na slot poza buforem przeskoku, gdy dostępność na to pozwala');
+    });
+  });
+
+  group('F072 — koniec przerwy nie może wypaść po realnym przekazaniu zmiany (window.end)', () {
+    test('1. zmiana: cała startująca przed 13:00, ale wracająca po 13:00, nie jest slotem', () {
+      // Obieg wjeżdża 7:30 i kręci 5 kół (do 15:00). Cała na A1 z 12:00
+      // (start ≤ 13:00, więc wg samych sufitów startu dopuszczalna) wraca na
+      // A1 dopiero o 13:30 — już po przekazaniu 1→2 zmiana.
+      final w = BreakShiftWindow.shift1;
+      final o = _obieg('1', entryT: 7 * 3600 + 30 * 60, laps: 5);
+      final slots = candidateSlots(o, BreakKind.cala, (_) => 0, w.latestFirst, window: w);
+      expect(slots, isNotEmpty);
+      for (final s in slots) {
+        expect(s.endT, lessThanOrEqualTo(w.end), reason: 'slot ${hhmm(s.startT)}–${hhmm(s.endT)} kończy się po 13:00');
+      }
+      expect(slots.any((s) => s.station == BreakStation.a1 && s.startT == 12 * 3600), isFalse,
+          reason: 'cała A1 12:00–13:30 wychodzi poza koniec zmiany');
+      expect(slots.any((s) => s.station == BreakStation.a1 && s.startT == 10 * 3600 + 30 * 60), isTrue,
+          reason: 'cała A1 10:30–12:00 mieści się i musi zostać');
+    });
+
+    test('2. zmiana: sloty mieszczące się przed 22:00 zostają bez zmian (regresja)', () {
+      final w = BreakShiftWindow.shift2;
+      final o = _obieg('1', entryT: entry2, laps: 5);
+      final slots = candidateSlots(o, BreakKind.cala, (_) => 0, w.end, window: w);
+      expect(slots.any((s) => s.station == BreakStation.a1 && s.startT == 19 * 3600), isTrue,
+          reason: 'cała A1 19:00–20:30 kończy się przed 22:00');
+      for (final s in slots) {
+        expect(s.endT, lessThanOrEqualTo(w.end));
+      }
+    });
+  });
 }

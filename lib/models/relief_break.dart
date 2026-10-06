@@ -417,6 +417,28 @@ class ReliefPlan {
     return ReliefPlan(assignments: newAssignments, unassigned: newUnassigned);
   }
 
+  /// Podmienia TYLKO wpis nr [index] obiegu na [assignment] (R16: obieg może
+  /// mieć kilka przerw) — pozostałe zostają. [index] poza listą = dopisanie
+  /// nowej przerwy. Ręczna edycja z kafelka wcześniej nadpisywała CAŁĄ listę
+  /// jedną przerwą i druga przerwa obiegu znikała bez ostrzeżenia.
+  ReliefPlan withObiegAssignmentReplaced(String obiegId, int index, BreakAssignment assignment) {
+    final list = List<BreakAssignment>.of(assignments[obiegId] ?? const []);
+    if (index >= 0 && index < list.length) {
+      list[index] = assignment;
+    } else {
+      list.add(assignment);
+    }
+    return withObiegAssignments(obiegId, list);
+  }
+
+  /// Usuwa TYLKO wpis nr [index] obiegu; indeks poza listą nic nie zmienia.
+  ReliefPlan withObiegAssignmentRemoved(String obiegId, int index) {
+    final list = List<BreakAssignment>.of(assignments[obiegId] ?? const []);
+    if (index < 0 || index >= list.length) return this;
+    list.removeAt(index);
+    return withObiegAssignments(obiegId, list);
+  }
+
   /// Dokłada [assignment] obiegowi, ZASTĘPUJĄC jego placeholdery "BRAK" —
   /// inaczej kafelek po obsadzeniu szczytowcem dalej świecił na czerwono
   /// „BRAK +1", bo placeholder zostawał pierwszy na liście.

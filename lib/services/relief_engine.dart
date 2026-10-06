@@ -204,6 +204,14 @@ List<Slot> candidateSlots(
       }
     }
     if (returnT < 0) continue; // pociąg nie wraca już na tę stację (zjazd) — niemożliwe
+    // Sufity okna ([latest] i jego źródła w BreakShiftWindow) ograniczają
+    // tylko START przerwy; KONIEC musi zmieścić się przed realnym
+    // przekazaniem między zmianami ([BreakShiftWindow.end]) — inaczej
+    // rezerwowy prowadzi pociąg już w czasie następnej zmiany, a maszynista
+    // wracający z przerwy nie ma go komu oddać. Na 2. zmianie sufity startu
+    // (18:20/20:00) i tak zostawiają na to zapas, ale na 1. zmianie wszystkie
+    // sufity = end = 13:00, więc bez tego cała z 12:52 kończyła się o 14:16.
+    if (returnT > window.end) continue;
     out.add(Slot(
       station: ev.station,
       dir: ev.dir,
@@ -1082,9 +1090,18 @@ ReliefPlan planBreaks(List<ReliefObieg> obiegi, List<Reserve> reserves, {require
             .where((s) => s.station == cur.station && s.startT >= prevEnd)
             .toList()
           ..sort((a, b) => (a.startT - cur.startT).abs().compareTo((b.startT - cur.startT).abs()));
+        // Dostępność rezerwowego (R18) obowiązuje także przy relokacji —
+        // każda inna ścieżka (_pickReserve, optymalizator, naprawa,
+        // rebalans) ją respektuje, więc bez tego sprawdzenia R20b mógł
+        // przesunąć podmianę na slot kończący się PO zadeklarowanym availTo
+        // (albo zaczynający przed availFrom), czyli dać przydział, którego
+        // rezerwowy fizycznie nie zrobi.
+        final avail = rs.where((x) => x.ref.id == cur.reserveId).firstOrNull?.ref;
         for (final ns in cands) {
           final nS = ns.startT;
           final nE = ns.endT;
+          if (avail?.availFrom != null && nS < avail!.availFrom!) continue;
+          if (avail?.availTo != null && nE > avail!.availTo!) continue;
           if (others.any((j) => _tooClose(cur.station, j.s, j.e, j.kind, j.dir, nS, nE, ns.kind, ns.dir))) continue;
           if (!(ns.dir == handoverDir || nS - prevEnd > xfer)) continue;
           if (next != null && next.station != BreakStation.a1 && next.station != BreakStation.a23) {

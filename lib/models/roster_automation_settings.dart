@@ -139,3 +139,32 @@ String? resolveObiegForTeam({
   }
   return n.toString().padLeft(2, '0');
 }
+
+/// Obieg do AUTOUZUPEŁNIENIA pustego pola (tabelka płachty, patrz
+/// `DutyRosterTableScreen._autoFillEmpty`) — jak [resolveObiegForTeam], z
+/// jedną różnicą: [previousObiegByTeam] == null znaczy "wczorajszej płachty
+/// nie udało się pobrać albo jej nie ma", i wtedy drużyny 1–13 w okresie
+/// wakacyjnym dostają null (pole zostaje puste) zamiast obiegu policzonego
+/// od numeru drużyny. Taki obieg wyglądałby w tabelce jak każdy poprawny,
+/// a byłby zgadywany — maszynista dostałby zły obieg bez śladu, że coś
+/// poszło nie tak. Pusta mapa (płachta jest, ale drużyny w niej nie było)
+/// nadal daje udokumentowany fallback do numeru drużyny.
+String? autoFillObiegForTeam({
+  required RosterAutomationSettings settings,
+  required String line,
+  required String teamId,
+  required DateTime date,
+  required Map<String, int>? previousObiegByTeam,
+}) {
+  if (previousObiegByTeam == null && settings.wakacyjny) {
+    final n = arabicNumberForTeamId(teamId);
+    if (n != null && n >= 1 && n <= 13) return null;
+  }
+  return resolveObiegForTeam(
+    settings: settings,
+    line: line,
+    teamId: teamId,
+    date: date,
+    previousObieg: previousObiegByTeam?[teamId],
+  );
+}

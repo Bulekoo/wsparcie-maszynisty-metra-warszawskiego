@@ -19,21 +19,24 @@ class BreakShiftWindow {
   final int start;
 
   /// Realny koniec — moment, po którym maszynista tej zmiany jest już
-  /// przekazany kolejnej (patrz komentarz klasy).
+  /// przekazany kolejnej (patrz komentarz klasy). To jedyny sufit KOŃCA
+  /// przerwy: slot, z którego pociąg wraca na stację później, nie istnieje
+  /// (patrz `candidateSlots`), bo rezerwowy jechałby już na następnej
+  /// zmianie. Pozostałe sufity niżej dotyczą wyłącznie STARTU przerwy.
   final int end;
 
   /// Twardy dolny próg startu przerwy — sloty wcześniej nie istnieją.
   final int earliest;
 
-  /// Sufit dla jedynej/pierwszej (gwarantowanej) przerwy.
+  /// Sufit STARTU jedynej/pierwszej (gwarantowanej) przerwy.
   final int latestFirst;
 
-  /// Sufit specyficznie dla samotnej połówki (§4a krok 4) — może być równy
-  /// [latestFirst] (np. 1. zmiana: jeden wspólny sufit dla wszystkiego).
+  /// Sufit STARTU specyficznie dla samotnej połówki (§4a krok 4) — może być
+  /// równy [latestFirst] (np. 1. zmiana: jeden wspólny sufit dla wszystkiego).
   final int onlyPolLatest;
 
-  /// Sufit dla drugiej (dodatkowej, R16) przerwy — szersze okno niż pierwsza,
-  /// albo równe, jeśli zmiana nie rozróżnia pierwszej/drugiej.
+  /// Sufit STARTU drugiej (dodatkowej, R16) przerwy — szersze okno niż
+  /// pierwsza, albo równe, jeśli zmiana nie rozróżnia pierwszej/drugiej.
   final int latestSecond;
 
   /// Próg "obieg już przejęty na linii bez wykrytej luki wjazdu" — od tego
@@ -89,8 +92,10 @@ class BreakShiftWindow {
   /// (nie wyprowadzone przez analogię proporcji z 2. zmiany): realne
   /// przekazanie 1→2 zmiana zaczyna się już od ok. 13:10 (grafikowe 14:00
   /// TU NIE obowiązuje), więc przerwy muszą się zakończyć najpóźniej o
-  /// 13:00 (bufor 10 min) — JEDEN twardy sufit dla pierwszej i ewentualnej
-  /// drugiej przerwy, bez dwustopniowego podziału jak w 2. zmianie.
+  /// 13:00 (bufor 10 min) — tego pilnuje [end]; sufity STARTU poniżej są
+  /// JEDNYM wspólnym progiem dla pierwszej i ewentualnej drugiej przerwy,
+  /// bez dwustopniowego podziału jak w 2. zmianie (slot startujący tuż
+  /// przed 13:00 i tak odpada, bo nie zdąży wrócić przed [end]).
   /// [reliefOnLine] i [entryAnchor] są nadal wyprowadzone przez analogię
   /// (end−1:00, start−2:00) — NIE potwierdzone wprost przez użytkownika,
   /// do sanity-checku przy pierwszych realnych użyciach na 1. zmianie.

@@ -91,25 +91,10 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
 
   void _focusTrain(int index) => _trainFocus[index].requestFocus();
 
-  /// Obieg to zawsze 2 cyfry na płachcie (obiegów jest maks. 36) — jednocyfrowy
-  /// wpis instruktora ("1") dopełnia się zerem z przodu ("01"); dwucyfrowy
-  /// zostaje bez zmian.
-  String _padObieg(String v) => v.length == 1 ? '0$v' : v;
-
-  /// Pociąg to zawsze 3 cyfry — jedno- i dwucyfrowy wpis dopełnia się zerami
-  /// z przodu, żeby zachować format płachty XXYYY (obieg+pociąg).
-  String _padTrain(String v) {
-    if (v.length == 1) return '00$v';
-    if (v.length == 2) return '0$v';
-    return v;
-  }
-
-  String _combine(int index) {
-    final obieg = _padObieg(_obiegControllers[index].text.trim());
-    final train = _padTrain(_trainControllers[index].text.trim());
-    if (obieg.isEmpty && train.isEmpty) return '';
-    return '$obieg$train';
-  }
+  /// Dopełnianie zerami i placeholder `XX` dla pustego obiegu przy wpisanym
+  /// pociągu — patrz [combineObiegTrain] (wspólne z resztą aplikacji).
+  String _combine(int index) =>
+      combineObiegTrain(_obiegControllers[index].text, _trainControllers[index].text);
 
   void _confirmRow(int index) => setState(
     () =>
@@ -118,15 +103,19 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
 
   /// Wypełnia obieg tym drużynom, które jeszcze nie mają nic wpisanego —
   /// wg tych samych reguł co przy generowaniu brakujących drużyn (patrz
-  /// [resolveObiegForTeam]), bez ruszania już wypełnionych pól. Łańcuch
+  /// [autoFillObiegForTeam]), bez ruszania już wypełnionych pól. Łańcuch
   /// zamian w okresie wakacyjnym liczy się od wczorajszego obiegu tej samej
-  /// drużyny, więc najpierw doczytuje wczorajszą płachtę tej linii.
+  /// drużyny, więc najpierw doczytuje wczorajszą płachtę tej linii — a gdy
+  /// się nie da (brak sieci/uprawnień albo płachty w ogóle nie ma), drużyny
+  /// 1–13 zostają puste i instruktor dostaje o tym komunikat: obieg policzony
+  /// po cichu od numeru drużyny wyglądałby jak poprawny, a byłby zgadywany.
   Future<void> _autoFillEmpty() async {
     final automation = widget.automation;
     if (automation == null) return;
     final date = DateTime.tryParse(widget.date);
     if (date == null) return;
-    var previousObiegByTeam = <String, int>{};
+    Map<String, int>? previousObiegByTeam = {};
+    String? skippedWhy;
     if (automation.wakacyjny) {
       final prevDateKey = DateFormat(
         'yyyy-MM-dd',
@@ -136,7 +125,10 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
           line: widget.line,
           date: prevDateKey,
         );
-        if (prevRoster != null) {
+        if (prevRoster == null) {
+          previousObiegByTeam = null;
+          skippedWhy = 'Brak wczorajszej płachty ($prevDateKey)';
+        } else {
           previousObiegByTeam = {
             for (final t in prevRoster.teams)
               if (t.obiegAndTrain.length >= 2)
@@ -144,24 +136,35 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
                   t.id: int.parse(t.obiegAndTrain.substring(0, 2)),
           };
         }
-      } catch (_) {
-        // Brak dostępu/sieci — zostaje fallback do numeru drużyny.
+      } catch (e) {
+        previousObiegByTeam = null;
+        skippedWhy = 'Nie udało się pobrać wczorajszej płachty ($e)';
       }
     }
     if (!mounted) return;
     setState(() {
       for (var i = 0; i < _teams.length; i++) {
         if (_obiegControllers[i].text.trim().isNotEmpty) continue;
-        final obieg = resolveObiegForTeam(
+        final obieg = autoFillObiegForTeam(
           settings: automation,
           line: widget.line,
           teamId: _teams[i].id,
           date: date,
-          previousObieg: previousObiegByTeam[_teams[i].id],
+          previousObiegByTeam: previousObiegByTeam,
         );
         if (obieg != null) _obiegControllers[i].text = obieg;
       }
     });
+    if (skippedWhy != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '$skippedWhy — obiegi drużyn 1–13 (łańcuch wakacyjny) nie zostały '
+            'uzupełnione, wpisz je ręcznie.',
+          ),
+        ),
+      );
+    }
   }
 
   /// Czyści (bez zapisu) obieg i pociąg wszystkich drużyn w tabelce — po
@@ -283,9 +286,12 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
   Future<void> _saveAll() async {
     setState(() => _saving = true);
     for (var i = 0; i < _teams.length; i++) {
-      _obiegControllers[i].text = _padObieg(_obiegControllers[i].text.trim());
-      _trainControllers[i].text = _padTrain(_trainControllers[i].text.trim());
-      _teams[i] = _teams[i].copyWith(obiegAndTrain: _combine(i));
+      final code = _combine(i);
+      _teams[i] = _teams[i].copyWith(obiegAndTrain: code);
+      // Pola pokazują to, co faktycznie idzie na serwer (dopełnione zera,
+      // placeholder XX przy samym pociągu) — instruktor widzi, co zapisał.
+      _obiegControllers[i].text = obiegPart(code);
+      _trainControllers[i].text = trainPart(code);
     }
 
     // Punktem odniesienia jest AKTUALNY dokument z serwera, nie migawka z
@@ -464,7 +470,7 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
                 isDense: true,
               ),
               onSubmitted: (_) {
-                _obiegControllers[index].text = _padObieg(
+                _obiegControllers[index].text = padObieg(
                   _obiegControllers[index].text.trim(),
                 );
                 _focusTrain(index);
@@ -487,7 +493,7 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
                 isDense: true,
               ),
               onSubmitted: (_) {
-                _trainControllers[index].text = _padTrain(
+                _trainControllers[index].text = padTrain(
                   _trainControllers[index].text.trim(),
                 );
                 _confirmRow(index);

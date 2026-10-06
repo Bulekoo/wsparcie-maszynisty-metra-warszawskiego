@@ -196,7 +196,8 @@ class _RosterAutomationSettingsScreenState extends State<RosterAutomationSetting
         Text(
           'Dotyczy tylko obiegów 1-13, tylko gdy okres wakacyjny jest włączony. Pole "Wczoraj N" '
           'to obieg z dnia poprzedniego (nie numer drużyny) — wpisz, na jaki obieg ma się zmienić '
-          'danego dnia tygodnia. Puste pole = obieg zostaje bez zmian.',
+          'danego dnia tygodnia. Puste pole = na płachcie pojawi się "XX" (obieg do ręcznego '
+          'uzupełnienia przez instruktora), nie wczorajszy obieg.',
           style: Theme.of(context).textTheme.bodySmall,
         ),
         for (final group in RosterWeekdayGroup.values) _buildGroupCard(line, group),

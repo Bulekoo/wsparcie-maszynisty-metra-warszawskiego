@@ -115,4 +115,41 @@ void main() {
       expect(reverted.unassigned, isEmpty);
     });
   });
+
+  group('F048 — edycja jednej z kilku przerw obiegu (R16) nie kasuje pozostałych', () {
+    final two = [
+      _a('3', reserveId: 'kowalski', startT: 9 * 3600 + 10 * 60),
+      _a('3', reserveId: 'nowak', startT: 12 * 3600 + 40 * 60),
+    ];
+
+    test('podmiana wpisu nr 0 zostawia wpis nr 1 nietknięty', () {
+      final plan = ReliefPlan.empty.withObiegAssignments('3', two);
+      final edited = plan.withObiegAssignmentReplaced('3', 0, _a('3', reserveId: 'wisniewski', startT: 9 * 3600));
+      expect(edited.assignments['3'], hasLength(2));
+      expect(edited.assignments['3']![0].reserveId, 'wisniewski');
+      expect(edited.assignments['3']![1].reserveId, 'nowak', reason: 'druga przerwa (Nowak) nie może zniknąć');
+      expect(edited.unassigned, isEmpty);
+      // Oryginał nietknięty (plan jest niemutowalny).
+      expect(plan.assignments['3']![0].reserveId, 'kowalski');
+    });
+
+    test('indeks poza listą dopisuje nową, dodatkową przerwę', () {
+      final plan = ReliefPlan.empty.withObiegAssignments('3', [two[0]]);
+      final edited = plan.withObiegAssignmentReplaced('3', 1, two[1]);
+      expect(edited.assignments['3']!.map((a) => a.reserveId), ['kowalski', 'nowak']);
+    });
+
+    test('usunięcie wpisu nr 0 zostawia wpis nr 1, obieg nadal obsadzony', () {
+      final plan = ReliefPlan.empty.withObiegAssignments('3', two);
+      final edited = plan.withObiegAssignmentRemoved('3', 0);
+      expect(edited.assignments['3']!.single.reserveId, 'nowak');
+      expect(edited.unassigned, isEmpty);
+    });
+
+    test('usunięcie jedynego wpisu oddaje obieg do unassigned; indeks poza listą nic nie zmienia', () {
+      final plan = ReliefPlan.empty.withObiegAssignments('3', [two[0]]);
+      expect(plan.withObiegAssignmentRemoved('3', 0).unassigned, contains('3'));
+      expect(plan.withObiegAssignmentRemoved('3', 5).assignments['3'], hasLength(1));
+    });
+  });
 }

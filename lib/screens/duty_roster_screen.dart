@@ -589,38 +589,59 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
 
   Future<void> _editObiegAndTrain(CrewTeam team) async {
     final controller = TextEditingController(text: team.obiegAndTrain);
+    String? errorText;
+    // Wpis idzie przez normalizeObiegTrainInput (dopełnienie zer, odstęp
+    // między obiegiem a pociągiem), a niejednoznaczny ('1082') jest
+    // odrzucany z komunikatem — wcześniej zapisywał się dosłownie i każdy
+    // odczyt ciął go po 2 znakach na obieg 10 / pociąg 82.
     final value = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text('Obieg i pociąg — drużyna ${team.id}'),
-        content: TextField(
-          controller: controller,
-          decoration: const InputDecoration(
-            labelText: 'Kod',
-            helperText: 'np. 01082 = obieg 01, pociąg 082',
-          ),
-          autofocus: true,
-        ),
-        actions: [
-          TextButton(
-            style: TextButton.styleFrom(
-              foregroundColor: Theme.of(context).colorScheme.error,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text('Obieg i pociąg — drużyna ${team.id}'),
+          content: TextField(
+            controller: controller,
+            decoration: InputDecoration(
+              labelText: 'Kod',
+              helperText: 'np. 01082 = obieg 01, pociąg 082 (albo "1 82")',
+              errorText: errorText,
             ),
-            onPressed: () async {
-              Navigator.pop(context);
-              await _confirmDeleteTeam(team);
+            autofocus: true,
+            onChanged: (_) {
+              if (errorText != null) setDialogState(() => errorText = null);
             },
-            child: const Text('Usuń drużynę'),
           ),
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Anuluj'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text.trim()),
-            child: const Text('Zapisz'),
-          ),
-        ],
+          actions: [
+            TextButton(
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.error,
+              ),
+              onPressed: () async {
+                Navigator.pop(context);
+                await _confirmDeleteTeam(team);
+              },
+              child: const Text('Usuń drużynę'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Anuluj'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final normalized = normalizeObiegTrainInput(controller.text);
+                if (normalized == null) {
+                  setDialogState(
+                    () => errorText =
+                        'Wpisz 2 cyfry obiegu i 3 cyfry pociągu (01082) albo rozdziel je odstępem (1 82)',
+                  );
+                  return;
+                }
+                Navigator.pop(context, normalized);
+              },
+              child: const Text('Zapisz'),
+            ),
+          ],
+        ),
       ),
     );
     if (value == null) return;
