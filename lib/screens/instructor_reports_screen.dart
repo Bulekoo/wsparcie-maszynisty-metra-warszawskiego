@@ -62,6 +62,7 @@ class _InstructorReportsScreenState extends State<InstructorReportsScreen> {
   }
 
   Future<void> _refreshIncidents() async {
+    if (!mounted) return;
     setState(() => _incidentsFuture = _syncService.fetchAll());
     await _incidentsFuture;
   }
@@ -71,13 +72,29 @@ class _InstructorReportsScreenState extends State<InstructorReportsScreen> {
   /// gating kafelka w home_screen.dart), więc bez dodatkowego sprawdzania
   /// tutaj. Działa wprost na Firestore (nie przez IncidentProvider — te
   /// zgłoszenia nie mają lokalnego id w SQLite tego urządzenia).
+  ///
+  /// Zapis/usunięcie może się nie udać (zgłoszenie w międzyczasie usunął
+  /// ktoś inny, brak uprawnień, brak sieci na webie) — wywołania z menu są
+  /// nieoczekiwane (unawaited), więc błąd musi zostać obsłużony TUTAJ,
+  /// inaczej ginie jako nieobsłużony wyjątek async, a lista dalej pokazuje
+  /// stary stan bez słowa wyjaśnienia.
   Future<void> _edit(Incident incident) async {
     final firestoreId = incident.firestoreId;
     if (firestoreId == null) return;
     final edited = await showIncidentEditDialog(context, incident);
     if (edited == null) return;
-    await _syncService.update(firestoreId, severity: edited.severity, description: edited.description);
+    try {
+      await _syncService.update(firestoreId, severity: edited.severity, description: edited.description);
+    } catch (_) {
+      _showError('Nie udało się zapisać zmian w zgłoszeniu');
+      return;
+    }
     await _refreshIncidents();
+  }
+
+  void _showError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _confirmDelete(Incident incident) async {
@@ -99,7 +116,12 @@ class _InstructorReportsScreenState extends State<InstructorReportsScreen> {
       ),
     );
     if (confirmed != true) return;
-    await _syncService.delete(firestoreId);
+    try {
+      await _syncService.delete(firestoreId);
+    } catch (_) {
+      _showError('Nie udało się usunąć zgłoszenia');
+      return;
+    }
     await _refreshIncidents();
   }
 

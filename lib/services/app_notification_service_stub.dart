@@ -2,8 +2,13 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/data/latest.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
+import '../utils/retryable_init.dart';
+
 final _plugin = FlutterLocalNotificationsPlugin();
-bool _initialized = false;
+// Nie zwykła flaga: nieudana inicjalizacja wtyczki (błąd kanału przy zimnym
+// starcie) ma być ponowiona przy następnym show/schedule, a nie trwale i
+// niewidocznie wyłączać przypomnienia do restartu — patrz RetryableInit.
+final _init = RetryableInit(_doInitNotifications);
 bool _tzInitialized = false;
 
 /// Aplikacja obsługuje wyłącznie Warszawskie Metro — strefa czasowa jest
@@ -15,9 +20,9 @@ void _ensureTimezone() {
   tz.setLocalLocation(tz.getLocation('Europe/Warsaw'));
 }
 
-Future<void> initNotifications() async {
-  if (_initialized) return;
-  _initialized = true;
+Future<void> initNotifications() => _init.run();
+
+Future<void> _doInitNotifications() async {
   const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
   const darwinSettings = DarwinInitializationSettings(
     requestAlertPermission: true,

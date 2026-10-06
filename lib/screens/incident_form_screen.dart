@@ -189,6 +189,16 @@ class _IncidentFormScreenState extends State<IncidentFormScreen> {
 
   Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) return;
+    // Stacje wczytują się asynchronicznie z SQLite (na webie przy pierwszym
+    // starcie potrafi to chwilę trwać) — zapis przed ich dotarciem dawał
+    // zgłoszenie z pustym miejscem zdarzenia, a dla ograniczenia prędkości
+    // cichy brak zapisu. Lepiej poprosić o chwilę cierpliwości.
+    if (_lineId == null || _stations.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Poczekaj na wczytanie listy stacji i spróbuj ponownie')),
+      );
+      return;
+    }
     setState(() => _isSaving = true);
 
     final bool saved;
@@ -372,7 +382,7 @@ class _IncidentFormScreenState extends State<IncidentFormScreen> {
             ],
             const SizedBox(height: 24),
             FilledButton.icon(
-              onPressed: _isSaving ? null : _submit,
+              onPressed: _isSaving || _lineId == null ? null : _submit,
               icon: const Icon(Icons.save),
               label: Text(_isSaving ? 'Zapisywanie...' : 'Zapisz zgłoszenie'),
             ),

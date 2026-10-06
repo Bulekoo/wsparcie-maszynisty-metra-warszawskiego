@@ -37,7 +37,12 @@ Future<void> main() async {
     debugPrint('SeedData.seedIfEmpty nie powiodło się (albo przekroczyło czas): $e\n$st');
   }
   unawaited(WakelockPlus.enable());
-  unawaited(AppNotificationService.init());
+  // Błąd inicjalizacji wtyczki ma zostać w logu, a nie zniknąć jako
+  // nieobsłużony wyjątek strefy; sama inicjalizacja zostanie ponowiona przy
+  // pierwszym powiadomieniu (patrz app_notification_service_stub.dart).
+  unawaited(AppNotificationService.init().onError((e, st) {
+    debugPrint('Inicjalizacja powiadomień nie powiodła się: $e\n$st');
+  }));
   runApp(const MaszynistaApp());
 }
 

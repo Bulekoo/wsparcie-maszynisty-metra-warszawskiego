@@ -40,7 +40,11 @@ class _RosterScreenState extends State<RosterScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    await context.read<RosterProvider>().deleteRoster(entry);
+    final deleted = await context.read<RosterProvider>().deleteRoster(entry);
+    if (deleted || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Nie udało się usunąć grafiku — sprawdź połączenie i spróbuj ponownie')),
+    );
   }
 
   @override
@@ -80,32 +84,72 @@ class _RosterScreenState extends State<RosterScreen> {
   }
 
   Widget _buildPhotosTab(RosterProvider provider, bool isAdmin) {
-    return provider.isLoading
-        ? const Center(child: CircularProgressIndicator())
-        : provider.errorMessage != null
-            ? Center(child: Text(provider.errorMessage!))
-            : provider.rosters.isEmpty
-                ? Center(
-                    child: Text(isAdmin
+    if (provider.isLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    // Błąd zastępuje listę tylko wtedy, gdy nie ma czego pokazać — po
+    // nieudanym usunięciu/uploadzie wczytane wcześniej grafiki są nadal
+    // poprawne i mają zostać widoczne, a błąd idzie jako pasek nad listą.
+    if (provider.rosters.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                provider.errorMessage ??
+                    (isAdmin
                         ? 'Brak grafików — dodaj pierwszy przyciskiem u góry'
                         : 'Grafiki nie zostały jeszcze dodane'),
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.all(12),
-                    itemCount: provider.rosters.length,
-                    itemBuilder: (context, index) {
-                      final entry = provider.rosters[index];
-                      return _RosterTile(
-                        entry: entry,
-                        isAdmin: isAdmin,
-                        onTap: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(builder: (_) => RosterViewerScreen(entry: entry)),
-                        ),
-                        onDelete: () => _confirmDelete(entry),
-                      );
-                    },
-                  );
+                textAlign: TextAlign.center,
+              ),
+              if (provider.errorMessage != null) ...[
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  onPressed: provider.loadRosters,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Spróbuj ponownie'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+    return Column(
+      children: [
+        if (provider.errorMessage != null)
+          MaterialBanner(
+            content: Text(provider.errorMessage!),
+            leading: const Icon(Icons.error_outline),
+            actions: [
+              TextButton(onPressed: provider.loadRosters, child: const Text('Odśwież')),
+            ],
+          ),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: provider.loadRosters,
+            child: ListView.builder(
+              padding: const EdgeInsets.all(12),
+              itemCount: provider.rosters.length,
+              itemBuilder: (context, index) {
+                final entry = provider.rosters[index];
+                return _RosterTile(
+                  entry: entry,
+                  isAdmin: isAdmin,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => RosterViewerScreen(entry: entry)),
+                  ),
+                  onDelete: () => _confirmDelete(entry),
+                );
+              },
+            ),
+          ),
+        ),
+      ],
+    );
   }
 }
 

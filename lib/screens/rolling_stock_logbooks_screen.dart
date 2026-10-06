@@ -132,21 +132,19 @@ class _RollingStockLogbooksScreenState
   }
 }
 
+/// Słucha WYŁĄCZNIE numeru pociągu (context.select), nie całego
+/// ShiftProvidera: każdy jego notifyListeners (np. kolejny snapshot płachty
+/// z serwera, poprawka instruktora na płachcie) przebudowywał ten widget z
+/// nowym Future, FutureBuilder wracał do kręciołka i niszczył State
+/// TrainLogbookScreen — razem z otwartym dialogiem wpisu usterki, którego
+/// zapis ginął bez komunikatu. Numer trafia do [_MyTrainLogbookLoader] z
+/// kluczem, więc Future powstaje raz na numer pociągu.
 class _MyTrainLogbook extends StatelessWidget {
   const _MyTrainLogbook();
 
-  Future<FleetTrain?> _findTrain(String trainNumber) async {
-    final trains = await FleetRepository().getAllTrains();
-    for (final t in trains) {
-      if (t.number == trainNumber) return t;
-    }
-    return null;
-  }
-
   @override
   Widget build(BuildContext context) {
-    final shiftProvider = context.watch<ShiftProvider>();
-    final trainNumber = shiftProvider.currentTrainNumber;
+    final trainNumber = context.select((ShiftProvider p) => p.currentTrainNumber);
 
     if (trainNumber == null || trainNumber.isEmpty) {
       return Scaffold(
@@ -163,8 +161,34 @@ class _MyTrainLogbook extends StatelessWidget {
       );
     }
 
+    return _MyTrainLogbookLoader(key: ValueKey(trainNumber), trainNumber: trainNumber);
+  }
+}
+
+class _MyTrainLogbookLoader extends StatefulWidget {
+  final String trainNumber;
+
+  const _MyTrainLogbookLoader({super.key, required this.trainNumber});
+
+  @override
+  State<_MyTrainLogbookLoader> createState() => _MyTrainLogbookLoaderState();
+}
+
+class _MyTrainLogbookLoaderState extends State<_MyTrainLogbookLoader> {
+  late final Future<FleetTrain?> _future = _findTrain(widget.trainNumber);
+
+  Future<FleetTrain?> _findTrain(String trainNumber) async {
+    final trains = await FleetRepository().getAllTrains();
+    for (final t in trains) {
+      if (t.number == trainNumber) return t;
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return FutureBuilder<FleetTrain?>(
-      future: _findTrain(trainNumber),
+      future: _future,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
           return const Scaffold(
@@ -173,7 +197,7 @@ class _MyTrainLogbook extends StatelessWidget {
         }
         final train = snapshot.data;
         return TrainLogbookScreen(
-          trainNumber: trainNumber,
+          trainNumber: widget.trainNumber,
           modelGroup: train?.modelGroup ?? '',
           cars: train?.cars ?? const [],
         );

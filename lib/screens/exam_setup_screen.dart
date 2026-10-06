@@ -8,6 +8,7 @@ import '../models/exam_session_config.dart';
 import '../models/exam_session_snapshot.dart';
 import '../services/exam_progress_service.dart';
 import '../utils/exam_question_selector.dart';
+import '../utils/exam_session_validation.dart';
 import 'exam_quiz_screen.dart';
 
 /// Ekran startowy nauki do egzaminu okresowego — wybór zakresu pytań i
@@ -77,8 +78,25 @@ class _ExamSetupScreenState extends State<ExamSetupScreen> {
       final counts = await _repository.categoryCounts();
       final starred = await _progressService.getStarredIds();
       final stats = await _progressService.getAllStats();
-      final paused = await _progressService.getPausedSession();
+      var paused = await _progressService.getPausedSession();
+      // Migawka z poprzedniego zestawu pytań (materiał odświeżony po 7
+      // dniach, pytanie usunięte/przenumerowane) wysypywała ekran quizu przy
+      // "Wznów" — patrz pausedSessionMatchesQuestions. Lepiej uczciwie ją
+      // wygasić i powiedzieć dlaczego, niż zostawić baner, który nie działa.
+      var pausedExpired = false;
+      if (paused != null && !pausedSessionMatchesQuestions(paused, questions)) {
+        await _progressService.clearPausedSession();
+        paused = null;
+        pausedExpired = true;
+      }
       if (!mounted) return;
+      if (pausedExpired) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Zestaw pytań został zaktualizowany — przerwana sesja wygasła'),
+          ),
+        );
+      }
       setState(() {
         _allQuestions = questions;
         _categoryCounts = counts;

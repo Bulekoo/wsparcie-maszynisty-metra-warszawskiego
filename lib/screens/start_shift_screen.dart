@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../models/day_type.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
+import '../providers/checklist_provider.dart';
 import '../providers/schedule_provider.dart';
 import '../providers/shift_provider.dart';
 import '../services/crew_roster_sync_service.dart';
@@ -218,6 +219,15 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
     // checklista przed jazdą go nie dotyczy — pomijamy ekran całkiem.
     Map<String, int>? checklistResult;
     if (isDriver) {
+      // Zaznaczenia z poprzedniej służby, której zakończenie ominęło to
+      // urządzenie (zakończona na webie, offline, apka ubita), nie mogą
+      // wejść do dzisiejszej bramki jako już wykonane — patrz
+      // ChecklistProvider.resetIfStaleBeforeShiftStart.
+      final checklistProvider = context.read<ChecklistProvider>();
+      await checklistProvider.resetIfStaleBeforeShiftStart(
+        hasActiveShift: context.read<ShiftProvider>().activeShift != null,
+      );
+      if (!mounted) return;
       checklistResult = await Navigator.push<Map<String, int>>(
         context,
         MaterialPageRoute(
@@ -258,6 +268,8 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
     setState(() => _isStarting = false);
 
     if (success) {
+      if (isDriver) await context.read<ChecklistProvider>().markShiftStarted();
+      if (!mounted) return;
       Navigator.pop(context);
     } else {
       ScaffoldMessenger.of(context).showSnackBar(

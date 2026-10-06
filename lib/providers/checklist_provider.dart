@@ -3,14 +3,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/repositories/checklist_repository.dart';
 import '../models/checklist.dart';
+import '../utils/checklist_cycle.dart';
 
 /// Śledzi odhaczone pozycje checklist w odniesieniu do trwającej służby, a
 /// nie do dnia kalendarzowego: zaznaczenia mają zostać widoczne przez cały
 /// czas trwania służby (także po odświeżeniu strony) i zresetować się
 /// dopiero po jej zakończeniu (patrz resetForNewShiftCycle, wołane z
-/// HomeScreen po udanym zakończeniu służby).
+/// HomeScreen po udanym zakończeniu służby) — albo najpóźniej przy
+/// rozpoczynaniu KOLEJNEJ służby, gdy tamto zakończenie ominęło to
+/// urządzenie (patrz resetIfStaleBeforeShiftStart).
 class ChecklistProvider extends ChangeNotifier {
   static const _boundaryKey = 'checklist_cycle_boundary';
+  static const _shiftStartedKey = 'checklist_cycle_shift_started_at';
 
   final _repository = ChecklistRepository();
   DateTime _cycleBoundary = DateTime.fromMillisecondsSinceEpoch(0);
@@ -62,5 +66,33 @@ class ChecklistProvider extends ChangeNotifier {
       set.clear();
     }
     notifyListeners();
+  }
+
+  /// Wołane po UDANYM rozpoczęciu służby — zapamiętuje, że bieżący cykl
+  /// zaznaczeń został już "zużyty" przez jakąś służbę (patrz
+  /// shouldResetChecklistCycleBeforeShiftStart).
+  Future<void> markShiftStarted() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_shiftStartedKey, DateTime.now().toIso8601String());
+  }
+
+  /// Wołane PRZED otwarciem bramki "przed jazdą" dla nowej służby: jeśli od
+  /// ostatniej granicy cyklu zdążyła się już zacząć (i nie jest aktywna)
+  /// inna służba, jej zaznaczenia są nieaktualne i zostają wyzerowane —
+  /// inaczej bramka startowałaby z "N/N wykonane" z poprzedniej służby.
+  Future<void> resetIfStaleBeforeShiftStart({required bool hasActiveShift}) async {
+    final prefs = await SharedPreferences.getInstance();
+    final storedBoundary = prefs.getString(_boundaryKey);
+    if (storedBoundary != null) {
+      _cycleBoundary = DateTime.parse(storedBoundary);
+    }
+    final startedRaw = prefs.getString(_shiftStartedKey);
+    final lastShiftStartedAt = startedRaw == null ? null : DateTime.tryParse(startedRaw);
+    final stale = shouldResetChecklistCycleBeforeShiftStart(
+      cycleBoundary: _cycleBoundary,
+      lastShiftStartedAt: lastShiftStartedAt,
+      hasActiveShift: hasActiveShift,
+    );
+    if (stale) await resetForNewShiftCycle();
   }
 }

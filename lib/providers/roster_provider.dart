@@ -4,10 +4,17 @@ import '../data/repositories/roster_repository.dart';
 import '../models/roster_entry.dart';
 
 class RosterProvider extends ChangeNotifier {
-  final _repository = RosterRepository();
+  RosterProvider({RosterRepository? repository}) : _repository = repository ?? RosterRepository();
+
+  final RosterRepository _repository;
 
   List<RosterEntry> rosters = [];
   bool isLoading = false;
+
+  /// Komunikat ostatniej nieudanej operacji. Czyszczony na początku KAŻDEJ
+  /// kolejnej operacji — wcześniej jeden nieudany upload/usunięcie zostawiał
+  /// go na stałe (loadRosters nie jest wołane, gdy lista już jest), a ekran
+  /// Grafiki pokazywał ten tekst zamiast listy aż do restartu aplikacji.
   String? errorMessage;
 
   Future<void> loadRosters() async {
@@ -29,6 +36,7 @@ class RosterProvider extends ChangeNotifier {
     required List<PickedRosterFile> files,
     required String uploadedByUid,
   }) async {
+    errorMessage = null;
     try {
       await _repository.addRoster(
         label: label,
@@ -46,6 +54,7 @@ class RosterProvider extends ChangeNotifier {
   }
 
   Future<bool> deleteRoster(RosterEntry entry) async {
+    errorMessage = null;
     try {
       await _repository.deleteRoster(entry);
       rosters.removeWhere((r) => r.id == entry.id);

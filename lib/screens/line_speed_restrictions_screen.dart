@@ -69,6 +69,23 @@ class _LineSpeedRestrictionsScreenState
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return const Center(child: CircularProgressIndicator());
                 }
+                // Po błędzie strumienia (konto jeszcze niezatwierdzone →
+                // permission-denied, brak indeksu) snapshot.data jest null —
+                // bez tej gałęzi ekran ogłaszał "Brak zgłoszonych ograniczeń",
+                // choć na linii mogą obowiązywać aktywne ograniczenia. Fałszywe
+                // "brak" jest tu gorsze niż brak wyniku (jak w zamknięciach).
+                if (snapshot.hasError) {
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(
+                        'Błąd wczytywania ograniczeń: ${snapshot.error}',
+                        style: const TextStyle(color: Colors.red),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  );
+                }
                 final restrictions = snapshot.data ?? [];
                 if (restrictions.isEmpty) {
                   return const Center(

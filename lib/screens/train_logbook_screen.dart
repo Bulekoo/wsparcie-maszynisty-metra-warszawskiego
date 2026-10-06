@@ -131,6 +131,10 @@ class _TrainLogbookScreenState extends State<TrainLogbookScreen> {
   /// przy następnym IncidentProvider.loadIncidents/syncPendingFor, bo to ta
   /// sama tabela lokalna).
   Future<void> _saveEntry(Incident incident) async {
+    // Dialog mógł wrócić już po zniszczeniu tego State (ekran nadrzędny
+    // przebudowany) — context.read na zdisposowanym State rzuca, a wpis
+    // ginąłby bez komunikatu.
+    if (!mounted) return;
     final appUser = context.read<AuthProvider>().appUser;
     if (appUser == null) return;
     setState(() => _entries = [..._entries, incident]);
