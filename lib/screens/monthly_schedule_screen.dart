@@ -7,6 +7,7 @@ import '../data/repositories/schedule_repository.dart';
 import '../models/crew_roster.dart' show defaultTeamIds;
 import '../models/metro_line.dart';
 import '../models/monthly_schedule.dart';
+import '../models/monthly_schedule_edit.dart';
 import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../services/monthly_schedule_sync_service.dart';
@@ -166,44 +167,31 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
 
   Map<String, String> get _legend => _schedule?.hourLegend ?? const {};
 
-  Future<void> _saveSections(List<GrafikSection> sections) async {
+  /// Każda edycja to jedna [MonthlyScheduleEdit] nakładana w transakcji na
+  /// AKTUALNY dokument (patrz MonthlyScheduleSyncService.applyEdit) — nie
+  /// zapis całego grafiku z lokalnej kopii, bo ten kasował cudze zmiany z
+  /// międzyczasu. Lokalnie nakładamy ją od razu (żeby UI nie czekał na
+  /// sieć), a gdy zapis się nie uda, cofamy i mówimy wprost, że zmiana NIE
+  /// została zapisana — udawanie sukcesu byłoby gorsze niż brak wyniku.
+  Future<void> _applyEdit(MonthlyScheduleEdit edit) async {
     final line = _lineName;
     if (line == null) return;
-    final updated = MonthlySchedule(
-      line: line,
-      year: _month.year,
-      month: _month.month,
-      sections: sections,
-      hourLegend: _legend,
-    );
-    setState(() => _schedule = updated);
+    final year = _month.year;
+    final month = _month.month;
+    final previous = _schedule;
+    final optimistic = edit.apply(previous ?? MonthlySchedule(line: line, year: year, month: month));
+    setState(() => _schedule = optimistic);
     try {
-      await _sync.save(updated);
+      await _sync.applyEdit(line: line, year: year, month: month, edit: edit);
     } catch (_) {
       if (!mounted) return;
+      // Cofamy tylko, jeśli w międzyczasie nie przyszła świeża wersja ze
+      // strumienia watch() — ta jest i tak bardziej aktualna niż nasza.
+      if (identical(_schedule, optimistic)) setState(() => _schedule = previous);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Nie udało się zapisać grafiku')),
-      );
-    }
-  }
-
-  Future<void> _saveLegend(Map<String, String> legend) async {
-    final line = _lineName;
-    if (line == null) return;
-    final updated = MonthlySchedule(
-      line: line,
-      year: _month.year,
-      month: _month.month,
-      sections: _sections,
-      hourLegend: legend,
-    );
-    setState(() => _schedule = updated);
-    try {
-      await _sync.save(updated);
-    } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Nie udało się zapisać grafiku')),
+        const SnackBar(
+          content: Text('Zmiana NIE została zapisana — sprawdź połączenie i spróbuj ponownie'),
+        ),
       );
     }
   }
@@ -215,7 +203,7 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
       builder: (dialogContext) => _LegendEditDialog(legend: _legend),
     );
     if (result == null) return;
-    await _saveLegend(result);
+    await _applyEdit(GrafikLegendEdit(result));
   }
 
   Future<void> _editCell(GrafikSection section, GrafikPerson person, int day) async {
@@ -228,13 +216,7 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
           _CellEditDialog(cell: current, day: day, date: date, rowLabel: person.name, legend: _legend),
     );
     if (!mounted || result == null) return;
-    final newSections = _sections.map((s) {
-      if (s.id != section.id) return s;
-      return s.copyWithPeople(
-        s.people.map((p) => p.id == person.id ? p.copyWithCell(day, result) : p).toList(),
-      );
-    }).toList();
-    await _saveSections(newSections);
+    await _applyEdit(GrafikCellEdit(sectionId: section.id, personId: person.id, day: day, cell: result));
   }
 
   Future<void> _addPerson(GrafikSection section) async {
@@ -260,11 +242,7 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
     );
     if (name == null || name.isEmpty) return;
     final id = '${DateTime.now().millisecondsSinceEpoch}_${section.people.length}';
-    final newSections = _sections.map((s) {
-      if (s.id != section.id) return s;
-      return s.copyWithPeople([...s.people, GrafikPerson(id: id, name: name)]);
-    }).toList();
-    await _saveSections(newSections);
+    await _applyEdit(GrafikPersonUpsert(section: section, person: GrafikPerson(id: id, name: name)));
   }
 
   Future<void> _removePerson(GrafikSection section, GrafikPerson person) async {
@@ -280,11 +258,7 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
       ),
     );
     if (confirmed != true) return;
-    final newSections = _sections.map((s) {
-      if (s.id != section.id) return s;
-      return s.copyWithPeople(s.people.where((p) => p.id != person.id).toList());
-    }).toList();
-    await _saveSections(newSections);
+    await _applyEdit(GrafikPersonRemoval(sectionId: section.id, personId: person.id));
   }
 
   Future<void> _addReserveSection() async {
@@ -314,8 +288,7 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
     if (label == null || label.isEmpty) return;
     final id = reserveSectionId(label);
     if (_sections.any((s) => s.id == id)) return; // już istnieje taka grupa
-    final newSections = [..._sections, GrafikSection(id: id, label: label, isReserve: true)];
-    await _saveSections(newSections);
+    await _applyEdit(GrafikSectionAdd(GrafikSection(id: id, label: label, isReserve: true)));
   }
 
   Future<void> _removeReserveSection(GrafikSection section) async {
@@ -331,8 +304,7 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
       ),
     );
     if (confirmed != true) return;
-    final newSections = _sections.where((s) => s.id != section.id).toList();
-    await _saveSections(newSections);
+    await _applyEdit(GrafikSectionRemoval(section.id));
   }
 
   Future<void> _importFromPhoto() async {

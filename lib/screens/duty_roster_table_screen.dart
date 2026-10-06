@@ -8,6 +8,7 @@ import '../models/roster_automation_settings.dart';
 import '../models/train_number_change.dart';
 import '../providers/auth_provider.dart';
 import '../services/crew_roster_sync_service.dart';
+import '../utils/crew_roster_merge.dart';
 import '../utils/roster_codes.dart';
 
 /// Szybka, tabelkowa edycja obiegu i pociągu całej płachty naraz — zamiast
@@ -20,10 +21,11 @@ class DutyRosterTableScreen extends StatefulWidget {
   final String date;
   final List<CrewTeam> initialTeams;
 
-  /// Aktualna (żywa) płachta, z której pochodzi [initialTeams] — potrzebna
-  /// do sprawdzenia zatwierdzenia i historii zmian numerów pociągów przy
-  /// zapisie (patrz [_saveAll]). Może być null tylko defensywnie (płachta
-  /// jeszcze się nie wczytała) — wtedy zapis po prostu tworzy nową.
+  /// Migawka płachty z chwili otwarcia ekranu — tylko awaryjny punkt
+  /// odniesienia dla wykrywania zmian numerów pociągów, gdyby przy zapisie
+  /// nie dało się odczytać aktualnego dokumentu (patrz [_saveAll], który
+  /// zawsze najpierw pobiera świeży stan z serwera). Może być null
+  /// defensywnie (płachta jeszcze się nie wczytała).
   final CrewRoster? roster;
   final RosterAutomationSettings? automation;
 
@@ -286,7 +288,24 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
       _teams[i] = _teams[i].copyWith(obiegAndTrain: _combine(i));
     }
 
-    final roster = widget.roster;
+    // Punktem odniesienia jest AKTUALNY dokument z serwera, nie migawka z
+    // chwili otwarcia ekranu — w międzyczasie inny instruktor mógł
+    // zatwierdzić płachtę, zmienić obsadę zmian albo dopisać wpisy do
+    // historii; zapis zbudowany na migawce po cichu by to wszystko skasował.
+    // Migawka (widget.roster) zostaje tylko jako awaryjny punkt odniesienia
+    // dla wykrywania zmian numerów, gdyby dokument zniknął z serwera.
+    CrewRoster? current;
+    try {
+      current = await _sync.get(line: widget.line, date: widget.date);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Nie udało się pobrać aktualnej płachty — nie zapisano: $e')),
+      );
+      setState(() => _saving = false);
+      return;
+    }
+    final roster = current ?? widget.roster;
     var newLogEntries = const <TrainNumberChangeLogEntry>[];
     if (roster != null && roster.approved) {
       final changes = <({String teamId, String oldTrain, String newTrain})>[];
@@ -329,15 +348,17 @@ class _DutyRosterTableScreenState extends State<DutyRosterTableScreen> {
     }
 
     try {
-      final base =
-          roster ??
-          CrewRoster(line: widget.line, date: widget.date, teams: _teams);
+      // Tabelka edytuje tylko obieg+pociąg, więc nakładamy wyłącznie to pole
+      // na aktualne drużyny zamiast podmieniać całą listę (patrz
+      // applyObiegEdits) — obsada wpisana równolegle przez kogoś innego
+      // przeżywa ten zapis.
       await _sync.save(
-        base.copyWith(
-          teams: _teams,
-          trainNumberChanges: newLogEntries.isEmpty
-              ? null
-              : [...base.trainNumberChanges, ...newLogEntries],
+        applyObiegEdits(
+          current: current,
+          line: widget.line,
+          date: widget.date,
+          edited: _teams,
+          newLogEntries: newLogEntries,
         ),
       );
       if (!mounted) return;

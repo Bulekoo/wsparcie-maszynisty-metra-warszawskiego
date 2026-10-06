@@ -11,6 +11,7 @@ import '../models/relief_roster.dart';
 import '../services/crew_roster_sync_service.dart';
 import '../services/relief_roster_sync_service.dart';
 import '../utils/contact_name_matching.dart';
+import '../utils/crew_roster_merge.dart';
 
 const _contentTypesByExtension = {
   'jpg': 'image/jpeg',
@@ -408,21 +409,17 @@ class _RosterPhotoImportScreenState extends State<RosterPhotoImportScreen> {
     try {
       if (_teams != null) {
         final current = await _crewSync.get(line: widget.line, date: widget.date);
-        final teams = List<CrewTeam>.from(current?.teams ?? []);
-        for (final entry in _teams!) {
-          if (!entry.selected) continue;
-          final index = teams.indexWhere((t) => t.id == entry.team.id);
-          if (index != -1) {
-            teams[index] = teams[index].copyWith(
-              shift1: entry.team.shift1,
-              shift2: entry.team.shift2,
-              shift3: entry.team.shift3,
-            );
-          } else {
-            teams.add(entry.team);
-          }
-        }
-        await _crewSync.save(CrewRoster(line: widget.line, date: widget.date, teams: teams));
+        // Scalanie na bazie aktualnego dokumentu (nie CrewRoster(...) od
+        // zera) — inaczej import zdejmowałby zatwierdzenie płachty i kasował
+        // historię zmian numerów pociągów (patrz CrewRoster.copyWith).
+        await _crewSync.save(
+          applyImportedCrewTeams(
+            current: current,
+            line: widget.line,
+            date: widget.date,
+            imported: [for (final entry in _teams!) if (entry.selected) entry.team],
+          ),
+        );
       }
       if (_stations != null) {
         final current = await _reliefSync.get(line: widget.line, date: widget.date);
