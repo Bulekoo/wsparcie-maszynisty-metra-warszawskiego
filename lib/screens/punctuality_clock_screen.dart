@@ -882,6 +882,18 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
                 'urządzeniu (w przeglądarce potrzebna jest aplikacja natywna). Potwierdzaj odjazdy ręcznie.',
           );
         },
+        // Watchdog wyłącznie na web — natywnie aplikacja w tle nie dostaje
+        // próbek i watchdog uznałby żywy czujnik za martwy (patrz
+        // MotionDetectionService.defaultWatchdogTimeout).
+        watchdogTimeout: kIsWeb ? MotionDetectionService.defaultWatchdogTimeout : null,
+        onFallbackToRawAccelerometer: () {
+          if (stale()) return;
+          setState(
+            () => _motionStatusMessage =
+                'Telefon nie ma czujnika przyspieszenia liniowego (brak żyroskopu) — '
+                'auto-wykrywanie działa na surowym akcelerometrze, mniej dokładnie.',
+          );
+        },
       );
       return;
     }

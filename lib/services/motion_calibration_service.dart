@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:sensors_plus/sensors_plus.dart';
 
+import 'linear_acceleration_stream.dart';
+
 import 'motion_settings_service.dart';
 
 /// Wynik zebrania 3 próbek kalibracji: sugerowany próg czułości (m/s²,
@@ -82,7 +84,7 @@ class MotionCalibrationService {
   void start(MotionAxis axis) {
     if (_sub != null || axis == MotionAxis.magnitude) return;
     _buffer.clear();
-    _sub = userAccelerometerEventStream(samplingPeriod: SensorInterval.gameInterval).listen(
+    _sub = linearAccelerationStream(samplingPeriod: SensorInterval.gameInterval).listen(
       (event) {
         final value = switch (axis) {
           MotionAxis.x => event.x,

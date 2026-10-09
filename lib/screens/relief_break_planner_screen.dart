@@ -146,7 +146,12 @@ class _ReliefBreakPlannerScreenState extends State<ReliefBreakPlannerScreen> {
   final _shiftRepo = ShiftRepository();
 
   int? _lineId;
-  DateTime _date = DateTime.now();
+  // Doba rozkładowa, nie kalendarzowa: o 00:30 generator ma pokazywać
+  // jeszcze wczorajszą płachtę i czytać zamiany kolejności zapisane pod
+  // wczorajszym kluczem (Sytuacja ruchowa zapisuje je przez
+  // DepartureConfirmationRepository.todayKey() = serviceDay). Z gołym
+  // DateTime.now() planer otwierał się po północy na jutrzejszym dniu.
+  DateTime _date = serviceDay(DateTime.now());
   int _shift = 2;
   List<ReliefObieg> _obiegi = [];
   List<Reserve> _baseReserves = [];
@@ -1401,7 +1406,13 @@ class _AssignmentEditSheetState extends State<_AssignmentEditSheet> {
 
   BreakAssignment? get _editing => _index < widget.current.length ? widget.current[_index] : null;
 
-  bool get _canAddAnother => widget.current.isNotEmpty && widget.current.length < kMaxBreaksPerObieg;
+  // Placeholder "BRAK" (reserveId == null) zostawiony przez silnik to nie
+  // jest przerwa — bez tego warunku obieg z samym placeholderem dostawał
+  // "Nową, dodatkową przerwę" obok BRAK i kafelek dalej świecił na czerwono.
+  bool get _canAddAnother {
+    final real = widget.current.where((a) => a.reserveId != null).length;
+    return real > 0 && real < kMaxBreaksPerObieg;
+  }
 
   void _selectEntry(int index) {
     _index = index;

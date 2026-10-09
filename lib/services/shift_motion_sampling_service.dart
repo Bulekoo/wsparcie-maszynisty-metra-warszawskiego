@@ -3,6 +3,8 @@ import 'dart:math';
 
 import 'package:sensors_plus/sensors_plus.dart';
 
+import 'linear_acceleration_stream.dart';
+
 import '../data/repositories/shift_motion_sample_repository.dart';
 import '../models/shift_motion_sample.dart';
 import 'motion_settings_service.dart';
@@ -52,7 +54,7 @@ class ShiftMotionSamplingService {
     _shiftId = shiftId;
     _bucketStart = null;
     _bucketValues.clear();
-    _sub = userAccelerometerEventStream(samplingPeriod: SensorInterval.normalInterval).listen(
+    _sub = linearAccelerationStream(samplingPeriod: SensorInterval.normalInterval).listen(
       (event) {
         var value = _sampleValue(event, axis);
         if (axisInverted && axis != MotionAxis.magnitude) value = -value;

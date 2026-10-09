@@ -3,7 +3,13 @@ import 'dart:math';
 
 import 'package:sensors_plus/sensors_plus.dart';
 
+import 'linear_acceleration_stream.dart';
 import 'motion_settings_service.dart';
+
+typedef MotionStreamFactory = Stream<UserAccelerometerEvent> Function(
+  Duration samplingPeriod, {
+  void Function()? onFallback,
+});
 
 /// Eksperymentalne wykrywanie odjazdu na podstawie akcelerometru telefonu
 /// (bez GPS — pod ziemią i tak nie działa). `userAccelerometerEventStream`
@@ -16,15 +22,18 @@ import 'motion_settings_service.dart';
 /// maszynistów.
 class MotionDetectionService {
   /// Seam wyłącznie do testów jednostkowych — produkcyjnie zawsze
-  /// `userAccelerometerEventStream` z sensors_plus.
-  MotionDetectionService({
-    Stream<UserAccelerometerEvent> Function(Duration samplingPeriod)? streamFactory,
-  }) : _streamFactory = streamFactory ?? _sensorStream;
+  /// [linearAccelerationStream] (właściwy czujnik, a w razie jego braku
+  /// surowy akcelerometr z odfiltrowaną grawitacją — patrz tam).
+  MotionDetectionService({MotionStreamFactory? streamFactory})
+      : _streamFactory = streamFactory ?? _sensorStream;
 
-  static Stream<UserAccelerometerEvent> _sensorStream(Duration samplingPeriod) =>
-      userAccelerometerEventStream(samplingPeriod: samplingPeriod);
+  static Stream<UserAccelerometerEvent> _sensorStream(
+    Duration samplingPeriod, {
+    void Function()? onFallback,
+  }) =>
+      linearAccelerationStream(samplingPeriod: samplingPeriod, onFallback: onFallback);
 
-  final Stream<UserAccelerometerEvent> Function(Duration samplingPeriod) _streamFactory;
+  final MotionStreamFactory _streamFactory;
 
   StreamSubscription<UserAccelerometerEvent>? _sub;
   Timer? _watchdog;
@@ -99,6 +108,13 @@ class MotionDetectionService {
   /// przez błąd biblioteki do kontrolera żyroskopu — w obu przypadkach
   /// `onError` nie odpali, `_sub` zostaje ustawiony, a UI pokazuje zieloną
   /// ikonę "czujnik aktywny" przy nasłuchu, który nigdy nic nie wykryje.
+  ///
+  /// TYLKO NA WEB (wywołujący przekazuje `watchdogTimeout` wyłącznie tam,
+  /// domyślnie watchdoga nie ma): Android 9+ i iOS nie dostarczają zdarzeń
+  /// akcelerometru aplikacji w tle, a zegar punktualności potrafi
+  /// uruchomić nasłuch z timera, gdy telefon leży zablokowany w kieszeni
+  /// (koniec przerwy, zmiana zamknięć) — watchdog uznałby wtedy żywy czujnik
+  /// za martwy, wyłączył auto-wykrywanie i pokazał mylący komunikat.
   static const Duration defaultWatchdogTimeout = Duration(seconds: 5);
   static const int watchdogMinSamples = 3;
 
@@ -152,7 +168,8 @@ class MotionDetectionService {
     Duration minSustainedMotion = defaultMinSustainedMotion,
     bool armOnlyOnFreshQuiet = false,
     void Function()? onUnavailable,
-    Duration watchdogTimeout = defaultWatchdogTimeout,
+    Duration? watchdogTimeout,
+    void Function()? onFallbackToRawAccelerometer,
   }) {
     // OSTATNIE wywołanie wygrywa, nie pierwsze. Wywołujący
     // (PunctualityClockScreen._applyAutoDetectMethod) jest fire-and-forget i
@@ -184,12 +201,14 @@ class MotionDetectionService {
     _currentQuietRunPeak = null;
     _lastQuietFloorPeak = null;
     _samplesSinceStart = 0;
-    _watchdog = Timer(watchdogTimeout, () {
-      if (_sub == null || _samplesSinceStart >= watchdogMinSamples) return;
-      stop();
-      onUnavailable?.call();
-    });
-    _sub = _streamFactory(SensorInterval.gameInterval).listen(
+    if (watchdogTimeout != null) {
+      _watchdog = Timer(watchdogTimeout, () {
+        if (_sub == null || _samplesSinceStart >= watchdogMinSamples) return;
+        stop();
+        onUnavailable?.call();
+      });
+    }
+    _sub = _streamFactory(SensorInterval.gameInterval, onFallback: onFallbackToRawAccelerometer).listen(
       (event) {
         _samplesSinceStart++;
         var value = _sampleValue(event, axis);
@@ -290,8 +309,12 @@ class MotionDetectionService {
         onDepartureDetected();
       },
       onError: (_) {
-        // Czujnik niedostępny na tej platformie (np. web/desktop) — po prostu nic nie rób.
+        // Tu trafia już tylko błąd SUROWEGO akcelerometru (właściwy czujnik
+        // ma zapas w linearAccelerationStream) — czujników naprawdę nie ma
+        // (desktop) i nie ma czego nasłuchiwać. Zieloną ikonę gasi
+        // onUnavailable, żeby UI nie kłamało.
         stop();
+        onUnavailable?.call();
       },
       cancelOnError: true,
     );

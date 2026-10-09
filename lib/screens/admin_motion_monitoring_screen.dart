@@ -13,6 +13,7 @@ import '../providers/schedule_provider.dart';
 import '../services/adaptive_motion_profile_service.dart';
 import '../services/beacon_permission_service.dart';
 import '../services/motion_detection_event_sync_service.dart';
+import '../services/linear_acceleration_stream.dart';
 import '../services/motion_settings_service.dart';
 import '../utils/beacon_matching.dart';
 
@@ -205,6 +206,10 @@ class _LiveTabState extends State<_LiveTab> {
   StreamSubscription<UserAccelerometerEvent>? _sub;
   UserAccelerometerEvent? _last;
   bool _running = false;
+  // Telefon bez żyroskopu — odczyty z surowego akcelerometru po filtrze
+  // grawitacji (patrz linearAccelerationStream); warto to widzieć przy
+  // strojeniu progów, bo szum jest wtedy większy.
+  bool _rawFallback = false;
   double _sensitivity = MotionSettingsService.defaultSensitivity;
   MotionAxis _axis = MotionSettingsService.defaultAxis;
   bool _axisInverted = false;
@@ -221,6 +226,7 @@ class _LiveTabState extends State<_LiveTab> {
       _sub = null;
       setState(() {
         _running = false;
+        _rawFallback = false;
         _history.clear();
       });
       return;
@@ -230,8 +236,11 @@ class _LiveTabState extends State<_LiveTab> {
     _axisInverted = await _motionSettings.getAxisInverted();
     if (!mounted) return;
     _sub =
-        userAccelerometerEventStream(
+        linearAccelerationStream(
           samplingPeriod: SensorInterval.gameInterval,
+          onFallback: () {
+            if (mounted) setState(() => _rawFallback = true);
+          },
         ).listen((event) {
           if (!mounted) return;
           final now = DateTime.now();
@@ -287,6 +296,16 @@ class _LiveTabState extends State<_LiveTab> {
           ],
         ),
         const SizedBox(height: 8),
+        if (_running && _rawFallback)
+          const Padding(
+            padding: EdgeInsets.only(bottom: 8),
+            child: Text(
+              'Tryb zastępczy: telefon nie ma czujnika przyspieszenia liniowego (brak '
+              'żyroskopu) — odczyty z surowego akcelerometru po odfiltrowaniu grawitacji, '
+              'większy szum.',
+              style: TextStyle(color: Colors.orange, fontSize: 12),
+            ),
+          ),
         if (!_running)
           const Text(
             'Włącz, żeby zobaczyć aktualne odczyty czujnika.',

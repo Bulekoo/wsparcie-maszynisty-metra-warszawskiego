@@ -16,7 +16,7 @@ void main() {
     final second = StreamController<UserAccelerometerEvent>.broadcast(sync: true);
     var factoryCalls = 0;
     final service = MotionDetectionService(
-      streamFactory: (_) => factoryCalls++ == 0 ? first.stream : second.stream,
+      streamFactory: (_, {onFallback}) => factoryCalls++ == 0 ? first.stream : second.stream,
     );
     var detectedByFirst = 0;
     var detectedBySecond = 0;
@@ -54,7 +54,7 @@ void main() {
     // dokładnie jedną zerową próbkę i milknie. Dawniej isActive zostawało
     // true (zielona ikona), a odjazd nigdy nie był wykrywany.
     final stream = StreamController<UserAccelerometerEvent>.broadcast(sync: true);
-    final service = MotionDetectionService(streamFactory: (_) => stream.stream);
+    final service = MotionDetectionService(streamFactory: (_, {onFallback}) => stream.stream);
     var unavailable = 0;
 
     service.start(
@@ -77,7 +77,7 @@ void main() {
 
   test('żywy czujnik: watchdog niczego nie zwija', () async {
     final stream = StreamController<UserAccelerometerEvent>.broadcast(sync: true);
-    final service = MotionDetectionService(streamFactory: (_) => stream.stream);
+    final service = MotionDetectionService(streamFactory: (_, {onFallback}) => stream.stream);
     var unavailable = 0;
 
     service.start(
@@ -101,7 +101,7 @@ void main() {
 
   test('stop() przed upływem watchdoga nie zgłasza onUnavailable', () async {
     final stream = StreamController<UserAccelerometerEvent>.broadcast(sync: true);
-    final service = MotionDetectionService(streamFactory: (_) => stream.stream);
+    final service = MotionDetectionService(streamFactory: (_, {onFallback}) => stream.stream);
     var unavailable = 0;
 
     service.start(
