@@ -95,7 +95,12 @@ void main() {
     final repo = _ControlledRepository();
     final provider = ScheduleProvider(repository: repo);
 
-    repo.obiegList(1, provider.selectedDayType).complete([_obieg('D14')]);
+    // Domyślny typ dnia providera to DZISIEJSZA doba rozkładowa — w weekend
+    // byłby to sobota/niedziela, czyli jeden z dwóch typów ścigających się
+    // niżej, i completer dla niego byłby domykany dwa razy ("Future already
+    // completed"). Test ma być niezależny od dnia uruchomienia.
+    provider.selectedDayType = DayType.powszedni;
+    repo.obiegList(1, DayType.powszedni).complete([_obieg('D14')]);
     await provider.selectLine(1);
 
     final saturday = provider.selectDayType(DayType.sobota);

@@ -47,7 +47,14 @@ class CompassService {
 
   bool get isActive => _magSub != null;
 
-  void start({void Function(double signedBearingChangeDeg)? onCurveDetected}) {
+  /// [onUnavailable] — urządzenie nie ma magnetometru (np. Galaxy Tab A:
+  /// sam akcelerometr, bez żyroskopu i kompasu). sensors_plus zgłasza wtedy
+  /// NO_SENSOR; bez tego callbacku ekran pokazywał „Kompas: brak odczytu" w
+  /// nieskończoność, jakby czekał na pierwszą próbkę.
+  void start({
+    void Function(double signedBearingChangeDeg)? onCurveDetected,
+    void Function()? onUnavailable,
+  }) {
     if (_magSub != null) return;
     _onCurveDetected = onCurveDetected;
     _recent.clear();
@@ -69,7 +76,10 @@ class CompassService {
         headingDeg.value = heading;
         _trackForCurveDetection(heading);
       },
-      onError: (_) => stop(),
+      onError: (_) {
+        stop();
+        onUnavailable?.call();
+      },
       cancelOnError: true,
     );
   }

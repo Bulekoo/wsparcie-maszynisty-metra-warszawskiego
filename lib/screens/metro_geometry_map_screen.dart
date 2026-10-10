@@ -71,6 +71,9 @@ class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
   // _testSpeedService (patrz komentarz przy nim) — to samodzielne narzędzie
   // diagnostyczne, nie prawdziwa jazda.
   final _compassService = CompassService();
+  // Urządzenie bez magnetometru (tablety Galaxy Tab A mają sam akcelerometr)
+  // — pokazujemy to wprost zamiast wiecznego "brak odczytu".
+  bool _compassUnavailable = false;
   LineBearingProfile? _m1BearingProfile;
   LineBearingProfile? _m2BearingProfile;
   double _testCorrectionMeters = 0;
@@ -212,11 +215,17 @@ class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
     if (!mounted) return;
     _testSpeedService.start(axis: axis, axisInverted: axisInverted);
     _testSpeedService.resetVelocity();
-    _compassService.start(onCurveDetected: _handleCurveDetected);
+    _compassService.start(
+      onCurveDetected: _handleCurveDetected,
+      onUnavailable: () {
+        if (mounted) setState(() => _compassUnavailable = true);
+      },
+    );
     _testTicker?.cancel();
     _testTicker = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
     setState(() {
       _testRunning = true;
+      _compassUnavailable = false;
       _testStartedAt = DateTime.now();
       _testCorrectionMeters = 0;
       _lastCurveObservedDeg = null;
@@ -610,8 +619,12 @@ class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
                   ValueListenableBuilder<double?>(
                     valueListenable: _compassService.headingDeg,
                     builder: (context, heading, _) => Text(
-                      heading == null ? 'Kompas: brak odczytu' : 'Kompas: ${heading.round()}°',
-                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                      _compassUnavailable
+                          ? 'Kompas: to urządzenie nie ma magnetometru'
+                          : heading == null
+                              ? 'Kompas: brak odczytu'
+                              : 'Kompas: ${heading.round()}°',
+                      style: TextStyle(fontSize: 12, color: _compassUnavailable ? Colors.orange : Colors.grey),
                     ),
                   ),
                 ],
