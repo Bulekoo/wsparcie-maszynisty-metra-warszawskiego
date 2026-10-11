@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -49,6 +50,7 @@ import 'relief_break_planner_screen.dart';
 import 'rolling_stock_logbooks_screen.dart';
 import 'roster_screen.dart';
 import 'schedules_screen.dart';
+import 'sensor_recorder_screen.dart';
 import 'shift_checklist_gate_screen.dart';
 import 'shift_report_screen.dart';
 import 'start_shift_screen.dart';
@@ -861,6 +863,18 @@ class _HomeScreenState extends State<HomeScreen> {
                     MaterialPageRoute(builder: (_) => const MyShiftsScreen()),
                   ),
                 ),
+                // Diagnostyka wykrywania odjazdu — tylko w aplikacji
+                // natywnej (zapis plików, czujniki, mikrofon).
+                if (!kIsWeb)
+                  _HomeTile(
+                    icon: Icons.sensors,
+                    label: 'Rejestrator czujników',
+                    color: Colors.deepOrange,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const SensorRecorderScreen()),
+                    ),
+                  ),
                 // Materiały do nauki są statyczne i lokalne (bundlowane w
                 // appce, bez zależności od Firestore) — dostępne też bez
                 // konta, tak jak Checklisty czy Spis telefonów.

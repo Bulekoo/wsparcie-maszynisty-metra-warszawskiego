@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 
 import '../data/repositories/departure_confirmation_repository.dart';
+import '../data/repositories/fleet_repository.dart';
 import '../data/repositories/incident_repository.dart';
 import '../data/repositories/shift_repository.dart';
 import '../models/crew_roster.dart';
@@ -13,6 +14,7 @@ import '../models/user_role.dart';
 import '../services/crew_roster_sync_service.dart';
 import '../services/motion_permission_service.dart';
 import '../services/motion_settings_service.dart';
+import '../services/sensor_recorder_service.dart';
 import '../services/shift_motion_sample_sync_service.dart';
 import '../services/shift_motion_sampling_service.dart';
 import '../utils/crew_roster_matching.dart';
@@ -56,7 +58,36 @@ class ShiftProvider extends ChangeNotifier {
     );
   }
 
+  /// Diagnostyczne nagrywanie wszystkich czujników (patrz
+  /// SensorRecorderService) — tylko gdy włączone w ustawieniach rejestratora.
+  /// Publiczne, bo ekran rejestratora włącza je też w trakcie trwającej
+  /// służby. Najlepszego wysiłku, jak próbkowanie płynności wyżej.
+  Future<void> startSensorRecordingIfEnabled() async {
+    final shift = activeShift;
+    if (shift == null || !SensorRecorderService.isSupported) return;
+    if (!await SensorRecorderService.isEnabled()) return;
+    try {
+      final trainNumber = currentTrainNumber;
+      String? modelGroup;
+      if (trainNumber != null && trainNumber.isNotEmpty) {
+        modelGroup = (await FleetRepository().findTrainByNumber(trainNumber))?.modelGroup;
+      }
+      await SensorRecorderService.instance.start(
+        shiftId: shift.id,
+        meta: {
+          'line': shift.lineName,
+          'dayType': shift.dayTypeCode,
+          'obieg': shift.obiegNumber,
+          'trainNumber': trainNumber,
+          'trainModelGroup': modelGroup,
+          'role': shift.role.name,
+        },
+      );
+    } catch (_) {}
+  }
+
   void _stopMotionSampling(Shift? shift) {
+    unawaited(SensorRecorderService.instance.stop());
     _motionSampling.stop();
     _motionSyncTimer?.cancel();
     _motionSyncTimer = null;
@@ -100,7 +131,11 @@ class ShiftProvider extends ChangeNotifier {
       activeShift = await _repository.getActiveShiftForUser(uid);
       _watchRoster(activeShift);
       final shift = activeShift;
-      if (shift != null) unawaited(_startMotionSampling(shift));
+      if (shift != null) {
+        // Po kolei — dwa równoległe zapytania o zgody permission_handler
+        // kończą się błędem "request already running".
+        unawaited(_startMotionSampling(shift).whenComplete(startSensorRecordingIfEnabled));
+      }
     } catch (e) {
       errorMessage = 'Nie udało się wczytać aktywnej służby';
     }
@@ -139,7 +174,11 @@ class ShiftProvider extends ChangeNotifier {
       activeShift = await _repository.getShift(id);
       _watchRoster(activeShift);
       final shift = activeShift;
-      if (shift != null) unawaited(_startMotionSampling(shift));
+      if (shift != null) {
+        // Po kolei — dwa równoległe zapytania o zgody permission_handler
+        // kończą się błędem "request already running".
+        unawaited(_startMotionSampling(shift).whenComplete(startSensorRecordingIfEnabled));
+      }
       notifyListeners();
       return true;
     } catch (e) {
