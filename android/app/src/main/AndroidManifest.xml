@@ -15,6 +15,9 @@
          patrz app_notification_service_stub.dart / flutter_local_notifications.
          Wymagane od Androida 13 (API 33) jako uprawnienie w czasie działania. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Rejestrator czujników (diagnostyka wykrywania odjazdu) — tylko POZIOM
+         dźwięku w oknach 100 ms, bez zapisu audio. Patrz SensorRecorderChannels.kt. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <application
         android:label="maszynista_metra"
         android:name="${applicationName}"

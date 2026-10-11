@@ -32,6 +32,8 @@
 	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSMotionUsageDescription</key>
+	<string>Aplikacja odczytuje czujniki ruchu i ciśnienia, żeby wykrywać odjazd pociągu i nagrywać dane diagnostyczne.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Aplikacja skanuje publiczne beacony BLE stacji metra, żeby automatycznie wykryć odjazd pociągu.</string>
 	<key>UIApplicationSceneManifest</key>

@@ -4,6 +4,7 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import '../utils/beacon_absence_tracker.dart';
 import '../utils/beacon_matching.dart';
+import 'sensor_recorder_service.dart';
 
 /// Wykrywanie odjazdu po zniknięciu beacona BLE zarejestrowanego dla
 /// aktualnej stacji/toru (patrz BeaconRegistryEntry) — pasywne skanowanie,
@@ -53,6 +54,11 @@ class BeaconDetectionService {
 
   bool get isActive => _sub != null;
 
+  /// Ile instancji aktualnie nasłuchuje — rejestrator czujników nie może
+  /// zatrzymać skanu, z którego korzysta wykrywanie odjazdu.
+  static int _activeCount = 0;
+  static bool get anyActive => _activeCount > 0;
+
   /// Rzuca dalej błąd uruchomienia skanu (FlutterBluePlus robi `throw` przy
   /// wyłączonym adapterze albo braku uprawnień BLUETOOTH_SCAN/lokalizacji na
   /// Androidzie) — ale dopiero PO zwinięciu subskrypcji i zegara, żeby
@@ -70,6 +76,7 @@ class BeaconDetectionService {
     if (_sub != null) return;
     final tracker = BeaconAbsenceTracker(absence: absenceToConfirmDeparture, cooldown: cooldown);
 
+    _activeCount++;
     _sub = _scanResults().listen(
       (results) {
         final present = results.any(
@@ -95,11 +102,15 @@ class BeaconDetectionService {
   }
 
   void stop() {
+    if (_sub != null) _activeCount--;
     _sub?.cancel();
     _sub = null;
     _ticker?.cancel();
     _ticker = null;
-    if (FlutterBluePlus.isScanningNow) {
+    // Rejestrator czujników korzysta z tego samego skanu — nie wyłączamy go
+    // pod nim (inaczej każda zmiana przystanku robiła dziurę w nagraniu
+    // dokładnie w chwili odjazdu).
+    if (FlutterBluePlus.isScanningNow && !SensorRecorderService.instance.isRecording) {
       unawaited(FlutterBluePlus.stopScan());
     }
   }

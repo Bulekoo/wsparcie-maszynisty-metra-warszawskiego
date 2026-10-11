@@ -46,6 +46,7 @@ import '../services/motion_detection_event_sync_service.dart';
 import '../services/motion_detection_service.dart';
 import '../services/motion_permission_service.dart';
 import '../services/motion_settings_service.dart';
+import '../services/sensor_recorder_service.dart';
 import '../services/pending_auto_event_store.dart';
 import '../services/pending_terminus_change_store.dart';
 import '../services/run_confirmation_sync_service.dart';
@@ -743,6 +744,23 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     final alreadyConfirmed =
         stop != null && _confirmations[stop.sequence] != null;
 
+    // Diagnostyka: co jest „następnym odjazdem" w danej chwili — punkt
+    // odniesienia do analizy nagrania czujników (no-op, gdy nie nagrywa).
+    if (stop != null && run != null) {
+      SensorRecorderService.instance.mark('stop_selected', {
+        'obieg': run.obiegNumber,
+        'dayType': run.dayType,
+        'isNight': run.isNight,
+        'runStartSeconds': run.startSeconds,
+        'stopSequence': stop.sequence,
+        'stationCode': stop.stationCode,
+        'scheduledSeconds': stop.scheduledSeconds,
+        'alreadyConfirmed': alreadyConfirmed,
+        'autoDetectEnabled': _autoDetectEnabled,
+        'autoDetectMethod': _autoDetectMethod.name,
+      });
+    }
+
     final generation = ++_autoDetectGeneration;
     // Po każdym await: przestarzałe wywołanie NIGDY nie może dojść do
     // start() ani setState — patrz komentarz przy _autoDetectGeneration.
@@ -955,6 +973,11 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
   }
 
   void _onAutoDepartureDetected() {
+    SensorRecorderService.instance.mark('auto_detector_fired', {
+      'method': _autoDetectMethod.name,
+      'stopSequence': _selectedStop?.sequence,
+      'stationCode': _selectedStop?.stationCode,
+    });
     if (!mounted) return;
     _confirmDeparture(auto: true);
   }
@@ -1169,6 +1192,21 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     final schedule = context.read<ScheduleProvider>();
     final stationName = schedule.stationName(stop.stationCode);
     final shiftId = context.read<ShiftProvider>().activeShift?.id;
+
+    // Diagnostyka: „prawda" dla analizy nagrania czujników — ręczne
+    // potwierdzenie = moment, który maszynista uznał za odjazd.
+    SensorRecorderService.instance.mark('departure_confirmed', {
+      'auto': auto,
+      'method': auto ? _autoDetectMethod.name : 'manual',
+      'obieg': run.obiegNumber,
+      'runStartSeconds': run.startSeconds,
+      'stopSequence': stop.sequence,
+      'stationCode': stop.stationCode,
+      'stationName': stationName,
+      'scheduledSeconds': stop.scheduledSeconds,
+      'actualSeconds': _nowSeconds,
+      'deltaSeconds': delta,
+    });
     final appUser = context.read<AuthProvider>().appUser;
     final line = schedule.lines.firstWhere((l) => l.id == run.lineId);
 
