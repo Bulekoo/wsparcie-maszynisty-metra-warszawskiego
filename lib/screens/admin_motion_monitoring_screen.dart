@@ -300,9 +300,8 @@ class _LiveTabState extends State<_LiveTab> {
           const Padding(
             padding: EdgeInsets.only(bottom: 8),
             child: Text(
-              'Tryb zastępczy: telefon nie ma czujnika przyspieszenia liniowego (brak '
-              'żyroskopu) — odczyty z surowego akcelerometru po odfiltrowaniu grawitacji, '
-              'większy szum.',
+              'Tryb zastępczy: urządzenie nie ma żyroskopu — odczyty z surowego '
+              'akcelerometru po odfiltrowaniu grawitacji, większy szum.',
               style: TextStyle(color: Colors.orange, fontSize: 12),
             ),
           ),

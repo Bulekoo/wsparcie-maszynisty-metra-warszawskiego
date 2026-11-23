@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 
+import 'linear_acceleration_stream.dart';
 import 'motion_settings_service.dart';
 
 /// Orientacyjna prędkość z podwójnego całkowania przyspieszenia liniowego
@@ -101,7 +102,10 @@ class SpeedEstimationService {
     _forwardSign = null;
     _signCalibrationStartedAt = DateTime.now();
     _signCalibrationSum = 0;
-    _sub = userAccelerometerEventStream(samplingPeriod: SensorInterval.gameInterval).listen(
+    // Przez linearAccelerationStream, nie wprost userAccelerometerEventStream —
+    // na urządzeniu bez żyroskopu (Galaxy Tab A) właściwego czujnika nie ma
+    // i test pozycjonowania po cichu stał na zerze.
+    _sub = linearAccelerationStream(samplingPeriod: SensorInterval.gameInterval).listen(
       (event) {
         var raw = switch (axis) {
           MotionAxis.x => event.x,
@@ -152,7 +156,7 @@ class SpeedEstimationService {
         distanceMeters.value = _distanceMeters;
       },
       onError: (_) {
-        // Czujnik niedostępny na tej platformie (np. web/desktop) — po prostu nic nie rób.
+        // Nie ma nawet surowego akcelerometru (desktop) — po prostu nic nie rób.
         stop();
       },
       cancelOnError: true,
