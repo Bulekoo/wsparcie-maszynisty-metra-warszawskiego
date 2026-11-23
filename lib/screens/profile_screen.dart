@@ -9,6 +9,7 @@ import '../models/station.dart';
 import '../providers/auth_provider.dart';
 import '../services/driving_stats_service.dart';
 import 'change_password_screen.dart';
+import 'device_sensors_screen.dart';
 
 /// Dane tożsamości (imię, nazwisko, numer służbowy, numer maszynisty)
 /// pochodzą ze spisu telefonów i ustawia je wyłącznie administrator — tu są
@@ -180,6 +181,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
               icon: const Icon(Icons.lock_reset),
               label: const Text('Zmień hasło'),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const DeviceSensorsScreen()),
+              ),
+              icon: const Icon(Icons.sensors),
+              label: const Text('Czujniki urządzenia'),
             ),
             const Divider(height: 32),
             Text('Statystyki jazdy', style: Theme.of(context).textTheme.titleSmall),

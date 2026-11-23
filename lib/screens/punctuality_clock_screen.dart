@@ -877,9 +877,11 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
         onUnavailable: () {
           if (stale()) return;
           setState(
-            () => _motionStatusMessage =
-                'Czujnik ruchu nie dostarcza odczytów — auto-wykrywanie NIE działa na tym '
-                'urządzeniu (w przeglądarce potrzebna jest aplikacja natywna). Potwierdzaj odjazdy ręcznie.',
+            () => _motionStatusMessage = kIsWeb
+                ? 'Czujnik ruchu nie dostarcza odczytów — auto-wykrywanie NIE działa na tym '
+                    'urządzeniu (w przeglądarce potrzebna jest aplikacja natywna). Potwierdzaj odjazdy ręcznie.'
+                : 'Urządzenie nie udostępnia akcelerometru — auto-wykrywanie NIE działa. '
+                    'Potwierdzaj odjazdy ręcznie. Szczegóły: Mój profil → Czujniki urządzenia.',
           );
         },
         // Watchdog wyłącznie na web — natywnie aplikacja w tle nie dostaje
@@ -890,8 +892,8 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
           if (stale()) return;
           setState(
             () => _motionStatusMessage =
-                'Telefon nie ma czujnika przyspieszenia liniowego (brak żyroskopu) — '
-                'auto-wykrywanie działa na surowym akcelerometrze, mniej dokładnie.',
+                'Urządzenie nie ma żyroskopu — auto-wykrywanie działa na samym akcelerometrze '
+                '(tryb zastępczy, większy szum; zalecana kalibracja).',
           );
         },
       );
