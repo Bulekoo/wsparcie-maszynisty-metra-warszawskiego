@@ -3,7 +3,9 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_auth_mocks/firebase_auth_mocks.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:maszynista_metra/models/capability.dart';
 import 'package:maszynista_metra/models/contact.dart';
+import 'package:maszynista_metra/models/staff_position.dart';
 import 'package:maszynista_metra/services/account_provisioning_service.dart';
 
 /// MockUser.delete() nic nie robi — potrzebujemy wiedzieć, czy serwis w
@@ -99,6 +101,49 @@ void main() {
     expect(lookup.data()!['email'], '1234@maszynista.local');
     expect(auth.created!.deleted, isFalse);
     expect(auth.signedOut, isTrue);
+  });
+
+  test('bez wyboru stanowiska konto powstaje jako maszynista — z kompletem pól dostępu, nowych i dawnych', () async {
+    final firestore = FakeFirebaseFirestore();
+    final service = AccountProvisioningService(firestore: firestore, secondaryAuth: () async => _TrackingAuth());
+
+    final account = await service.createAccountForContact(_contact);
+
+    expect(account.position, StaffPosition.maszynista);
+    final data = (await firestore.collection('users').doc('new-uid').get()).data()!;
+    expect(data['position'], 'maszynista');
+    expect(data['isAdmin'], isFalse);
+    expect(data['extraCapabilities'], isEmpty);
+    // Dawne pola — starsze wersje aplikacji i reguły sprzed stanowisk.
+    expect(data['role'], 'maszynista');
+    expect(data['canUseBreakPlanner'], isFalse);
+    expect(data['isBetaTester'], isFalse);
+    expect(UserAccess.fromUserData(data).effective, {Capability.drive});
+  });
+
+  test('konto zakładane z wybranym stanowiskiem dostaje to stanowisko i nic ponad nie', () async {
+    for (final position in StaffPosition.values) {
+      final firestore = FakeFirebaseFirestore();
+      final service = AccountProvisioningService(firestore: firestore, secondaryAuth: () async => _TrackingAuth());
+
+      final account = await service.createAccountForContact(_contact, position: position);
+
+      expect(account.position, position);
+      final data = (await firestore.collection('users').doc('new-uid').get()).data()!;
+      expect(data, containsPair('position', position.code));
+      for (final entry in UserAccess(position: position).toUserData().entries) {
+        expect(data[entry.key], entry.value, reason: '${position.code}: ${entry.key}');
+      }
+      final access = UserAccess.fromUserData(data);
+      expect(access.position, position);
+      expect(access.isAdmin, isFalse, reason: 'administratora nadaje się świadomie, w edycji konta');
+      expect(access.extra, isEmpty);
+      expect(access.effective, kPositionCapabilities[position], reason: position.code);
+      // Reszta profilu jak dotąd.
+      expect(data['serviceNumber'], '1234');
+      expect(data['approved'], isTrue);
+      expect(data['mustChangePassword'], isTrue);
+    }
   });
 
   test('F045: gdy zapis profilu pada, świeże konto Auth jest kasowane — da się spróbować ponownie', () async {

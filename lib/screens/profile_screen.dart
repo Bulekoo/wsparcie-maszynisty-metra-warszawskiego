@@ -5,6 +5,7 @@ import '../data/repositories/schedule_repository.dart';
 import '../models/driving_stats_result.dart';
 import '../models/fleet_train.dart';
 import '../models/metro_line.dart';
+import '../models/staff_position.dart';
 import '../models/station.dart';
 import '../providers/auth_provider.dart';
 import '../services/driving_stats_service.dart';
@@ -121,6 +122,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
             const SizedBox(height: 12),
             _ReadOnlyField(label: 'Imię i nazwisko', value: appUser.displayName),
+            const SizedBox(height: 12),
+            // Stanowisko, a nie dawna rola. „Administrator aplikacji” to nie
+            // stanowisko, tylko flaga obok niego — stąd dopisek, a nie
+            // osobna wartość w tym polu.
+            _ReadOnlyField(
+              label: 'Stanowisko',
+              value: appUser.isAdmin
+                  ? '${appUser.position.label} · administrator aplikacji'
+                  : appUser.position.label,
+            ),
             const SizedBox(height: 12),
             _ReadOnlyField(
               label: 'Numer służbowy',

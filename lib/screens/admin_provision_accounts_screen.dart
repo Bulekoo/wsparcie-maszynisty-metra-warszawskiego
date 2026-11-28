@@ -2,15 +2,21 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/contact.dart';
+import '../models/staff_position.dart';
 import '../providers/directory_provider.dart';
 import '../services/account_provisioning_service.dart';
 import '../services/admin_service.dart';
+import 'admin_user_edit_screen.dart' show StaffPositionField;
 
 /// Zakładanie kont użytkowników na podstawie spisu telefonów: administrator
 /// widzi listę kontaktów i dla tych bez konta może jednym przyciskiem
-/// założyć login (numer służbowy) + hasło tymczasowe do przekazania
-/// kierowcy. Samo hasło pokazujemy tylko raz, zaraz po utworzeniu — Firebase
+/// założyć login (numer służbowy) + hasło tymczasowe do przekazania tej
+/// osobie. Samo hasło pokazujemy tylko raz, zaraz po utworzeniu — Firebase
 /// nie pozwala go odczytać ponownie później.
+///
+/// Spis telefonów nie mówi, kto jest na jakim stanowisku, więc wybiera je
+/// administrator u góry ekranu — dla całej zakładanej partii (zwykle zakłada
+/// się naraz konta jednej grupy, np. nowych maszynistów albo dyspozytorów).
 class AdminProvisionAccountsScreen extends StatefulWidget {
   const AdminProvisionAccountsScreen({super.key});
 
@@ -29,6 +35,9 @@ class _AdminProvisionAccountsScreenState
   Set<String> _existingServiceNumbers = {};
   String? _busyEvidenceNumber;
   String _query = '';
+  // Domyślnie najmniej uprawnień — pomyłka w tę stronę kończy się prośbą o
+  // poprawkę, a nie cudzym dostępem do edycji płacht.
+  StaffPosition _position = StaffPosition.maszynista;
 
   @override
   void initState() {
@@ -60,6 +69,7 @@ class _AdminProvisionAccountsScreenState
     try {
       final account = await _provisioningService.createAccountForContact(
         contact,
+        position: _position,
       );
       _existingServiceNumbers = {
         ..._existingServiceNumbers,
@@ -110,6 +120,13 @@ class _AdminProvisionAccountsScreenState
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(contact.fullName),
+            // Stanowisko, z jakim konto FAKTYCZNIE powstało (z odpowiedzi
+            // serwisu, nie z bieżącego wyboru na ekranie) — żeby pomyłka
+            // wyszła od razu, przy przekazywaniu hasła.
+            Text(
+              'Stanowisko: ${account.position.label}',
+              style: const TextStyle(color: Colors.grey),
+            ),
             const SizedBox(height: 16),
             const Text(
               'Login (numer służbowy):',
@@ -135,7 +152,7 @@ class _AdminProvisionAccountsScreenState
             const SizedBox(height: 16),
             const Text(
               'Zapisz albo zrób zrzut ekranu — to hasło nie będzie już nigdzie widoczne. '
-              'Przekaż je kierowcy; przy pierwszym logowaniu aplikacja wymusi ustawienie '
+              'Przekaż je tej osobie; przy pierwszym logowaniu aplikacja wymusi ustawienie '
               'własnego hasła.',
               style: TextStyle(fontSize: 12, color: Colors.grey),
             ),
@@ -180,6 +197,17 @@ class _AdminProvisionAccountsScreenState
               onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+            child: StaffPositionField(
+              value: _position,
+              label: 'Stanowisko zakładanych kont',
+              helperText:
+                  'Każde konto utworzone poniżej dostanie to stanowisko i wynikające z niego '
+                  'uprawnienia. Pojedyncze konto poprawisz później w „Konta użytkowników”.',
+              onChanged: (p) => setState(() => _position = p),
+            ),
+          ),
           Expanded(
             child: _isLoading
                 ? const Center(child: CircularProgressIndicator())
@@ -208,10 +236,15 @@ class _AdminProvisionAccountsScreenState
                         return Card(
                           child: ListTile(
                             title: Text(contact.fullName),
+                            // Przy kontaktach bez konta widać, jako kto
+                            // powstanie — wybór u góry łatwo przeoczyć po
+                            // przewinięciu listy.
                             subtitle: Text(
                               missingEvidenceNumber
                                   ? 'Brak numeru służbowego w spisie'
-                                  : 'Nr ew. ${contact.evidenceNumber}',
+                                  : hasAccount
+                                  ? 'Nr ew. ${contact.evidenceNumber}'
+                                  : 'Nr ew. ${contact.evidenceNumber} · powstanie jako: ${_position.label}',
                             ),
                             trailing: hasAccount
                                 ? const Chip(

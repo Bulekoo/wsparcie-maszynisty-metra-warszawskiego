@@ -3,6 +3,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 
 import '../models/capability.dart';
 import '../models/machinist_authorization.dart';
+import '../models/staff_position.dart';
 import '../models/user_role.dart';
 import '../utils/service_number_login.dart';
 import 'auth_service.dart';
@@ -20,8 +21,8 @@ class ServiceNumberTakenException implements Exception {
       'Numer służbowy $serviceNumber jest już przypisany do innego konta';
 }
 
-/// Operacje dostępne wyłącznie dla administratora: przegląd i edycja
-/// kont innych użytkowników. Firestore Rules egzekwują to niezależnie
+/// Operacje dostępne wyłącznie dla administratora aplikacji: przegląd i
+/// edycja kont innych użytkowników. Firestore Rules egzekwują to niezależnie
 /// (patrz firestore.rules) — to tylko warstwa dostępu po stronie klienta.
 class AdminService {
   AdminService({FirebaseFirestore? firestore})
@@ -38,17 +39,22 @@ class AdminService {
       );
   }
 
+  /// [access] to całość tego, kim ktoś jest i co mu wolno (stanowisko,
+  /// flaga administratora, uprawnienia nadane indywidualnie). Zapisujemy
+  /// komplet pól z [UserAccess.toUserData] — nowe (`position`, `isAdmin`,
+  /// `extraCapabilities`) razem z dawnymi (`role`, `canUseBreakPlanner`,
+  /// `isBetaTester`) — w jednym zapisie, żeby starsze wersje aplikacji na
+  /// telefonach i reguły sprzed stanowisk nigdy nie zobaczyły konta, w
+  /// którym nowe i dawne pola mówią co innego.
   Future<void> updateUser(
     String uid, {
-    required UserRole role,
+    required UserAccess access,
     required String firstName,
     required String lastName,
     required String serviceNumber,
     required String licenseNumber,
     required String phoneNumber,
     required bool approved,
-    required bool isBetaTester,
-    required bool canUseBreakPlanner,
   }) async {
     final userRef = _firestore.collection('users').doc(uid);
     // Stary numer bierzemy z bazy, nie z ekranu — to on wskazuje, który wpis
@@ -60,15 +66,13 @@ class AdminService {
 
     final batch = _firestore.batch();
     batch.update(userRef, {
-      'role': role.code,
+      ...access.toUserData(),
       'firstName': firstName,
       'lastName': lastName,
       'serviceNumber': serviceNumber,
       'licenseNumber': licenseNumber,
       'phoneNumber': phoneNumber,
       'approved': approved,
-      'isBetaTester': isBetaTester,
-      'canUseBreakPlanner': canUseBreakPlanner,
     });
     if (serviceNumber.trim() != oldServiceNumber) {
       await _moveLoginLookup(
@@ -175,21 +179,29 @@ class AdminService {
     await batch.commit();
   }
 
-  AppUser _fromDoc(String uid, Map<String, dynamic> data) => AppUser(
-    uid: uid,
-    email: data['email'] as String? ?? '',
-    role: UserRoleCode.fromCode(data['role'] as String?),
-    firstName: data['firstName'] as String? ?? '',
-    lastName: data['lastName'] as String? ?? '',
-    serviceNumber: data['serviceNumber'] as String? ?? '',
-    licenseNumber: data['licenseNumber'] as String? ?? '',
-    phoneNumber: data['phoneNumber'] as String? ?? '',
-    approved: data['approved'] as bool? ?? true,
-    authorizations: MachinistAuthorization.listFromDynamic(
-      data['authorizations'],
-    ),
-    isBetaTester: data['isBetaTester'] as bool? ?? false,
-    canUseBreakPlanner: data['canUseBreakPlanner'] as bool? ?? false,
-    access: UserAccess.fromUserData(data),
-  );
+  AppUser _fromDoc(String uid, Map<String, dynamic> data) {
+    final access = UserAccess.fromUserData(data);
+    return AppUser(
+      uid: uid,
+      email: data['email'] as String? ?? '',
+      // Konstruktor AppUser wciąż wymaga dawnej roli (zniknie przy sprzątaniu
+      // po przepięciu wszystkich ekranów). Wyliczamy ją z [access], a nie
+      // czytamy surowego pola `role`, żeby ekrany jeszcze pytające o rolę
+      // widziały to samo, co mówi stanowisko i flaga administratora — także
+      // dla dokumentu, w którym ktoś ustawił same nowe pola.
+      role: UserRoleCode.fromCode(
+        legacyRoleCodeFor(position: access.position, isAdmin: access.isAdmin),
+      ),
+      firstName: data['firstName'] as String? ?? '',
+      lastName: data['lastName'] as String? ?? '',
+      serviceNumber: data['serviceNumber'] as String? ?? '',
+      licenseNumber: data['licenseNumber'] as String? ?? '',
+      phoneNumber: data['phoneNumber'] as String? ?? '',
+      approved: data['approved'] as bool? ?? true,
+      authorizations: MachinistAuthorization.listFromDynamic(
+        data['authorizations'],
+      ),
+      access: access,
+    );
+  }
 }

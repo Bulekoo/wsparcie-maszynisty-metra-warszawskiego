@@ -115,7 +115,7 @@ class AdminPanelScreen extends StatelessWidget {
               leading: const Icon(Icons.manage_accounts),
               title: const Text('Konta użytkowników'),
               subtitle: const Text(
-                'Przegląd i edycja roli oraz danych profilu',
+                'Stanowiska, uprawnienia, administratorzy i dane profilu',
               ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.push(
@@ -129,7 +129,8 @@ class AdminPanelScreen extends StatelessWidget {
               leading: const Icon(Icons.person_add),
               title: const Text('Zakładanie kont z listy kontaktów'),
               subtitle: const Text(
-                'Utwórz login (numer służbowy) i hasło tymczasowe dla osób ze spisu telefonów',
+                'Utwórz login (numer służbowy) i hasło tymczasowe dla osób ze spisu telefonów — '
+                'z wybranym stanowiskiem',
               ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.push(

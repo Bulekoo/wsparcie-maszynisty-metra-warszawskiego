@@ -4,8 +4,9 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 
+import '../models/capability.dart';
 import '../models/contact.dart';
-import '../models/user_role.dart';
+import '../models/staff_position.dart';
 import '../utils/password_policy.dart';
 import '../utils/service_number_login.dart';
 
@@ -13,7 +14,16 @@ class ProvisionedAccount {
   final String serviceNumber;
   final String tempPassword;
 
-  ProvisionedAccount({required this.serviceNumber, required this.tempPassword});
+  /// Stanowisko, z jakim konto faktycznie powstało — ekran pokazuje je
+  /// razem z hasłem, żeby pomyłka w wyborze wyszła od razu, a nie dopiero
+  /// gdy ktoś zobaczy za dużo albo za mało.
+  final StaffPosition position;
+
+  ProvisionedAccount({
+    required this.serviceNumber,
+    required this.tempPassword,
+    this.position = StaffPosition.maszynista,
+  });
 }
 
 /// Konto logowania w Firebase Auth powstało, profil `users/{uid}` nie, a
@@ -31,9 +41,9 @@ class OrphanedAuthAccountException implements Exception {
       'Konto logowania $serviceNumber powstało bez profilu i nie dało się go cofnąć: $cause';
 }
 
-/// Zakłada konta maszynistów na podstawie spisu telefonów: administrator
+/// Zakłada konta pracowników na podstawie spisu telefonów: administrator
 /// dostaje tylko login (numer służbowy) i hasło tymczasowe do przekazania
-/// kierowcy, a ten musi je zmienić przy pierwszym logowaniu (patrz
+/// tej osobie, a ona musi je zmienić przy pierwszym logowaniu (patrz
 /// AuthGate + mustChangePassword).
 ///
 /// Firebase Auth nie pozwala klientowi założyć konta "komuś innemu" bez
@@ -97,7 +107,16 @@ class AccountProvisioningService {
   /// Dlatego profil i wpis logowania idą jednym batchem, a gdy batch padnie,
   /// kasujemy świeżo założone konto Auth (jesteśmy nim jeszcze zalogowani
   /// na pomocniczej instancji), żeby dało się spróbować jeszcze raz.
-  Future<ProvisionedAccount> createAccountForContact(Contact contact) async {
+  ///
+  /// [position] — stanowisko nowego konta. Spis telefonów nie mówi, kto jest
+  /// kim, więc wybiera je administrator dla zakładanej partii; domyślnie
+  /// maszynista (najmniej uprawnień). Nowe konto nigdy nie powstaje jako
+  /// administrator aplikacji ani z uprawnieniami nadanymi indywidualnie —
+  /// to świadoma decyzja podejmowana osobno, w edycji konta.
+  Future<ProvisionedAccount> createAccountForContact(
+    Contact contact, {
+    StaffPosition position = StaffPosition.maszynista,
+  }) async {
     final secondaryAuth = await _resolveSecondaryAuth();
     final password = generateTempPassword();
     final email = pseudoEmailForServiceNumber(contact.evidenceNumber);
@@ -109,7 +128,11 @@ class AccountProvisioningService {
       final batch = _firestore.batch();
       batch.set(_firestore.collection('users').doc(user.uid), {
         'email': email,
-        'role': UserRole.maszynista.code,
+        // Komplet pól dostępu (stanowisko, isAdmin, nadane uprawnienia oraz
+        // dawne role/canUseBreakPlanner/isBetaTester dla starszych wersji
+        // aplikacji) — ten sam kształt, jaki zapisuje edycja konta, żeby
+        // świeże konto nie różniło się od edytowanego.
+        ...UserAccess(position: position).toUserData(),
         'approved': true,
         'mustChangePassword': true,
         'firstName': contact.firstName,
@@ -141,6 +164,10 @@ class AccountProvisioningService {
       await secondaryAuth.signOut();
     }
 
-    return ProvisionedAccount(serviceNumber: contact.evidenceNumber, tempPassword: password);
+    return ProvisionedAccount(
+      serviceNumber: contact.evidenceNumber,
+      tempPassword: password,
+      position: position,
+    );
   }
 }

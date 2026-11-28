@@ -1,20 +1,18 @@
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:maszynista_metra/models/user_role.dart';
+import 'package:maszynista_metra/models/capability.dart';
 import 'package:maszynista_metra/services/admin_service.dart';
 
 Future<void> _update(AdminService service, String uid, String serviceNumber) => service.updateUser(
       uid,
-      role: UserRole.maszynista,
+      access: const UserAccess(),
       firstName: 'Jan',
       lastName: 'Kowalski',
       serviceNumber: serviceNumber,
       licenseNumber: '111',
       phoneNumber: '600100200',
       approved: true,
-      isBetaTester: false,
-      canUseBreakPlanner: false,
     );
 
 void main() {
