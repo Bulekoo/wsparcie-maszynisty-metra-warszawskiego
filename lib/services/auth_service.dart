@@ -57,7 +57,7 @@ class AppUser {
   /// Stanowisko + uprawnienia (patrz capability.dart). Ekrany pytają o
   /// [can], nie o [role] — dawna rola zostaje tylko do czasu przepięcia
   /// ostatnich miejsc i dla zgodności ze starszymi dokumentami.
-  final UserAccess access;
+  late final UserAccess access;
 
   StaffPosition get position => access.position;
   bool get isAdmin => access.isAdmin;
@@ -83,8 +83,18 @@ class AppUser {
     this.authorizations = const [],
     this.isBetaTester = false,
     this.canUseBreakPlanner = false,
-    this.access = const UserAccess(),
-  });
+    UserAccess? access,
+  }) {
+    // Bez jawnego [access] (testy, miejsca sprzed stanowisk) wyliczamy go z
+    // dawnej roli i dawnych przełączników — tak samo, jak czyta się stary
+    // dokument z Firestore.
+    this.access = access ??
+        UserAccess.fromUserData({
+          'role': role.code,
+          'canUseBreakPlanner': canUseBreakPlanner,
+          'isBetaTester': isBetaTester,
+        });
+  }
 
   bool get hasProfileData => firstName.isNotEmpty || lastName.isNotEmpty;
 

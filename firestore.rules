@@ -44,20 +44,20 @@ service cloud.firestore {
       allow create: if isAdmin();
       allow update: if request.auth != null
                     && (
+                      // Właściciel konta zmienia WYŁĄCZNIE pola z tej listy
+                      // (patrz AuthService: updateProfile, clearMustChangePassword,
+                      // addRecoveryEmail). Biała lista zamiast "przypinania"
+                      // pól zakazanych: każde pole dodane w przyszłości
+                      // (stanowisko, isAdmin, nadane uprawnienia…) jest
+                      // domyślnie NIE do ruszenia przez samego użytkownika.
+                      // Przy liście zakazów wystarczyło zapomnieć o jednym
+                      // nowym polu, żeby dało się je sobie nadać — tak było
+                      // z grantem generatora przerw.
                       (request.auth.uid == userId
-                        && request.resource.data.role == resource.data.role
-                        && request.resource.data.get('approved', true) == resource.data.get('approved', true)
-                        && request.resource.data.get('firstName', '') == resource.data.get('firstName', '')
-                        && request.resource.data.get('lastName', '') == resource.data.get('lastName', '')
-                        && request.resource.data.get('serviceNumber', '') == resource.data.get('serviceNumber', '')
-                        && request.resource.data.get('licenseNumber', '') == resource.data.get('licenseNumber', '')
-                        && request.resource.data.get('licenseStatus', '') == resource.data.get('licenseStatus', '')
-                        && request.resource.data.get('authorizations', null) == resource.data.get('authorizations', null)
-                        // Uprawnienia nadawane przez administratora — bez
-                        // przypięcia użytkownik mógł sobie sam nadać grant
-                        // generatora przerw albo flagę beta.
-                        && request.resource.data.get('canUseBreakPlanner', false) == resource.data.get('canUseBreakPlanner', false)
-                        && request.resource.data.get('isBetaTester', false) == resource.data.get('isBetaTester', false))
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'phoneNumber', 'secondaryPhone', 'homeStationLine', 'homeStationCode',
+                          'mustChangePassword', 'recoveryEmail'
+                        ]))
                       || isAdmin()
                       // Instruktor może edytować cudze konto tylko po to, by
                       // nadać/zmienić autoryzacje (patrz
