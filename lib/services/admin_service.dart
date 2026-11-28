@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 
+import '../models/capability.dart';
 import '../models/machinist_authorization.dart';
 import '../models/user_role.dart';
 import '../utils/service_number_login.dart';
@@ -189,5 +190,6 @@ class AdminService {
     ),
     isBetaTester: data['isBetaTester'] as bool? ?? false,
     canUseBreakPlanner: data['canUseBreakPlanner'] as bool? ?? false,
+    access: UserAccess.fromUserData(data),
   );
 }

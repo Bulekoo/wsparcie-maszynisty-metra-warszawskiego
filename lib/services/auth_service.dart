@@ -4,7 +4,9 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 
+import '../models/capability.dart';
 import '../models/machinist_authorization.dart';
+import '../models/staff_position.dart';
 import '../models/user_role.dart';
 import '../utils/service_number_login.dart';
 
@@ -52,6 +54,15 @@ class AppUser {
   /// instruktora/administratora (ci mają dostęp zawsze, patrz home_screen.dart).
   final bool canUseBreakPlanner;
 
+  /// Stanowisko + uprawnienia (patrz capability.dart). Ekrany pytają o
+  /// [can], nie o [role] — dawna rola zostaje tylko do czasu przepięcia
+  /// ostatnich miejsc i dla zgodności ze starszymi dokumentami.
+  final UserAccess access;
+
+  StaffPosition get position => access.position;
+  bool get isAdmin => access.isAdmin;
+  bool can(Capability capability) => access.can(capability);
+
   AppUser({
     required this.uid,
     required this.email,
@@ -72,6 +83,7 @@ class AppUser {
     this.authorizations = const [],
     this.isBetaTester = false,
     this.canUseBreakPlanner = false,
+    this.access = const UserAccess(),
   });
 
   bool get hasProfileData => firstName.isNotEmpty || lastName.isNotEmpty;
@@ -253,6 +265,7 @@ class AuthService {
       authorizations: MachinistAuthorization.listFromDynamic(data['authorizations']),
       isBetaTester: data['isBetaTester'] as bool? ?? false,
       canUseBreakPlanner: data['canUseBreakPlanner'] as bool? ?? false,
+      access: UserAccess.fromUserData(data),
     );
   }
 }
