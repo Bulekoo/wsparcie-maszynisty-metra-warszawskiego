@@ -3,7 +3,6 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../models/roster_entry.dart';
-import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/roster_provider.dart';
 import 'monthly_schedule_screen.dart';
@@ -51,7 +50,9 @@ class _RosterScreenState extends State<RosterScreen> {
   Widget build(BuildContext context) {
     final provider = context.watch<RosterProvider>();
     final auth = context.watch<AuthProvider>();
-    final isAdmin = auth.appUser?.role == UserRole.administrator;
+    // Pliki grafików (wgrywanie/usuwanie zdjęć) to utrzymanie aplikacji —
+    // techniczna flaga administratora, nie uprawnienie ze stanowiska.
+    final isAdmin = auth.appUser?.isAdmin ?? false;
 
     return DefaultTabController(
       length: 2,

@@ -7,7 +7,6 @@ import 'package:share_plus/share_plus.dart';
 
 import '../data/vcard_export.dart';
 import '../models/contact.dart';
-import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/directory_provider.dart';
 import '../utils/external_launch.dart';
@@ -166,7 +165,9 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
   Widget build(BuildContext context) {
     final provider = context.watch<DirectoryProvider>();
     final auth = context.watch<AuthProvider>();
-    final isAdmin = auth.appUser?.role == UserRole.administrator;
+    // Spis telefonów (dodawanie, edycja, wgrywanie nowego) prowadzi
+    // administrator aplikacji — flaga isAdmin, nie stanowisko.
+    final isAdmin = auth.appUser?.isAdmin ?? false;
 
     return Scaffold(
       appBar: AppBar(

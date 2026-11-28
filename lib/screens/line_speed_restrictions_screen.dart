@@ -2,16 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
+import '../models/capability.dart';
 import '../models/line_speed_restriction.dart';
-import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/shift_provider.dart';
 import '../services/line_speed_restriction_sync_service.dart';
 
 /// Przegląd i potwierdzanie ograniczeń prędkości na liniach — widoczny dla
-/// każdego (żeby zgłaszający maszynista/starszy maszynista widział status
-/// własnego zgłoszenia), ale akcje potwierdzania/odrzucania/kończenia tylko
-/// dla instruktora/administratora (patrz firestore.rules).
+/// każdego (żeby zgłaszający widział status własnego zgłoszenia), ale akcje
+/// potwierdzania/odrzucania/kończenia tylko z uprawnieniem "zarządzanie
+/// ruchem" ([Capability.manageTraffic], patrz firestore.rules).
 class LineSpeedRestrictionsScreen extends StatefulWidget {
   const LineSpeedRestrictionsScreen({super.key});
 
@@ -35,10 +35,10 @@ class _LineSpeedRestrictionsScreenState
         : _lines.first;
   }
 
-  bool get _canModerate {
-    final role = context.read<AuthProvider>().appUser?.role;
-    return role == UserRole.instruktor || role == UserRole.administrator;
-  }
+  // To samo uprawnienie, którym reguły Firestore bronią update — inaczej
+  // przycisk byłby widoczny, a zapis odrzucany (albo odwrotnie).
+  bool get _canModerate =>
+      context.read<AuthProvider>().appUser?.can(Capability.manageTraffic) ?? false;
 
   @override
   Widget build(BuildContext context) {

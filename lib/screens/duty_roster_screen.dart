@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/repositories/schedule_repository.dart';
+import '../models/capability.dart';
 import '../models/contact.dart';
 import '../models/crew_roster.dart';
 import '../models/machinist_authorization.dart';
@@ -15,7 +16,6 @@ import '../models/relief_roster.dart';
 import '../models/roster_automation_settings.dart';
 import '../models/roster_strike.dart';
 import '../models/train_number_change.dart';
-import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/directory_provider.dart';
 import '../services/admin_service.dart';
@@ -97,7 +97,8 @@ class _StrikeRequest {
 /// "Płachty" — dzienny podział drużyn (obieg/pociąg + maszyniści na 3 zmiany)
 /// i stacji dla maszynistów manewrowych robiących przerwy innym. Zastępuje
 /// papierowe płachty strukturalną, współdzieloną tabelą w Firestore: czyta
-/// każdy zatwierdzony użytkownik, edytuje instruktor/administrator.
+/// każdy zatwierdzony użytkownik, edytuje ten, kto ma uprawnienie
+/// [Capability.editDutyRoster] (np. Mistrz Płacht).
 class DutyRosterScreen extends StatefulWidget {
   const DutyRosterScreen({super.key});
 
@@ -214,10 +215,11 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
     super.dispose();
   }
 
-  bool get _canEdit {
-    final role = context.read<AuthProvider>().appUser?.role;
-    return role == UserRole.instruktor || role == UserRole.administrator;
-  }
+  // Jedno uprawnienie na całą edycję płachty — także na wejście do edycji
+  // tabelarycznej (DutyRosterTableScreen) i importu ze zdjęcia
+  // (RosterPhotoImportScreen), które otwierają się wyłącznie stąd.
+  bool get _canEdit =>
+      context.read<AuthProvider>().appUser?.can(Capability.editDutyRoster) ?? false;
 
   String get _dateKey => DateFormat('yyyy-MM-dd').format(_date);
 
@@ -294,7 +296,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> {
 
   // Maszynista (bez prawa edycji) widzi maksymalnie 5 dni: wczoraj, dziś i do
   // 3 kolejnych dni w przyszłości, o ile dla nich w ogóle jest już płachta.
-  // Instruktor/administrator mogą przygotowywać płachty z wyprzedzeniem —
+  // Edytujący płachty mogą przygotowywać je z wyprzedzeniem —
   // ograniczenie do "najdalszej już istniejącej daty" uniemożliwiałoby
   // utworzenie pierwszej przyszłej płachty (nie ma jeszcze czego
   // rozszerzać), więc dla nich to zawsze co najmniej miesiąc do przodu.

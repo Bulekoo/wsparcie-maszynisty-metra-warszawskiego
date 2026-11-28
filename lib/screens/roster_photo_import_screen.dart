@@ -399,7 +399,11 @@ class _RosterPhotoImportScreenState extends State<RosterPhotoImportScreen> {
       case 'unauthenticated':
         return 'Zaloguj się ponownie i spróbuj jeszcze raz';
       case 'permission-denied':
-        return 'Tylko instruktor lub administrator może importować płachtę ze zdjęcia';
+        // Ekran otwiera się tylko z DutyRosterScreen dla osób z uprawnieniem
+        // do edycji płacht; odmowa przychodzi z funkcji chmurowej, która
+        // sprawdza to po swojej stronie — komunikat nie wymienia stanowisk,
+        // bo o dostępie decyduje uprawnienie, a nie to, kim ktoś jest.
+        return 'Nie masz uprawnienia do importu płachty ze zdjęcia (edycja płacht)';
       case 'not-found':
         return 'Funkcja odczytu zdjęć nie jest jeszcze wdrożona';
       case 'deadline-exceeded':

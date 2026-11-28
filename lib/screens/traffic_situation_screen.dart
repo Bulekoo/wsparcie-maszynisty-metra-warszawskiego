@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../data/repositories/departure_confirmation_repository.dart';
 import '../data/repositories/schedule_repository.dart';
+import '../models/capability.dart';
 import '../models/day_type.dart';
 import '../models/line_closure.dart';
 import '../models/metro_line.dart';
@@ -13,7 +14,6 @@ import '../models/run_confirmation.dart';
 import '../models/station.dart';
 import '../models/train_order_swap.dart';
 import '../models/train_run.dart';
-import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/schedule_provider.dart';
 import '../services/line_closure_sync_service.dart';
@@ -46,7 +46,7 @@ class _ActiveTrain {
   /// jest to czysta pozycja z rozkładu bez żadnej informacji o opóźnieniu.
   final bool hasDelayInfo;
 
-  /// Numer obiegu, z którym instruktor/administrator ręcznie zamienił
+  /// Numer obiegu, z którym osoba zarządzająca ruchem ręcznie zamieniła
   /// pozycję tego kursu (patrz [TrainOrderSwap]) — null, gdy bez zmian.
   final String? swappedWithObieg;
 
@@ -260,7 +260,7 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
       }
     }
 
-    // Ręczne zamiany kolejności (instruktor/administrator) — wymieniamy całą
+    // Ręczne zamiany kolejności (uprawnienie manageTraffic) — wymieniamy całą
     // wyliczoną pozycję/status między dwoma obiegami, zostawiając każdemu
     // tylko jego własną tożsamość (numer obiegu, typ, kierunek z [TrainRun]).
     for (final swap in _swaps) {
@@ -420,12 +420,15 @@ class _TrafficSituationScreenState extends State<TrafficSituationScreen> {
     return '${two(h)}:${two(m)}:${two(sec)}';
   }
 
-  bool get _canReorderTrains {
-    final role = context.read<AuthProvider>().appUser?.role;
-    return role == UserRole.instruktor || role == UserRole.administrator;
-  }
+  // Zamiana kolejności to decyzja ruchowa (w rzeczywistości dyspozytora),
+  // więc pytamy o uprawnienie do zarządzania ruchem, a nie o stanowisko.
+  bool get _canReorderTrains =>
+      context.read<AuthProvider>().appUser?.can(Capability.manageTraffic) ?? false;
 
-  bool get _isAdmin => context.read<AuthProvider>().appUser?.role == UserRole.administrator;
+  // Reset sytuacji ruchowej i symulacja godziny to narzędzia utrzymania
+  // aplikacji (kasowanie cudzych potwierdzeń, testy), nie praca ruchowa —
+  // zostają przy technicznej fladze administratora, niezależnej od stanowiska.
+  bool get _isAdmin => context.read<AuthProvider>().appUser?.isAdmin ?? false;
 
   String _formatDate(DateTime d) {
     String two(int v) => v.toString().padLeft(2, '0');

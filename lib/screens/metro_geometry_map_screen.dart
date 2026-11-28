@@ -6,7 +6,6 @@ import 'package:provider/provider.dart';
 
 import '../data/repositories/metro_geometry_repository.dart';
 import '../models/metro_line_geometry.dart';
-import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../services/compass_service.dart';
 import '../services/motion_settings_service.dart';
@@ -327,7 +326,9 @@ class _MetroGeometryMapScreenState extends State<MetroGeometryMapScreen> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final m1Color = isDark ? const Color(0xFF7897FF) : const Color(0xFF1C3FA0);
     final m2Color = isDark ? const Color(0xFFFF8C81) : const Color(0xFFA32620);
-    final isAdmin = context.watch<AuthProvider>().appUser?.role == UserRole.administrator;
+    // Panel testowy nawigacji zliczeniowej to narzędzie diagnostyczne —
+    // tylko dla administratora aplikacji (isAdmin), nie dla stanowiska.
+    final isAdmin = context.watch<AuthProvider>().appUser?.isAdmin ?? false;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Geometria linii')),

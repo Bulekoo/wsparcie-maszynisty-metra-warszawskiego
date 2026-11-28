@@ -8,8 +8,8 @@ import '../models/fleet_train.dart';
 import '../models/incident.dart';
 import '../models/line_speed_restriction.dart';
 import '../models/metro_line.dart';
+import '../models/staff_position.dart';
 import '../models/station.dart';
-import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/incident_provider.dart';
 import '../providers/shift_provider.dart';
@@ -252,10 +252,12 @@ class _IncidentFormScreenState extends State<IncidentFormScreen> {
     );
   }
 
-  /// Zgłoszenie instruktora/administratora trafia od razu jako aktywne
-  /// (confirmed); zgłoszenie starszego maszynisty/maszynisty czeka na
-  /// potwierdzenie — patrz firestore.rules, gdzie status jest wymuszony wg
-  /// PRAWDZIWEJ roli, nie ufa temu, co ustawiamy tu po stronie klienta.
+  /// Zgłoszenie osoby zarządzającej ruchem (uprawnienie manageTraffic)
+  /// trafia od razu jako aktywne (confirmed); zgłoszenie każdego innego
+  /// czeka na potwierdzenie — patrz [initialRestrictionStatusFor] oraz
+  /// firestore.rules, gdzie status jest wymuszony wg PRAWDZIWYCH uprawnień
+  /// z dokumentu użytkownika, nie ufa temu, co ustawiamy tu po stronie
+  /// klienta.
   ///
   /// Zwraca true tylko po POTWIERDZONYM zapisie w Firestore — przy braku
   /// sieci, timeoucie czy braku uprawnień pokazuje przyczynę i zwraca false,
@@ -275,9 +277,9 @@ class _IncidentFormScreenState extends State<IncidentFormScreen> {
     final speed = int.tryParse(_speedController.text.trim()) ?? 0;
 
     final appUser = context.read<AuthProvider>().appUser;
-    final role = appUser?.role ?? UserRole.maszynista;
-    final isModerator =
-        role == UserRole.instruktor || role == UserRole.administrator;
+    final status = initialRestrictionStatusFor(appUser?.access);
+    // Kto sam zarządza ruchem, jest zarazem potwierdzającym własne zgłoszenie.
+    final isModerator = status == RestrictionStatus.confirmed;
     final now = DateTime.now();
 
     final restriction = LineSpeedRestriction(
@@ -295,10 +297,8 @@ class _IncidentFormScreenState extends State<IncidentFormScreen> {
       reason: _restrictionReasonController.text.trim(),
       reportedByUid: appUser?.uid ?? '',
       reportedByName: appUser?.displayName ?? '',
-      reportedByRole: role.code,
-      status: isModerator
-          ? RestrictionStatus.confirmed
-          : RestrictionStatus.pending,
+      reportedByRole: (appUser?.position ?? StaffPosition.maszynista).code,
+      status: status,
       confirmedByUid: isModerator ? appUser?.uid : null,
       confirmedByName: isModerator ? appUser?.displayName : null,
       confirmedAt: isModerator ? now : null,

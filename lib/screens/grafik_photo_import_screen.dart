@@ -286,7 +286,11 @@ class _GrafikPhotoImportScreenState extends State<GrafikPhotoImportScreen> {
       case 'unauthenticated':
         return 'Zaloguj się ponownie i spróbuj jeszcze raz';
       case 'permission-denied':
-        return 'Tylko instruktor lub administrator może importować grafik ze zdjęcia';
+        // Ekran otwiera się tylko z MonthlyScheduleScreen dla osób z
+        // uprawnieniem do edycji grafików; odmowa przychodzi z funkcji
+        // chmurowej — komunikat nie wymienia stanowisk, bo o dostępie
+        // decyduje uprawnienie, a nie to, kim ktoś jest.
+        return 'Nie masz uprawnienia do importu grafiku ze zdjęcia (edycja grafików)';
       case 'not-found':
         return 'Funkcja odczytu zdjęć nie jest jeszcze wdrożona';
       case 'deadline-exceeded':

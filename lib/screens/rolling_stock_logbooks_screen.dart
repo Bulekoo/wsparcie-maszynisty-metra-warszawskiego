@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../data/repositories/fleet_repository.dart';
+import '../models/capability.dart';
 import '../models/fleet_train.dart';
-import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/shift_provider.dart';
 import '../services/incident_sync_service.dart';
@@ -15,9 +15,10 @@ class _LogbooksOverview {
   _LogbooksOverview({required this.trains, required this.openCountByTrain});
 }
 
-/// Instruktor/administrator widzą książki pokładowe wszystkich składów;
-/// maszynista widzi tylko książkę składu, na którym akurat ma służbę (patrz
-/// żądanie użytkownika).
+/// Z uprawnieniem [Capability.manageRollingStock] (m.in. warsztat,
+/// dyspozytor elektrowozowni, kierownictwo) widać książki pokładowe
+/// wszystkich składów; pozostali widzą tylko książkę składu, na którym
+/// akurat mają służbę (patrz żądanie użytkownika).
 class RollingStockLogbooksScreen extends StatefulWidget {
   const RollingStockLogbooksScreen({super.key});
 
@@ -60,11 +61,10 @@ class _RollingStockLogbooksScreenState
   @override
   Widget build(BuildContext context) {
     final appUser = context.watch<AuthProvider>().appUser;
-    final isInstructorOrAdmin =
-        appUser?.role == UserRole.instruktor ||
-        appUser?.role == UserRole.administrator;
+    final seesAllTrains =
+        appUser?.can(Capability.manageRollingStock) ?? false;
 
-    if (!isInstructorOrAdmin) {
+    if (!seesAllTrains) {
       return const _MyTrainLogbook();
     }
 

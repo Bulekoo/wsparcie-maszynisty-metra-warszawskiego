@@ -10,6 +10,7 @@ import '../data/repositories/fleet_repository.dart';
 import '../data/repositories/metro_geometry_repository.dart';
 import '../data/repositories/schedule_repository.dart';
 import '../models/break_option.dart';
+import '../models/capability.dart';
 import '../models/day_type.dart';
 import '../models/departure_confirmation.dart';
 import '../models/line_closure.dart';
@@ -26,7 +27,6 @@ import '../models/stop_time.dart';
 import '../models/szlak_travel_times.dart';
 import '../models/terminus_change.dart';
 import '../models/train_run.dart';
-import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/schedule_provider.dart';
 import '../providers/shift_provider.dart';
@@ -1854,8 +1854,7 @@ class _PunctualityClockScreenState extends State<PunctualityClockScreen>
     final schedule = context.watch<ScheduleProvider>();
     final appUser = context.watch<AuthProvider>().appUser;
     final canUseExperimental =
-        appUser?.role == UserRole.administrator ||
-        appUser?.isBetaTester == true;
+        appUser?.can(Capability.experimental) ?? false;
     final activeShift = context.watch<ShiftProvider>().activeShift;
 
     if (activeShift == null) {

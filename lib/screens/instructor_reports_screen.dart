@@ -11,12 +11,14 @@ import '../services/incident_sync_service.dart';
 import '../widgets/incident_edit_dialog.dart';
 import 'shift_report_screen.dart';
 
-/// Panel instruktora/administratora: zakładka "Zmiany" pokazuje zmiany (i
-/// raporty z nich) maszynistów z linii, którą instruktor aktualnie nadzoruje
+/// Panel dla osób z uprawnieniem "zgłoszenia i raporty wszystkich"
+/// (Capability.reviewReports — nazwa klasy została sprzed stanowisk):
+/// zakładka "Zmiany" pokazuje zmiany (i raporty z nich) maszynistów z linii,
+/// którą przeglądający aktualnie nadzoruje
 /// (wybraną przy "Rozpocznij służbę"); zakładka "Usterki" pokazuje wszystkie
 /// zgłoszenia usterek/incydentów wczytane ze współdzielonego Firestore
 /// (nie lokalnego SQLite), więc jest widoczna niezależnie od tego, z jakiego
-/// urządzenia zgłoszenie wysłano i czy instruktor ma akurat aktywną służbę.
+/// urządzenia zgłoszenie wysłano i czy przeglądający ma akurat aktywną służbę.
 class InstructorReportsScreen extends StatefulWidget {
   const InstructorReportsScreen({super.key});
 
@@ -67,9 +69,10 @@ class _InstructorReportsScreenState extends State<InstructorReportsScreen> {
     await _incidentsFuture;
   }
 
-  /// Instruktor/administrator może poprawić i usunąć DOWOLNE zgłoszenie
-  /// (nie tylko własne) — ten ekran jest już ograniczony do tych ról (patrz
-  /// gating kafelka w home_screen.dart), więc bez dodatkowego sprawdzania
+  /// Z uprawnieniem reviewReports można poprawić i usunąć DOWOLNE zgłoszenie
+  /// (nie tylko własne) — ten ekran jest już ograniczony do osób z tym
+  /// uprawnieniem (patrz gating kafelka w home_screen.dart), a cudzy zapis
+  /// i tak odrzucą reguły Firestore, więc bez dodatkowego sprawdzania
   /// tutaj. Działa wprost na Firestore (nie przez IncidentProvider — te
   /// zgłoszenia nie mają lokalnego id w SQLite tego urządzenia).
   ///

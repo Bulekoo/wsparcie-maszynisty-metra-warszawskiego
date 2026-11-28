@@ -4,11 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../data/repositories/schedule_repository.dart';
+import '../models/capability.dart';
 import '../models/crew_roster.dart' show defaultTeamIds;
 import '../models/metro_line.dart';
 import '../models/monthly_schedule.dart';
 import '../models/monthly_schedule_edit.dart';
-import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../services/monthly_schedule_sync_service.dart';
 import 'grafik_photo_import_screen.dart';
@@ -132,10 +132,11 @@ class _MonthlyScheduleScreenState extends State<MonthlyScheduleScreen> {
     super.dispose();
   }
 
-  bool get _canEdit {
-    final role = context.read<AuthProvider>().appUser?.role;
-    return role == UserRole.instruktor || role == UserRole.administrator;
-  }
+  // Grafik miesięczny ma własne uprawnienie (osobne od płacht) — Mistrz
+  // Grafików edytuje grafik, nie mając przez to wstępu do edycji płachty dnia.
+  // Chroni też wejście do importu ze zdjęcia (GrafikPhotoImportScreen).
+  bool get _canEdit =>
+      context.read<AuthProvider>().appUser?.can(Capability.editMonthlySchedule) ?? false;
 
   int get _daysInMonth => DateTime(_month.year, _month.month + 1, 0).day;
 

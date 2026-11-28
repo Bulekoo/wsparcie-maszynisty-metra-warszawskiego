@@ -3,19 +3,19 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../data/repositories/schedule_repository.dart';
+import '../models/capability.dart';
 import '../models/line_closure.dart';
 import '../models/metro_line.dart';
 import '../models/station.dart';
-import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import '../providers/shift_provider.dart';
 import '../services/line_closure_sync_service.dart';
 
 /// Przegląd zamkniętych odcinków linii — widoczny dla każdego (żeby wszyscy
 /// wiedzieli o aktualnym rozjeździe ruchu), ale zgłaszanie/kończenie
-/// WYŁĄCZNIE dla instruktora/administratora (patrz firestore.rules) — w
-/// odróżnieniu od ograniczeń prędkości nie ma tu zgłoszeń "oczekujących" od
-/// zwykłych maszynistów.
+/// WYŁĄCZNIE z uprawnieniem "zarządzanie ruchem" ([Capability.manageTraffic],
+/// patrz firestore.rules) — w odróżnieniu od ograniczeń prędkości nie ma tu
+/// zgłoszeń "oczekujących" od pozostałych.
 class LineClosuresScreen extends StatefulWidget {
   const LineClosuresScreen({super.key});
 
@@ -61,10 +61,11 @@ class _LineClosuresScreenState extends State<LineClosuresScreen> {
     await _loadStations();
   }
 
-  bool get _canModerate {
-    final role = context.read<AuthProvider>().appUser?.role;
-    return role == UserRole.instruktor || role == UserRole.administrator;
-  }
+  // Pytamy o uprawnienie, nie o stanowisko: zamknięcie odcinka zgłasza ten,
+  // kto zarządza ruchem (np. dyspozytor, inspektor) — kto dokładnie, mówi
+  // tabela kPositionCapabilities, a reguły Firestore sprawdzają to samo.
+  bool get _canModerate =>
+      context.read<AuthProvider>().appUser?.can(Capability.manageTraffic) ?? false;
 
   Future<void> _reportClosure() async {
     final appUser = context.read<AuthProvider>().appUser;

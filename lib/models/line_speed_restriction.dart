@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../utils/station_direction.dart';
 import '../utils/szlak_code.dart';
+import 'capability.dart';
 
 enum RestrictionStatus { pending, confirmed, rejected, cleared }
 
@@ -15,11 +16,29 @@ extension RestrictionStatusCode on RestrictionStatus {
       );
 }
 
+/// Status, z jakim NOWE zgłoszenie ograniczenia wchodzi do bazy: od razu
+/// aktywne, gdy zgłaszający sam zarządza ruchem ([Capability.manageTraffic]),
+/// a w każdym innym przypadku — oczekujące na potwierdzenie.
+///
+/// Musi dawać dokładnie to, co wymuszają firestore.rules przy `create`
+/// (`confirmed` wyłącznie z `manage_traffic`, inaczej `pending`): reguły nie
+/// ufają klientowi, więc rozjazd w którąkolwiek stronę kończy się odrzuconym
+/// zapisem, a nie "trochę innym statusem". Dlatego to jedna funkcja pytająca
+/// o uprawnienie, a nie warunek na stanowisko rozsiany po ekranach.
+///
+/// Brak zalogowanego użytkownika ([access] == null) → `pending`, czyli
+/// najmniej uprawnień.
+RestrictionStatus initialRestrictionStatusFor(UserAccess? access) =>
+    (access?.can(Capability.manageTraffic) ?? false)
+        ? RestrictionStatus.confirmed
+        : RestrictionStatus.pending;
+
 /// Zgłoszone ograniczenie prędkości na szlaku — osobny byt od Incident, bo
-/// ma własny obieg zatwierdzania (instruktor/administrator: od razu
-/// aktywne; starszy maszynista/maszynista: czeka na potwierdzenie — patrz
-/// firestore.rules), własną powierzchnię wyświetlania (baner na ekranie
-/// głównym) i własne powiadomienie o zbliżaniu się (zegar punktualności).
+/// ma własny obieg zatwierdzania (zgłaszający z uprawnieniem "zarządzanie
+/// ruchem": od razu aktywne; każdy inny: czeka na potwierdzenie — patrz
+/// [initialRestrictionStatusFor] i firestore.rules), własną powierzchnię
+/// wyświetlania (baner na ekranie głównym) i własne powiadomienie o
+/// zbliżaniu się (zegar punktualności).
 class LineSpeedRestriction {
   final String id;
   final String line;
@@ -34,6 +53,12 @@ class LineSpeedRestriction {
   final String reason;
   final String reportedByUid;
   final String reportedByName;
+
+  /// Kod stanowiska zgłaszającego (StaffPosition.code) w chwili zgłoszenia.
+  /// Nazwa pola została sprzed stanowisk ("rola"), bo to klucz w Firestore —
+  /// kody maszynisty, starszego maszynisty i instruktora są te same co
+  /// dawniej, więc stare dokumenty czytają się bez zmian. Wyłącznie
+  /// informacyjne: o statusie zgłoszenia decyduje uprawnienie, nie to pole.
   final String reportedByRole;
   final RestrictionStatus status;
   final String? confirmedByUid;

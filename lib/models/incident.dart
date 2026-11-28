@@ -101,7 +101,8 @@ class Incident {
   final String? faultCode;
 
   /// Wypełnione tylko dla zgłoszeń wczytanych ze współdzielonej bazy
-  /// (widok instruktora/administratora) — nieużywane w lokalnym SQLite.
+  /// (przegląd cudzych zgłoszeń, uprawnienie reviewReports, i książki
+  /// pokładowe) — nieużywane w lokalnym SQLite.
   final String? reporterId;
   final String? reporterName;
 

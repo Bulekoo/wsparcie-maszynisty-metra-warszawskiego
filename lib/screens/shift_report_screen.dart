@@ -3,7 +3,6 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../models/shift.dart';
-import '../models/user_role.dart';
 import '../providers/auth_provider.dart';
 import 'reference_profile_promotion_screen.dart';
 import 'shift_smoothness_screen.dart';
@@ -37,7 +36,9 @@ class ShiftReportScreen extends StatelessWidget {
     final late = shift.departures.where((d) => d.deltaSeconds > 30).length;
     final early = shift.departures.where((d) => d.deltaSeconds < -30).length;
     final appUser = context.watch<AuthProvider>().appUser;
-    final isAdmin = appUser?.role == UserRole.administrator;
+    // Profil wzorcowy linii to dane konfiguracyjne aplikacji — zapisuje je
+    // administrator (flaga isAdmin), niezależnie od stanowiska.
+    final isAdmin = appUser?.isAdmin ?? false;
     final isOwnShift = appUser != null && appUser.uid == shift.uid;
 
     return Scaffold(
