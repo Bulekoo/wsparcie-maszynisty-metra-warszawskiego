@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
+import '../models/capability.dart';
 import '../models/day_type.dart';
-import '../models/user_role.dart';
+import '../models/shift.dart';
+import '../models/staff_position.dart';
 import '../providers/auth_provider.dart';
 import '../providers/checklist_provider.dart';
 import '../providers/schedule_provider.dart';
@@ -28,7 +30,7 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
   DayType _dayType = DayTypeCode.fromServiceDay(DateTime.now());
   String? _obiegNumber;
   bool _isStarting = false;
-  UserRole? _actingRole;
+  StaffPosition? _actingRole;
 
   /// Czy linia, obieg I pociąg zostały uzupełnione automatycznie z
   /// dzisiejszej płachty — tylko do pokazania informacji w UI, pola zostają
@@ -110,8 +112,8 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
           _obiegNumber = prefill.obiegNumber;
           _trainNumberController.text = prefill.trainNumber;
         }
-        // Instruktor/administrator na służbie "jako instruktor" nie wybiera
-        // obiegu ani pociągu — dla niego liczy się sama linia.
+        // Kto pełni dziś swoją funkcję (instruktor, inspektor…), a nie
+        // jedzie, nie wybiera obiegu ani pociągu — liczy się sama linia.
         if (!_isDriver || (prefill?.isComplete ?? false)) {
           _prefilledFromRoster = true;
         } else {
@@ -139,33 +141,22 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
     super.dispose();
   }
 
-  UserRole get _accountRole =>
-      context.read<AuthProvider>().appUser?.role ?? UserRole.maszynista;
+  /// Brak wczytanego konta (ekran i tak jest osiągalny tylko po
+  /// zalogowaniu) → domyślny UserAccess, czyli maszynista: ta sama bezpieczna
+  /// ścieżka z checklistą, co dawniej.
+  UserAccess get _access =>
+      context.read<AuthProvider>().appUser?.access ?? const UserAccess();
 
-  /// Instruktor bywa danego dnia maszynistą, a administrator powinien móc
-  /// przetestować obie ścieżki — dlatego dla tych kont pokazujemy wybór roli
-  /// "na dziś", zamiast sztywno trzymać się roli przypisanej do konta.
-  List<UserRole> get _selectableRoles {
-    switch (_accountRole) {
-      case UserRole.instruktor:
-        return [UserRole.instruktor, UserRole.maszynista];
-      case UserRole.administrator:
-        return [
-          UserRole.administrator,
-          UserRole.maszynista,
-          UserRole.instruktor,
-        ];
-      case UserRole.maszynista:
-      case UserRole.starszyMaszynista:
-        return const [];
-    }
-  }
+  /// „Jako kto dziś" — kto nie jeździ z urzędu, ale ma uprawnienie do jazdy
+  /// (instruktor, inspektor, mistrz płacht…), bywa danego dnia maszynistą, a
+  /// administrator aplikacji powinien móc przetestować obie ścieżki. Dlatego
+  /// takim kontom pokazujemy wybór „na dziś", zamiast sztywno trzymać się
+  /// stanowiska z konta. Reguły wyboru: [shiftRoleChoices].
+  List<StaffPosition> get _roleChoices => shiftRoleChoices(_access);
 
-  UserRole get _effectiveRole => _actingRole ?? _accountRole;
+  StaffPosition get _effectiveRole => _actingRole ?? _roleChoices.first;
 
-  bool get _isDriver =>
-      _effectiveRole == UserRole.maszynista ||
-      _effectiveRole == UserRole.starszyMaszynista;
+  bool get _isDriver => _effectiveRole.isDriver;
 
   Future<void> _onLineChanged(ScheduleProvider schedule, int? lineId) async {
     if (lineId == null) return;
@@ -191,15 +182,18 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _onRoleChanged(ScheduleProvider schedule, UserRole? role) async {
+  Future<void> _onRoleChanged(
+    ScheduleProvider schedule,
+    StaffPosition? role,
+  ) async {
     if (role == null) return;
     setState(() {
       _actingRole = role;
       _obiegNumber = null;
     });
-    // Dopiero teraz mogło się okazać, że rola "na dziś" to maszynista —
-    // trzeba doładować obiegi dla już wybranej linii, bo wcześniej (jako
-    // instruktor/administrator) nie były pobierane.
+    // Dopiero teraz mogło się okazać, że "na dziś" to maszynista — trzeba
+    // doładować obiegi dla już wybranej linii, bo wcześniej (przy służbie
+    // bez jazdy) nie były pobierane.
     if (_isDriver && _lineId != null) await schedule.selectDayType(_dayType);
     if (mounted) setState(() {});
   }
@@ -214,9 +208,9 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
 
     setState(() => _isStarting = true);
 
-    // Instruktor/administrator pełniący służbę jako instruktor/administrator
-    // (nie jako zastępstwo za maszynistę) nie jeździ pociągiem, więc
-    // checklista przed jazdą go nie dotyczy — pomijamy ekran całkiem.
+    // Kto pełni dziś swoją funkcję (instruktor, inspektor, mistrz płacht…),
+    // a nie zastępuje maszynisty, nie jeździ pociągiem, więc checklista
+    // przed jazdą go nie dotyczy — pomijamy ekran całkiem.
     Map<String, int>? checklistResult;
     if (isDriver) {
       // Zaznaczenia z poprzedniej służby, której zakończenie ominęło to
@@ -284,7 +278,7 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
   Widget build(BuildContext context) {
     final schedule = context.watch<ScheduleProvider>();
     final isDriver = _isDriver;
-    final selectableRoles = _selectableRoles;
+    final roleChoices = _roleChoices;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Rozpocznij służbę')),
@@ -339,13 +333,15 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
               ),
               const SizedBox(height: 16),
             ],
-            if (selectableRoles.isNotEmpty) ...[
-              DropdownButtonFormField<UserRole>(
+            // Jedna możliwość (stanowisko jeżdżące z urzędu) = nie ma o co
+            // pytać.
+            if (roleChoices.length > 1) ...[
+              DropdownButtonFormField<StaffPosition>(
                 decoration: const InputDecoration(
                   labelText: 'Dzisiaj pełnię funkcję',
                 ),
                 initialValue: _effectiveRole,
-                items: selectableRoles
+                items: roleChoices
                     .map(
                       (r) => DropdownMenuItem(value: r, child: Text(r.label)),
                     )

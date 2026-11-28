@@ -1,7 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../../models/shift.dart';
-import '../../models/user_role.dart';
+import '../../models/staff_position.dart';
 
 class ShiftRepository {
   // Leniwy dostęp zamiast pola inicjalizowanego w konstruktorze: odwołanie do
@@ -17,7 +17,10 @@ class ShiftRepository {
   Future<String> startShift({
     required String uid,
     required String driverName,
-    required UserRole role,
+    // „Jako kto dziś" — zapisywany jest kod stanowiska; `maszynista` i
+    // `starszy_maszynista` to jazda (po nich Cloud Function przedłuża
+    // autoryzacje), więc tych kodów nie wolno zmieniać.
+    required StaffPosition role,
     required int lineId,
     required String lineName,
     String? dayTypeCode,

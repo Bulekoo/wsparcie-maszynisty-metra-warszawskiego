@@ -5,12 +5,13 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../models/capability.dart';
 import '../models/crew_roster.dart';
 import '../models/line_closure.dart';
 import '../models/line_speed_restriction.dart';
 import '../models/machinist_authorization.dart';
 import '../models/shift.dart';
-import '../models/user_role.dart';
+import '../models/staff_position.dart';
 import '../providers/auth_provider.dart';
 import '../providers/checklist_provider.dart';
 import '../providers/directory_provider.dart';
@@ -458,14 +459,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _endShift(ShiftProvider shiftProvider) async {
     final activeLineName = shiftProvider.activeShift?.lineName;
-    // Instruktor/administrator pełniący służbę jako instruktor/administrator
-    // (nie jako zastępstwo za maszynistę) nie jeździ pociągiem, więc
-    // checklisty przed/po jeździe go nie dotyczą — pomijamy ekran całkiem,
-    // zamiast tylko chować go za przyciskiem "pomiń".
-    final shiftRole = shiftProvider.activeShift?.role;
-    final isDriverShift =
-        shiftRole == UserRole.maszynista ||
-        shiftRole == UserRole.starszyMaszynista;
+    // Kto pełnił tę służbę w swojej funkcji (instruktor, inspektor, mistrz
+    // płacht…), a nie jako maszynista, nie jeździł pociągiem, więc checklisty
+    // przed/po jeździe go nie dotyczą — pomijamy ekran całkiem, zamiast
+    // tylko chować go za przyciskiem "pomiń".
+    final isDriverShift = shiftProvider.activeShift?.isDriverShift ?? false;
 
     Map<String, int>? checklistResult;
     if (isDriverShift) {
@@ -483,12 +481,16 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     if (!mounted) return;
 
+    // Krok „wyjazdy na STP" od razu odświeża wskazanym osobom autoryzację
+    // STP (patrz _recordStpTrips) — to zapis cudzych autoryzacji, więc pytamy
+    // o to uprawnienie, a nie o stanowisko. Niezależnie od tego, jako kto
+    // pełniona była służba — tak jak dotąd u instruktora jadącego w
+    // zastępstwie.
     final appUser = context.read<AuthProvider>().appUser;
-    final isInstructorOrAdmin =
-        appUser?.role == UserRole.instruktor ||
-        appUser?.role == UserRole.administrator;
+    final canRecordStpTrips =
+        appUser?.can(Capability.manageAuthorizations) ?? false;
     String? instructorNotes;
-    if (isInstructorOrAdmin && activeLineName != null) {
+    if (canRecordStpTrips && activeLineName != null) {
       if (!mounted) return;
       instructorNotes = await _recordStpTrips(
         lineName: activeLineName,
@@ -525,7 +527,8 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  /// Tylko dla instruktora/administratora, przy zakończeniu WŁASNEJ służby —
+  /// Tylko dla osób zarządzających autoryzacjami
+  /// (Capability.manageAuthorizations), przy zakończeniu WŁASNEJ służby —
   /// wybór osób z dzisiejszej płachty (drużyny + stacje manewrowe) danej
   /// linii, które wyjeżdżały na STP. W przeciwieństwie do wolnego tekstu
   /// każdy wybór jest od razu powiązany z realnym numerem ewidencyjnym, więc
@@ -616,16 +619,18 @@ class _HomeScreenState extends State<HomeScreen> {
     final restrictionProvider = context.watch<LineSpeedRestrictionProvider>();
     final closureProvider = context.watch<LineClosureProvider>();
     final appUser = auth.appUser;
-    final canSeeReports =
-        appUser != null &&
-        (appUser.role == UserRole.instruktor ||
-            appUser.role == UserRole.administrator);
-    final isAdmin = appUser?.role == UserRole.administrator;
+    // Ekran pyta wyłącznie o UPRAWNIENIA (patrz capability.dart), nigdy o
+    // stanowisko: dyspozytor czy warsztatowiec nie prowadzi pociągu, więc nie
+    // dostaje kafelków jazdy, a to, co zostaje (sytuacja ruchowa, zamknięcia
+    // i ograniczenia, płachty i grafiki do wglądu, spis telefonów, książki
+    // pokładowe…), jest dla niego kompletnym ekranem głównym.
+    final canDrive = appUser?.can(Capability.drive) ?? false;
+    final canSeeReports = appUser?.can(Capability.reviewReports) ?? false;
+    final canManageAuthorizations =
+        appUser?.can(Capability.manageAuthorizations) ?? false;
     final canUseBreakPlanner =
-        appUser != null &&
-        (appUser.role == UserRole.instruktor ||
-            appUser.role == UserRole.administrator ||
-            appUser.canUseBreakPlanner);
+        appUser?.can(Capability.useBreakPlanner) ?? false;
+    final isAdmin = appUser?.isAdmin ?? false;
     final activeShift = shiftProvider.activeShift;
 
     return Scaffold(
@@ -688,7 +693,10 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   Text(
-                    appUser.role.label,
+                    // Stanowisko, nie „Administrator" — administrowanie
+                    // aplikacją to techniczna flaga, a nie to, kim ktoś
+                    // jest w zakładzie.
+                    appUser.position.label,
                     style: const TextStyle(fontSize: 11, color: Colors.grey),
                   ),
                 ],
@@ -716,7 +724,10 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           if (_handover != null && appUser != null)
             _buildHandoverBanner(context, appUser),
-          _buildShiftBanner(context, activeShift, shiftProvider),
+          // Służbę rozpoczyna tylko ten, kto może prowadzić pociąg; trwającą
+          // (kostka w górnym pasku) da się zakończyć zawsze — także po
+          // zmianie stanowiska w trakcie służby.
+          if (canDrive) _buildShiftBanner(context, activeShift, shiftProvider),
           if (closureProvider.activeClosures.isNotEmpty)
             _buildActiveClosuresBanner(context, closureProvider.activeClosures),
           if (restrictionProvider.activeRestrictions.isNotEmpty)
@@ -738,17 +749,18 @@ class _HomeScreenState extends State<HomeScreen> {
                 childAspectRatio: 1.1,
               ),
               children: [
-                _HomeTile(
-                  icon: Icons.access_time_filled,
-                  label: 'Zegar punktualności',
-                  color: Colors.blueAccent,
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => const PunctualityClockScreen(),
+                if (canDrive)
+                  _HomeTile(
+                    icon: Icons.access_time_filled,
+                    label: 'Zegar punktualności',
+                    color: Colors.blueAccent,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const PunctualityClockScreen(),
+                      ),
                     ),
                   ),
-                ),
                 _HomeTile(
                   icon: Icons.map,
                   label: 'Rozkłady i trasy',
@@ -825,15 +837,18 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                   ),
-                _HomeTile(
-                  icon: Icons.checklist,
-                  label: 'Checklisty',
-                  color: Colors.purpleAccent,
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const ChecklistScreen()),
+                if (canDrive)
+                  _HomeTile(
+                    icon: Icons.checklist,
+                    label: 'Checklisty',
+                    color: Colors.purpleAccent,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const ChecklistScreen(),
+                      ),
+                    ),
                   ),
-                ),
                 _HomeTile(
                   icon: Icons.contact_phone,
                   label: 'Spis telefonów',
@@ -852,18 +867,21 @@ class _HomeScreenState extends State<HomeScreen> {
                     MaterialPageRoute(builder: (_) => const RosterScreen()),
                   ),
                 ),
-                _HomeTile(
-                  icon: Icons.history_edu,
-                  label: 'Moje zmiany',
-                  color: Colors.cyan,
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const MyShiftsScreen()),
+                // Historia WŁASNYCH służb — bez uprawnienia do jazdy nie ma
+                // jak żadnej rozpocząć, więc lista byłaby zawsze pusta.
+                if (canDrive)
+                  _HomeTile(
+                    icon: Icons.history_edu,
+                    label: 'Moje zmiany',
+                    color: Colors.cyan,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const MyShiftsScreen()),
+                    ),
                   ),
-                ),
                 // Materiały do nauki są statyczne i lokalne (bundlowane w
                 // appce, bez zależności od Firestore) — dostępne też bez
-                // konta, tak jak Checklisty czy Spis telefonów.
+                // konta i dla każdego stanowiska, tak jak Spis telefonów.
                 _HomeTile(
                   icon: Icons.quiz,
                   label: 'Egzamin okresowy',
@@ -885,9 +903,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                   ),
-                // Płachty ogląda każdy zatwierdzony użytkownik (maszynista
-                // wzwyż) — edycja i tak jest ograniczona do instruktora i
-                // administratora wewnątrz DutyRosterScreen.
+                // Płachty ogląda każdy zatwierdzony użytkownik — edycja i
+                // tak jest ograniczona uprawnieniem wewnątrz DutyRosterScreen.
                 if (appUser != null)
                   _HomeTile(
                     icon: Icons.groups,
@@ -900,7 +917,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                   ),
-                if (canSeeReports)
+                if (canManageAuthorizations)
                   _HomeTile(
                     icon: Icons.verified_user,
                     label: 'Autoryzacje',
@@ -912,10 +929,12 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                   ),
-                // Podgląd WŁASNYCH autoryzacji — dla każdego zatwierdzonego
-                // konta, nie tylko instruktora/administratora (ci mają
-                // dodatkowo kafelek "Autoryzacje" do zarządzania wszystkimi).
-                if (appUser != null)
+                // Podgląd WŁASNYCH autoryzacji — dla każdego, kto prowadzi
+                // pociągi (zarządzający mają dodatkowo kafelek "Autoryzacje"
+                // do wszystkich). Autoryzacje dotyczą wyłącznie jazdy (linie,
+                // stacje, serie taboru), więc stanowiska bez niej nie mają
+                // tu czego oglądać.
+                if (canDrive)
                   _HomeTile(
                     icon: Icons.badge,
                     label: 'Moje autoryzacje',

@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maszynista_metra/models/metro_line_geometry.dart';
 import 'package:maszynista_metra/models/shift.dart';
-import 'package:maszynista_metra/models/user_role.dart';
+import 'package:maszynista_metra/models/staff_position.dart';
 import 'package:maszynista_metra/utils/driving_stats_calculator.dart';
 
 MetroLineGeometry _geometry(String line, Map<String, double> distByName) => MetroLineGeometry(
@@ -35,7 +35,7 @@ Shift _shift({
       id: id,
       uid: 'u1',
       driverName: 'Test',
-      role: UserRole.maszynista,
+      role: StaffPosition.maszynista,
       lineId: 1,
       lineName: lineName,
       trainNumber: trainNumber,

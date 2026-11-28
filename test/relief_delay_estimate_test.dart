@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maszynista_metra/data/repositories/shift_repository.dart';
 import 'package:maszynista_metra/models/shift.dart';
-import 'package:maszynista_metra/models/user_role.dart';
+import 'package:maszynista_metra/models/staff_position.dart';
 import 'package:maszynista_metra/services/relief_delay_estimate.dart';
 
 /// Repozytorium, któremu odczyt wszystkich aktywnych służb pada — tak jak w
@@ -24,7 +24,7 @@ Shift _shift(String line, List<int> deltas) => Shift(
       id: 'id-$line-${deltas.join('-')}',
       uid: 'u',
       driverName: 'X',
-      role: UserRole.maszynista,
+      role: StaffPosition.maszynista,
       lineId: 1,
       lineName: line,
       status: ShiftStatus.active,

@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 
+import 'package:maszynista_metra/models/capability.dart';
+import 'package:maszynista_metra/models/staff_position.dart';
 import 'package:maszynista_metra/providers/auth_provider.dart';
 import 'package:maszynista_metra/providers/checklist_provider.dart';
 import 'package:maszynista_metra/providers/directory_provider.dart';
@@ -34,6 +36,63 @@ Widget _wrap(AuthProvider authProvider) {
   );
 }
 
+/// Zalogowane konto z dokumentem `users/{uid}` o podanej treści — tą samą
+/// drogą, którą aplikacja wczytuje prawdziwe konto (AuthService).
+Future<AuthProvider> _signedInWithUserDoc(Map<String, dynamic> userDoc) async {
+  final mockUser = MockUser(uid: 'test-uid', email: 'konto@example.com');
+  final firestore = FakeFirebaseFirestore();
+  await firestore.collection('users').doc(mockUser.uid).set({'email': mockUser.email, ...userDoc});
+  return AuthProvider(
+    authService: AuthService(
+      auth: MockFirebaseAuth(signedIn: true, mockUser: mockUser),
+      firestore: firestore,
+    ),
+  );
+}
+
+/// Konto o danym stanowisku/uprawnieniach. Dokument powstaje z
+/// [UserAccess.toUserData], czyli zawiera też dawne pole `role` (zgrubny
+/// „poziom" dla starszych wersji) — mistrz płacht ma tam `instruktor`. Jeśli
+/// ekran główny zapytałby o dawną rolę zamiast o uprawnienie, testy niżej
+/// to wyłapią.
+Future<AuthProvider> _signedIn(UserAccess access) => _signedInWithUserDoc(access.toUserData());
+
+/// Ekran tak wysoki, żeby siatka zbudowała WSZYSTKIE kafelki naraz — GridView
+/// buduje leniwie, więc przy domyślnych 800×600 „nie znaleziono kafelka"
+/// znaczyłoby tylko tyle, że jest poniżej krawędzi ekranu.
+Future<void> _pumpHome(WidgetTester tester, AuthProvider authProvider) async {
+  tester.view.physicalSize = const Size(1000, 3000);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(_wrap(authProvider));
+  await tester.pumpAndSettle();
+}
+
+Set<String> _tileLabels(WidgetTester tester) => tester
+    .widgetList<Text>(find.descendant(of: find.byType(GridView), matching: find.byType(Text)))
+    .map((t) => t.data!)
+    .toSet();
+
+// Kafelki pogrupowane tak, jak ekran główny je bramkuje.
+const _dlaKazdego = {
+  'Rozkłady i trasy',
+  'Sytuacja ruchowa',
+  'Zgłoś usterkę',
+  'Ograniczenia na linii',
+  'Zamknięcia odcinków',
+  'Geometria linii',
+  'Książki pokładowe',
+  'Spis telefonów',
+  'Grafiki',
+  'Egzamin okresowy',
+  'Płachty',
+};
+const _jazda = {'Zegar punktualności', 'Checklisty', 'Moje zmiany', 'Moje autoryzacje'};
+const _zgloszenia = {'Zgłoszenia maszynistów'};
+const _autoryzacje = {'Autoryzacje'};
+const _generatorPrzerw = {'Generator przerw'};
+const _administrator = {'Przerwy', 'Panel administratora'};
+
 void main() {
   testWidgets('Niezalogowany użytkownik widzi ekran logowania', (tester) async {
     final authProvider = AuthProvider(
@@ -51,97 +110,138 @@ void main() {
     expect(find.text('Hasło'), findsOneWidget);
   });
 
-  testWidgets('Zalogowany maszynista widzi ekran główny z kafelkami', (tester) async {
-    final mockUser = MockUser(uid: 'test-uid', email: 'maszynista@example.com');
-    final firestore = FakeFirebaseFirestore();
-    await firestore.collection('users').doc('test-uid').set({
-      'email': mockUser.email,
-      'role': 'maszynista',
+  group('konta sprzed stanowisk (dokument tylko z dawnym polem role)', () {
+    testWidgets('Zalogowany maszynista widzi ekran główny z kafelkami', (tester) async {
+      final authProvider = await _signedInWithUserDoc({'role': 'maszynista'});
+
+      await tester.pumpWidget(_wrap(authProvider));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Zegar punktualności'), findsOneWidget);
+      expect(find.text('Rozkłady i trasy'), findsOneWidget);
+      expect(find.text('Sytuacja ruchowa'), findsOneWidget);
+      expect(find.text('Zgłoś usterkę'), findsOneWidget);
+      // Kafelek jest niżej w przewijalnej siatce.
+      await tester.scrollUntilVisible(
+        find.text('Checklisty'),
+        200,
+        scrollable: find.byType(Scrollable),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Checklisty'), findsOneWidget);
     });
 
-    final authProvider = AuthProvider(
-      authService: AuthService(
-        auth: MockFirebaseAuth(signedIn: true, mockUser: mockUser),
-        firestore: firestore,
-      ),
-    );
+    testWidgets('dawny maszynista ma dokładnie to, co miał: jazdę, bez zgłoszeń i generatora przerw', (tester) async {
+      await _pumpHome(tester, await _signedInWithUserDoc({'role': 'maszynista'}));
 
-    await tester.pumpWidget(_wrap(authProvider));
-    await tester.pumpAndSettle();
+      expect(_tileLabels(tester), {..._dlaKazdego, ..._jazda});
+      expect(find.text('Rozpocznij służbę'), findsOneWidget);
+    });
 
-    expect(find.text('Zegar punktualności'), findsOneWidget);
-    expect(find.text('Rozkłady i trasy'), findsOneWidget);
-    expect(find.text('Sytuacja ruchowa'), findsOneWidget);
-    expect(find.text('Zgłoś usterkę'), findsOneWidget);
-    // Kafelek jest niżej w przewijalnej siatce.
-    await tester.scrollUntilVisible(
-      find.text('Checklisty'),
-      200,
-      scrollable: find.byType(Scrollable),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Checklisty'), findsOneWidget);
-    // Maszynista nie widzi zakładki zgłoszeń instruktorskich.
-    expect(find.text('Zgłoszenia maszynistów'), findsNothing);
-    // Ani generatora przerw, dopóki administrator mu go indywidualnie nie włączy.
-    expect(find.text('Generator przerw'), findsNothing);
+    testWidgets('Maszynista z canUseBreakPlanner widzi Generator przerw mimo zwykłej roli', (tester) async {
+      await _pumpHome(tester, await _signedInWithUserDoc({'role': 'maszynista', 'canUseBreakPlanner': true}));
+
+      expect(_tileLabels(tester), {..._dlaKazdego, ..._jazda, ..._generatorPrzerw});
+    });
+
+    testWidgets('dawny instruktor nie traci niczego: zgłoszenia, autoryzacje, generator przerw', (tester) async {
+      await _pumpHome(tester, await _signedInWithUserDoc({'role': 'instruktor'}));
+
+      expect(_tileLabels(tester), {..._dlaKazdego, ..._jazda, ..._zgloszenia, ..._autoryzacje, ..._generatorPrzerw});
+      expect(find.text('Rozpocznij służbę'), findsOneWidget);
+    });
+
+    testWidgets('dawny administrator nie traci niczego i dalej ma panel administratora', (tester) async {
+      await _pumpHome(tester, await _signedInWithUserDoc({'role': 'administrator'}));
+
+      expect(_tileLabels(tester), {
+        ..._dlaKazdego,
+        ..._jazda,
+        ..._zgloszenia,
+        ..._autoryzacje,
+        ..._generatorPrzerw,
+        ..._administrator,
+      });
+      expect(find.text('Rozpocznij służbę'), findsOneWidget);
+    });
   });
 
-  testWidgets('Maszynista z canUseBreakPlanner widzi Generator przerw mimo zwykłej roli', (tester) async {
-    final mockUser = MockUser(uid: 'flagged-uid', email: 'wybrany@example.com');
-    final firestore = FakeFirebaseFirestore();
-    await firestore.collection('users').doc('flagged-uid').set({
-      'email': mockUser.email,
-      'role': 'maszynista',
-      'canUseBreakPlanner': true,
+  group('kafelki ekranu głównego wg uprawnień stanowiska', () {
+    testWidgets('maszynista: jazda i to, co dla każdego', (tester) async {
+      await _pumpHome(tester, await _signedIn(const UserAccess(position: StaffPosition.maszynista)));
+
+      expect(_tileLabels(tester), {..._dlaKazdego, ..._jazda});
+      expect(find.text('Rozpocznij służbę'), findsOneWidget);
+      expect(find.text('Maszynista'), findsOneWidget);
     });
 
-    final authProvider = AuthProvider(
-      authService: AuthService(
-        auth: MockFirebaseAuth(signedIn: true, mockUser: mockUser),
-        firestore: firestore,
-      ),
-    );
+    testWidgets('instruktor: dodatkowo zgłoszenia, autoryzacje i generator przerw', (tester) async {
+      await _pumpHome(tester, await _signedIn(const UserAccess(position: StaffPosition.instruktor)));
 
-    await tester.pumpWidget(_wrap(authProvider));
-    await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      find.text('Generator przerw'),
-      200,
-      scrollable: find.byType(Scrollable),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.text('Generator przerw'), findsOneWidget);
-  });
-
-  testWidgets('Zalogowany instruktor widzi dodatkowy kafelek zgłoszeń', (tester) async {
-    final mockUser = MockUser(uid: 'instr-uid', email: 'instruktor@example.com');
-    final firestore = FakeFirebaseFirestore();
-    await firestore.collection('users').doc('instr-uid').set({
-      'email': mockUser.email,
-      'role': 'instruktor',
+      expect(_tileLabels(tester), {..._dlaKazdego, ..._jazda, ..._zgloszenia, ..._autoryzacje, ..._generatorPrzerw});
+      expect(find.text('Rozpocznij służbę'), findsOneWidget);
     });
 
-    final authProvider = AuthProvider(
-      authService: AuthService(
-        auth: MockFirebaseAuth(signedIn: true, mockUser: mockUser),
-        firestore: firestore,
-      ),
-    );
+    testWidgets('mistrz płacht: jazda i generator przerw, ale bez zgłoszeń i cudzych autoryzacji', (tester) async {
+      // Dawne pole `role` ma u niego wartość `instruktor` (zgodność ze
+      // starszymi wersjami) — a mimo to nie może dostać kafelków instruktora.
+      await _pumpHome(tester, await _signedIn(const UserAccess(position: StaffPosition.mistrzPlacht)));
 
-    await tester.pumpWidget(_wrap(authProvider));
-    await tester.pumpAndSettle();
-    // Kafelek jest niżej w przewijalnej siatce.
-    await tester.scrollUntilVisible(
-      find.text('Zgłoszenia maszynistów'),
-      200,
-      scrollable: find.byType(Scrollable),
-    );
-    await tester.pumpAndSettle();
+      expect(_tileLabels(tester), {..._dlaKazdego, ..._jazda, ..._generatorPrzerw});
+      expect(find.text('Rozpocznij służbę'), findsOneWidget);
+      expect(find.text('Mistrz Płacht'), findsOneWidget);
+    });
 
-    expect(find.text('Zgłoszenia maszynistów'), findsOneWidget);
-    // Instruktor ma dostęp do generatora przerw zawsze, bez osobnej flagi.
-    expect(find.text('Generator przerw'), findsOneWidget);
+    testWidgets('inspektor: zgłoszenia tak, zarządzanie autoryzacjami nie', (tester) async {
+      await _pumpHome(tester, await _signedIn(const UserAccess(position: StaffPosition.inspektor)));
+
+      expect(_tileLabels(tester), {..._dlaKazdego, ..._jazda, ..._zgloszenia});
+    });
+
+    testWidgets('dyspozytor metra: sensowny ekran bez kafelków jazdy i bez rozpoczynania służby', (tester) async {
+      await _pumpHome(tester, await _signedIn(const UserAccess(position: StaffPosition.dyspozytorMetra)));
+
+      expect(_tileLabels(tester), _dlaKazdego);
+      expect(find.text('Rozpocznij służbę'), findsNothing);
+      expect(find.text('Dyspozytor Metra'), findsOneWidget);
+    });
+
+    testWidgets('warsztatowiec: sensowny ekran bez kafelków jazdy i bez rozpoczynania służby', (tester) async {
+      await _pumpHome(tester, await _signedIn(const UserAccess(position: StaffPosition.warsztatowiec)));
+
+      expect(_tileLabels(tester), _dlaKazdego);
+      expect(_tileLabels(tester), containsAll(['Książki pokładowe', 'Sytuacja ruchowa', 'Płachty', 'Spis telefonów']));
+      expect(find.text('Rozpocznij służbę'), findsNothing);
+    });
+
+    testWidgets('administrator aplikacji: wszystko, niezależnie od stanowiska', (tester) async {
+      await _pumpHome(
+        tester,
+        await _signedIn(const UserAccess(position: StaffPosition.warsztatowiec, isAdmin: true)),
+      );
+
+      expect(_tileLabels(tester), {
+        ..._dlaKazdego,
+        ..._jazda,
+        ..._zgloszenia,
+        ..._autoryzacje,
+        ..._generatorPrzerw,
+        ..._administrator,
+      });
+      expect(find.text('Rozpocznij służbę'), findsOneWidget);
+      // W nagłówku stanowisko — „administrator" to flaga, nie stanowisko.
+      expect(find.text('Warsztatowiec'), findsOneWidget);
+    });
+
+    testWidgets('uprawnienie nadane indywidualnie dokłada kafelek ponad stanowisko', (tester) async {
+      await _pumpHome(
+        tester,
+        await _signedIn(
+          const UserAccess(position: StaffPosition.dyspozytorMetra, extra: {Capability.useBreakPlanner}),
+        ),
+      );
+
+      expect(_tileLabels(tester), {..._dlaKazdego, ..._generatorPrzerw});
+    });
   });
 }

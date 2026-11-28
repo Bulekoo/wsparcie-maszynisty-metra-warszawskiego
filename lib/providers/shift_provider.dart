@@ -9,7 +9,7 @@ import '../data/repositories/shift_repository.dart';
 import '../models/crew_roster.dart';
 import '../models/incident.dart';
 import '../models/shift.dart';
-import '../models/user_role.dart';
+import '../models/staff_position.dart';
 import '../services/crew_roster_sync_service.dart';
 import '../services/motion_permission_service.dart';
 import '../services/motion_settings_service.dart';
@@ -111,7 +111,7 @@ class ShiftProvider extends ChangeNotifier {
   Future<bool> startShift({
     required String uid,
     required String driverName,
-    required UserRole role,
+    required StaffPosition role,
     required int lineId,
     required String lineName,
     String? dayTypeCode,
