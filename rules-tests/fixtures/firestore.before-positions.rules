@@ -1,0 +1,275 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAdmin() {
+      return request.auth != null &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'administrator';
+    }
+
+    function isInstruktorOrAdmin() {
+      return request.auth != null &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['instruktor', 'administrator'];
+    }
+
+    // Grant "generator przerw" dla maszynisty (patrz home_screen /
+    // AdminService.updateUser) — nadaje go wyłącznie administrator, sam
+    // użytkownik nie może go sobie nadać (patrz reguła update w /users).
+    function canUseBreakPlanner() {
+      return request.auth != null &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('canUseBreakPlanner', false) == true;
+    }
+
+    // Konta sprzed wprowadzenia flagi `approved` (bez tego pola w dokumencie)
+    // są traktowane jako już zatwierdzone — patrz AuthService.
+    function isApproved() {
+      return request.auth != null &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('approved', true) == true;
+    }
+
+    // Profil użytkownika: samodzielna rejestracja jest wyłączona — konta
+    // zakłada wyłącznie administrator (patrz AccountProvisioningService), od
+    // razu zatwierdzone, z wymuszoną zmianą hasła tymczasowego. Tożsamość
+    // (imię, nazwisko, numer służbowy, numer maszynisty) pochodzi ze spisu
+    // telefonów i zmienia ją tylko administrator — sam użytkownik może
+    // edytować wyłącznie numer telefonu, dodatkowy kontakt i stację
+    // macierzystą (patrz AuthService.updateProfile), nie może zmienić sobie
+    // roli ani samodzielnie się zatwierdzić.
+    match /users/{userId} {
+      allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
+      // Instruktor musi móc przejrzeć listę kont, żeby wybrać komu nadać
+      // autoryzację (patrz AuthorizationsScreen) — samego zapisu poza
+      // `authorizations` mu to nie daje, patrz reguła update poniżej.
+      allow list: if isInstruktorOrAdmin();
+      allow create: if isAdmin();
+      allow update: if request.auth != null
+                    && (
+                      // Właściciel konta zmienia WYŁĄCZNIE pola z tej listy
+                      // (patrz AuthService: updateProfile, clearMustChangePassword,
+                      // addRecoveryEmail). Biała lista zamiast "przypinania"
+                      // pól zakazanych: każde pole dodane w przyszłości
+                      // (stanowisko, isAdmin, nadane uprawnienia…) jest
+                      // domyślnie NIE do ruszenia przez samego użytkownika.
+                      // Przy liście zakazów wystarczyło zapomnieć o jednym
+                      // nowym polu, żeby dało się je sobie nadać — tak było
+                      // z grantem generatora przerw.
+                      (request.auth.uid == userId
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'phoneNumber', 'secondaryPhone', 'homeStationLine', 'homeStationCode',
+                          'mustChangePassword', 'recoveryEmail'
+                        ]))
+                      || isAdmin()
+                      // Instruktor może edytować cudze konto tylko po to, by
+                      // nadać/zmienić autoryzacje (patrz
+                      // AdminService.updateAuthorizations) — żadne inne pole.
+                      || (isInstruktorOrAdmin()
+                          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['authorizations']))
+                    );
+      allow delete: if isAdmin();
+    }
+
+    // Mapowanie "numer służbowy -> aktualny e-mail logowania" dla kont
+    // zakładanych przez administratora (patrz AccountProvisioningService).
+    // Musi być czytelne BEZ zalogowania — ekran logowania odczytuje je, żeby
+    // zamienić wpisany numer służbowy na e-mail do Firebase Auth, zanim
+    // użytkownik jeszcze się zaloguje. Nie ma tu nic wrażliwego poza samym
+    // adresem e-mail powiązanym z numerem służbowym. Zapisuje właściciel
+    // konta (np. po dodaniu prawdziwego maila) albo administrator.
+    match /login_lookup/{serviceNumber} {
+      // WYŁĄCZNIE `get` (pojedynczy dokument po znanym numerze służbowym), a
+      // NIE `read` — `read` obejmuje też `list`, co pozwalało komukolwiek w
+      // internecie, bez logowania, wylistować całą kolekcję i pobrać komplet
+      // par "numer służbowy -> e-mail + uid" całej załogi. Ekran logowania
+      // robi tylko .doc(numer).get() (patrz resolveLoginIdentifier), więc
+      // listowanie nie było do niczego potrzebne.
+      allow get: if true;
+      allow create: if isAdmin();
+      allow update: if request.auth != null &&
+        (resource.data.uid == request.auth.uid || isAdmin());
+      allow delete: if isAdmin();
+    }
+
+    // Wspólny spis telefonów (jeden dokument z listą kontaktów). Czytają
+    // wszyscy zalogowani; nadpisuje wyłącznie administrator (wgrywając nowy
+    // plik w panelu admina).
+    match /directory/{docId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+
+    // Grafiki służb (zdjęcia/pliki). Czytają wszyscy zatwierdzeni; dodawać
+    // i usuwać może wyłącznie administrator.
+    match /rosters/{docId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+
+    // Zmiany (służby) maszynistów i instruktorów wraz z raportem po
+    // zakończeniu. Właściciel odczytuje i tworzy/aktualizuje tylko swoje
+    // zmiany; instruktor/administrator odczytują zmiany wszystkich (np.
+    // przefiltrowane po linii w zapytaniu), żeby zobaczyć raporty maszynistów.
+    // Konto z grantem generatora przerw też czyta wszystkie — generator
+    // szacuje opóźnienie linii z aktywnych służb (patrz
+    // estimateLineDelayMinutes); bez tego maszynista z grantem dostawał
+    // permission-denied.
+    match /shifts/{shiftId} {
+      allow read: if request.auth != null &&
+        (resource.data.uid == request.auth.uid || isInstruktorOrAdmin() || canUseBreakPlanner());
+      allow create: if isApproved() && request.resource.data.uid == request.auth.uid;
+      // Właściciel kończy tylko WŁASNĄ, już istniejącą zmianę i tylko pola
+      // zapisywane przez ShiftRepository.endShift — reszta (uid, linia,
+      // obieg...) ma zostać nienaruszona, żeby nie dało się retroaktywnie
+      // podmienić właściciela/parametrów już utworzonej zmiany.
+      allow update: if request.auth != null
+                    && resource.data.uid == request.auth.uid
+                    && request.resource.data.uid == resource.data.uid
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                         'status', 'endedAt', 'departures', 'incidents',
+                         'postChecklistDone', 'postChecklistTotal', 'instructorNotes'
+                       ]);
+    }
+
+    // Zsynchronizowany (rzadszy) wyciąg z lokalnych danych płynności jazdy —
+    // patrz ShiftMotionSampleSyncService. Ten sam wzorzec dostępu co /shifts:
+    // właściciel czyta/zapisuje swoje, instruktor/administrator czytają
+    // każdej służby, żeby móc podejrzeć wykres.
+    match /shift_motion_samples/{shiftId} {
+      allow read: if request.auth != null &&
+        (resource.data.uid == request.auth.uid || isInstruktorOrAdmin());
+      allow create, update: if isApproved() && request.resource.data.uid == request.auth.uid;
+    }
+
+    // Potwierdzenia odjazdu współdzielone między maszynistami — zasilają
+    // widok "Sytuacja ruchowa". Dokument ma deterministyczne id (patrz
+    // RunConfirmation.docId), więc kolejne potwierdzenie tego samego
+    // przystanku po prostu nadpisuje poprzednie; czyta każdy zatwierdzony
+    // użytkownik, zapisuje tylko we własnym imieniu. Kasować (np. przycisk
+    // "Resetuj sytuację ruchową" na danej linii) może tylko administrator.
+    match /run_confirmations/{docId} {
+      allow read: if isApproved();
+      allow create, update: if isApproved() && request.resource.data.reporterId == request.auth.uid;
+      allow delete: if isAdmin();
+    }
+
+    // Log zdarzeń auto-wykrycia odjazdu (akcelerometr/BLE), wyłącznie do
+    // wglądu administratora (kafelek monitoringu, patrz
+    // MotionDetectionEventSyncService) — nie zasila "Sytuacji ruchowej", od
+    // tego jest run_confirmations. Zapisuje/koryguje tylko własne zgłoszenia;
+    // update ograniczony do pól korekty, żeby nie dało się retroaktywnie
+    // podmienić danych historycznego wykrycia.
+    match /motion_detection_events/{docId} {
+      allow read: if isApproved();
+      allow create: if isApproved() && request.resource.data.reporterId == request.auth.uid;
+      allow update: if isApproved()
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['wasLaterCorrected', 'correctedAt']);
+      allow delete: if isAdmin();
+    }
+
+    // Rejestr "stacja+tor -> nadajnik BLE" (patrz BeaconRegistrySyncService)
+    // — czyta każdy zatwierdzony użytkownik (potrzebne w czasie jazdy do
+    // wykrywania odjazdu), zapisuje wyłącznie administrator: błędne
+    // mapowanie cicho psuje bezpieczeństwo automatyki, a to jednorazowa
+    // czynność administratora obchodzącego stacje osobiście.
+    match /beacon_registry/{docId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+
+    // Profile wzorcowe odcinków (patrz LineReferenceProfileSyncService) —
+    // czyta każdy zatwierdzony użytkownik (3. metoda auto-wykrywania w
+    // czasie jazdy), zapisuje wyłącznie administrator: to on faktycznie
+    // jeździ i nagrywa przejazdy referencyjne (instruktor nadzoruje z
+    // pokoju, nie prowadzi składu).
+    match /line_reference_profiles/{docId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+
+    // Ręczne zamiany kolejności dwóch kursów na "Sytuacji ruchowej" (np. gdy
+    // uszkodzony skład zostaje wyprzedzony na stacji końcowej) — czyta każdy
+    // zatwierdzony użytkownik, ale zapisuje/kasuje wyłącznie instruktor lub
+    // administrator (w rzeczywistości robi to dyspozytor, który nie ma
+    // dostępu do aplikacji).
+    match /train_order_swaps/{docId} {
+      allow read: if isApproved();
+      allow write: if isInstruktorOrAdmin();
+    }
+
+    // Płachty (dzienny podział drużyn i stacji manewrowych) — czyta każdy
+    // zatwierdzony użytkownik (np. maszynista sprawdzający swoją drużynę),
+    // edytuje wyłącznie instruktor/administrator.
+    match /crew_rosters/{docId} {
+      allow read: if isApproved();
+      allow write: if isInstruktorOrAdmin();
+    }
+
+    match /relief_rosters/{docId} {
+      allow read: if isApproved();
+      allow write: if isInstruktorOrAdmin();
+    }
+
+    // Grafik miesięczny (testowa tabelaryczna wersja obok grafików-zdjęć w
+    // `rosters`) — te same zasady dostępu co płachta dnia.
+    match /monthly_schedules/{docId} {
+      allow read: if isApproved();
+      allow write: if isInstruktorOrAdmin();
+    }
+
+    // Globalne ustawienia aplikacji (np. po ilu dniach przed wygaśnięciem
+    // autoryzacji ostrzegać maszynistę) — czyta każdy zatwierdzony
+    // użytkownik, zapisuje wyłącznie administrator (patrz
+    // AppSettingsService).
+    match /settings/{docId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+
+    // Współdzielona kopia zgłoszeń usterek/incydentów (lokalny SQLite
+    // pozostaje źródłem prawdy na urządzeniu, to tylko synchronizacja).
+    // Zapisuje każdy tylko we własnym imieniu. Odczyt/listowanie jest
+    // otwarte dla każdego zatwierdzonego użytkownika (nie tylko
+    // instruktora/administratora) — zgłoszenia usterek taboru muszą być
+    // widoczne dla KAŻDEGO maszynisty, który później dostanie ten sam skład
+    // (patrz "książka pokładowa", RollingStockLogbooksScreen) — to
+    // współdzielony dziennik bezpieczeństwa, nie prywatna historia.
+    match /incidents/{incidentId} {
+      allow create: if isApproved() && request.resource.data.reporterId == request.auth.uid;
+      allow read, list: if isApproved();
+      allow update, delete: if isInstruktorOrAdmin()
+                            || (isApproved() && resource.data.reporterId == request.auth.uid);
+    }
+
+    // Zgłoszenia ograniczeń prędkości na szlaku. Czyta każdy zatwierdzony
+    // użytkownik (żeby zgłaszający widział status własnego zgłoszenia, a
+    // maszyniści zbliżający się do odcinka dostali powiadomienie).
+    // Zgłoszenie instruktora/administratora trafia od razu jako
+    // 'confirmed' (aktywne); zgłoszenie kogokolwiek innego musi wejść jako
+    // 'pending' — status NIE jest zaufany po stronie klienta, tylko
+    // wymuszony tu wg PRAWDZIWEJ roli z dokumentu użytkownika. Potwierdzać/
+    // odrzucać/kończyć (update) może wyłącznie instruktor/administrator.
+    match /line_speed_restrictions/{docId} {
+      allow read: if isApproved();
+      allow create: if isApproved()
+                    && request.resource.data.reportedByUid == request.auth.uid
+                    && (
+                         (isInstruktorOrAdmin() && request.resource.data.status == 'confirmed')
+                         || (!isInstruktorOrAdmin() && request.resource.data.status == 'pending')
+                       );
+      allow update: if isInstruktorOrAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Zamknięty odcinek linii (np. wypadek z pasażerem dzielący ruch na dwie
+    // pętle) — w odróżnieniu od line_speed_restrictions zgłasza WYŁĄCZNIE
+    // instruktor/administrator, bez stanu "pending" dla innych ról.
+    match /line_closures/{docId} {
+      allow read: if isApproved();
+      allow create: if isApproved()
+                    && isInstruktorOrAdmin()
+                    && request.resource.data.createdByUid == request.auth.uid
+                    && request.resource.data.status == 'active';
+      allow update: if isInstruktorOrAdmin();
+      allow delete: if isAdmin();
+    }
+  }
+}

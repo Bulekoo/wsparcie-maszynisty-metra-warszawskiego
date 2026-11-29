@@ -10,16 +10,27 @@ service firebase.storage {
     // plików i tak są nie do odgadnięcia bez dokumentu w kolekcji
     // "rosters", której odczyt jest już ograniczony w firestore.rules.
     //
-    // ZAPIS/KASOWANIE: wyłącznie administrator, sprawdzany po roli w
-    // Firestore. Wcześniej wystarczało samo zalogowanie, co znaczyło, że
-    // dowolny maszynista mógł nadpisać albo SKASOWAĆ cudze pliki grafików —
-    // dokument w Firestore bronił tylko tego, co widać w aplikacji, nie
-    // samych plików w Storage. Tu koszt odczytu Firestore jest bez
-    // znaczenia: grafiki wgrywa/kasuje administrator, kilka razy w miesiącu.
+    // ZAPIS/KASOWANIE: wyłącznie administrator aplikacji, sprawdzany w
+    // dokumencie użytkownika w Firestore. Wcześniej wystarczało samo
+    // zalogowanie, co znaczyło, że dowolny maszynista mógł nadpisać albo
+    // SKASOWAĆ cudze pliki grafików — dokument w Firestore bronił tylko
+    // tego, co widać w aplikacji, nie samych plików w Storage. Tu koszt
+    // odczytu Firestore jest bez znaczenia: grafiki wgrywa/kasuje
+    // administrator, kilka razy w miesiącu.
+    //
+    // Administrator = flaga `isAdmin` LUB dawne `role == 'administrator'`
+    // (konta sprzed stanowisk nie mają pola `isAdmin`) — ten sam warunek co
+    // isAdmin() w firestore.rules i isAdminFromUserData w Darcie.
+    // `.get(pole, domyślna)`, bo brak pola nie może rzucać błędu: nowe
+    // konto może nie mieć `role`, a stare nie ma `isAdmin`.
+    function isAppAdmin() {
+      let data = firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+      return data.get('isAdmin', false) == true || data.get('role', '') == 'administrator';
+    }
+
     match /rosters/{allPaths=**} {
       allow read: if request.auth != null;
-      allow write: if request.auth != null
-                   && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'administrator';
+      allow write: if request.auth != null && isAppAdmin();
     }
   }
 }

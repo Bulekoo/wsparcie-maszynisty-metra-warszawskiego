@@ -49,3 +49,6 @@ app.*.map.json
 
 # Cloud Functions
 functions/node_modules/
+
+# Testy reguł Firestore/Storage na emulatorze
+rules-tests/node_modules/

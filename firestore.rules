@@ -2,22 +2,85 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    // ── Kto to jest i co mu wolno ─────────────────────────────────────────
+    // Odpowiednik UserAccess z lib/models/capability.dart. Semantyka ma być
+    // IDENTYCZNA z Dartem — inaczej aplikacja pokaże przycisk, a zapis
+    // odbije się od reguł (albo odwrotnie: reguły przepuszczą coś, czego
+    // aplikacja nie pokazuje). Reguły pytają wyłącznie o UPRAWNIENIE
+    // (can('kod')) albo o administratora aplikacji (isAdmin()), nigdy o
+    // stanowisko: kto co może, zapisane jest w jednej tabeli poniżej.
+
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    // Administrator aplikacji to techniczna flaga `isAdmin`, niezależna od
+    // stanowiska. Dawne `role == 'administrator'` nadal się liczy — konta
+    // sprzed stanowisk nie mają pola `isAdmin`, a dokumentów nie migrujemy.
+    // `.get(pole, domyślna)` zamiast `.pole`: brak pola nie może rzucać
+    // błędu, bo błąd w regule to odmowa.
+    function isAdminData(data) {
+      return data.get('isAdmin', false) == true || data.get('role', '') == 'administrator';
+    }
+
     function isAdmin() {
-      return request.auth != null &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'administrator';
+      return request.auth != null && isAdminData(userData());
     }
 
-    function isInstruktorOrAdmin() {
-      return request.auth != null &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['instruktor', 'administrator'];
+    // Tabela "stanowisko -> uprawnienia" — kopia kPositionCapabilities.
+    // Test test/position_capabilities_rules_test.dart pada, gdy ten blok
+    // rozjedzie się z Dartem, i wypisuje gotowy tekst do wklejenia.
+    // BEGIN position-capabilities (wygenerowane z lib/models/capability.dart — nie edytuj ręcznie)
+    function positionCapabilities() {
+      return {
+        'kierownik': ['drive', 'edit_duty_roster', 'edit_monthly_schedule', 'use_break_planner', 'manage_traffic', 'review_reports', 'manage_authorizations', 'manage_rolling_stock'],
+        'zastepca_kierownika': ['drive', 'edit_duty_roster', 'edit_monthly_schedule', 'use_break_planner', 'manage_traffic', 'review_reports', 'manage_authorizations', 'manage_rolling_stock'],
+        'mistrz_placht': ['drive', 'edit_duty_roster', 'use_break_planner'],
+        'mistrz_grafikow': ['drive', 'edit_monthly_schedule'],
+        'inspektor': ['drive', 'manage_traffic', 'review_reports'],
+        'instruktor': ['drive', 'edit_duty_roster', 'edit_monthly_schedule', 'use_break_planner', 'manage_traffic', 'review_reports', 'manage_authorizations', 'manage_rolling_stock'],
+        'starszy_maszynista': ['drive'],
+        'maszynista': ['drive'],
+        'dyspozytor_metra': ['manage_traffic'],
+        'dyspozytor_elektrowozowni': ['manage_rolling_stock'],
+        'mistrz_warsztatu': ['manage_rolling_stock'],
+        'warsztatowiec': ['manage_rolling_stock']
+      };
+    }
+    // END position-capabilities
+
+    // Stanowisko jak w positionFromUserData: pole `position`, jeśli zawiera
+    // znany kod; inaczej dawne pole `role` (kody maszynista /
+    // starszy_maszynista / instruktor są wspólne dla obu pól); inaczej
+    // 'maszynista' — najmniej uprawnień. Dawna rola 'administrator' nie jest
+    // stanowiskiem, więc też kończy jako 'maszynista' (uprawnień to nie
+    // zmienia, administrator i tak może wszystko).
+    function positionOf(data, table) {
+      let explicit = data.get('position', '');
+      let legacy = data.get('role', '');
+      return (explicit is string && explicit in table)
+        ? explicit
+        : ((legacy is string && legacy in table) ? legacy : 'maszynista');
     }
 
-    // Grant "generator przerw" dla maszynisty (patrz home_screen /
-    // AdminService.updateUser) — nadaje go wyłącznie administrator, sam
-    // użytkownik nie może go sobie nadać (patrz reguła update w /users).
-    function canUseBreakPlanner() {
-      return request.auth != null &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('canUseBreakPlanner', false) == true;
+    // Skąd uprawnienie (jak UserAccess.can): administrator ma wszystkie;
+    // poza tym ze stanowiska, z indywidualnego nadania (`extraCapabilities`)
+    // albo z dawnych przełączników sprzed stanowisk (`canUseBreakPlanner`,
+    // `isBetaTester`), które starsze wersje aplikacji nadal zapisują.
+    // Wszystkie te pola zmienia wyłącznie administrator — patrz biała lista
+    // w regule update /users.
+    function hasCapability(data, cap) {
+      let table = positionCapabilities();
+      let extra = data.get('extraCapabilities', []);
+      return isAdminData(data)
+        || cap in table[positionOf(data, table)]
+        || (extra is list && cap in extra)
+        || (cap == 'use_break_planner' && data.get('canUseBreakPlanner', false) == true)
+        || (cap == 'experimental' && data.get('isBetaTester', false) == true);
+    }
+
+    function can(cap) {
+      return request.auth != null && hasCapability(userData(), cap);
     }
 
     // Konta sprzed wprowadzenia flagi `approved` (bez tego pola w dokumencie)
@@ -34,13 +97,23 @@ service cloud.firestore {
     // telefonów i zmienia ją tylko administrator — sam użytkownik może
     // edytować wyłącznie numer telefonu, dodatkowy kontakt i stację
     // macierzystą (patrz AuthService.updateProfile), nie może zmienić sobie
-    // roli ani samodzielnie się zatwierdzić.
+    // stanowiska, nadać sobie uprawnień ani samodzielnie się zatwierdzić.
     match /users/{userId} {
+      function keepsOwnAdminAccess() {
+        return isAdminData(request.resource.data)
+          && request.resource.data.get('approved', true) == true;
+      }
+
       allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
-      // Instruktor musi móc przejrzeć listę kont, żeby wybrać komu nadać
-      // autoryzację (patrz AuthorizationsScreen) — samego zapisu poza
+      // Kto nadaje autoryzacje, musi móc przejrzeć listę kont, żeby wybrać
+      // komu (patrz AuthorizationsScreen) — samego zapisu poza
       // `authorizations` mu to nie daje, patrz reguła update poniżej.
-      allow list: if isInstruktorOrAdmin();
+      // Kto układa płachtę, też ją czyta: DutyRosterScreen koloruje wpisy
+      // wg ważności autoryzacji maszynisty, a te leżą w dokumentach kont —
+      // bez tego Mistrz Płacht widziałby płachtę bez ostrzeżeń, które
+      // dotąd miał każdy edytujący (dawny instruktor).
+      // Administrator przechodzi przez can() jak przez każde uprawnienie.
+      allow list: if can('manage_authorizations') || can('edit_duty_roster');
       allow create: if isAdmin();
       allow update: if request.auth != null
                     && (
@@ -58,11 +131,21 @@ service cloud.firestore {
                           'phoneNumber', 'secondaryPhone', 'homeStationLine', 'homeStationCode',
                           'mustChangePassword', 'recoveryEmail'
                         ]))
-                      || isAdmin()
-                      // Instruktor może edytować cudze konto tylko po to, by
-                      // nadać/zmienić autoryzacje (patrz
-                      // AdminService.updateAuthorizations) — żadne inne pole.
-                      || (isInstruktorOrAdmin()
+                      // Administrator zmienia każde konto — ale WŁASNEMU nie
+                      // odbierze flagi administratora ani zatwierdzenia.
+                      // Aplikacja blokuje to przełącznikiem, tylko że blokada
+                      // w interfejsie nie chroni przed starszą wersją ani
+                      // zapisem spoza aplikacji, a skutek jest nieodwracalny
+                      // z poziomu aplikacji: jedyny administrator bez flagi
+                      // (albo niezatwierdzony) nie ma już jak jej przywrócić.
+                      // Innemu administratorowi nadal można ją odebrać.
+                      || (isAdmin() && (request.auth.uid != userId || keepsOwnAdminAccess()))
+                      // Uprawnienie do autoryzacji pozwala edytować cudze
+                      // konto tylko po to, by nadać/zmienić autoryzacje
+                      // (patrz AdminService.updateAuthorizations) — żadne
+                      // inne pole, w szczególności nie stanowisko ani
+                      // nadane uprawnienia.
+                      || (can('manage_authorizations')
                           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['authorizations']))
                     );
       allow delete: if isAdmin();
@@ -104,18 +187,26 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Zmiany (służby) maszynistów i instruktorów wraz z raportem po
-    // zakończeniu. Właściciel odczytuje i tworzy/aktualizuje tylko swoje
-    // zmiany; instruktor/administrator odczytują zmiany wszystkich (np.
-    // przefiltrowane po linii w zapytaniu), żeby zobaczyć raporty maszynistów.
-    // Konto z grantem generatora przerw też czyta wszystkie — generator
-    // szacuje opóźnienie linii z aktywnych służb (patrz
-    // estimateLineDelayMinutes); bez tego maszynista z grantem dostawał
-    // permission-denied.
+    // Zmiany (służby) wraz z raportem po zakończeniu. Właściciel odczytuje
+    // i tworzy/aktualizuje tylko swoje zmiany; uprawnienie review_reports
+    // daje odczyt zmian wszystkich (np. przefiltrowanych po linii w
+    // zapytaniu), żeby zobaczyć raporty maszynistów. Uprawnienie
+    // use_break_planner też czyta wszystkie — generator przerw szacuje
+    // opóźnienie linii z aktywnych służb (patrz estimateLineDelayMinutes);
+    // bez tego konto z samym generatorem dostawało permission-denied.
     match /shifts/{shiftId} {
       allow read: if request.auth != null &&
-        (resource.data.uid == request.auth.uid || isInstruktorOrAdmin() || canUseBreakPlanner());
-      allow create: if isApproved() && request.resource.data.uid == request.auth.uid;
+        (resource.data.uid == request.auth.uid || can('review_reports') || can('use_break_planner'));
+      // Służba „jako maszynista / starszy maszynista" to JAZDA: funkcja
+      // extendAuthorizationOnShiftStart przedłuża po niej ważność
+      // autoryzacji, ufając polu `role` służby. Stanowiska bez uprawnienia
+      // drive (dyspozytorzy, warsztat) nie mają jazdy w interfejsie, ale bez
+      // tego warunku mogłyby utworzyć taką służbę zapisem spoza aplikacji i
+      // odnawiać sobie autoryzacje bez jeżdżenia. Służby bez jazdy (pełnienie
+      // funkcji) może rozpocząć każdy zatwierdzony, jak dotąd.
+      allow create: if isApproved() && request.resource.data.uid == request.auth.uid
+                    && (!(request.resource.data.get('role', '') in ['maszynista', 'starszy_maszynista'])
+                        || can('drive'));
       // Właściciel kończy tylko WŁASNĄ, już istniejącą zmianę i tylko pola
       // zapisywane przez ShiftRepository.endShift — reszta (uid, linia,
       // obieg...) ma zostać nienaruszona, żeby nie dało się retroaktywnie
@@ -131,11 +222,11 @@ service cloud.firestore {
 
     // Zsynchronizowany (rzadszy) wyciąg z lokalnych danych płynności jazdy —
     // patrz ShiftMotionSampleSyncService. Ten sam wzorzec dostępu co /shifts:
-    // właściciel czyta/zapisuje swoje, instruktor/administrator czytają
-    // każdej służby, żeby móc podejrzeć wykres.
+    // właściciel czyta/zapisuje swoje, uprawnienie review_reports daje
+    // odczyt każdej służby, żeby móc podejrzeć wykres.
     match /shift_motion_samples/{shiftId} {
       allow read: if request.auth != null &&
-        (resource.data.uid == request.auth.uid || isInstruktorOrAdmin());
+        (resource.data.uid == request.auth.uid || can('review_reports'));
       allow create, update: if isApproved() && request.resource.data.uid == request.auth.uid;
     }
 
@@ -187,32 +278,34 @@ service cloud.firestore {
 
     // Ręczne zamiany kolejności dwóch kursów na "Sytuacji ruchowej" (np. gdy
     // uszkodzony skład zostaje wyprzedzony na stacji końcowej) — czyta każdy
-    // zatwierdzony użytkownik, ale zapisuje/kasuje wyłącznie instruktor lub
-    // administrator (w rzeczywistości robi to dyspozytor, który nie ma
-    // dostępu do aplikacji).
+    // zatwierdzony użytkownik, ale zapisuje/kasuje wyłącznie ktoś z
+    // uprawnieniem manage_traffic (w rzeczywistości decyduje o tym
+    // dyspozytor).
     match /train_order_swaps/{docId} {
       allow read: if isApproved();
-      allow write: if isInstruktorOrAdmin();
+      allow write: if can('manage_traffic');
     }
 
     // Płachty (dzienny podział drużyn i stacji manewrowych) — czyta każdy
     // zatwierdzony użytkownik (np. maszynista sprawdzający swoją drużynę),
-    // edytuje wyłącznie instruktor/administrator.
+    // edytuje wyłącznie ktoś z uprawnieniem edit_duty_roster.
     match /crew_rosters/{docId} {
       allow read: if isApproved();
-      allow write: if isInstruktorOrAdmin();
+      allow write: if can('edit_duty_roster');
     }
 
     match /relief_rosters/{docId} {
       allow read: if isApproved();
-      allow write: if isInstruktorOrAdmin();
+      allow write: if can('edit_duty_roster');
     }
 
     // Grafik miesięczny (testowa tabelaryczna wersja obok grafików-zdjęć w
-    // `rosters`) — te same zasady dostępu co płachta dnia.
+    // `rosters`) — czyta każdy zatwierdzony, edytuje osobne uprawnienie
+    // edit_monthly_schedule: płachtę dnia i grafik miesiąca prowadzą różne
+    // osoby (Mistrz Płacht / Mistrz Grafików).
     match /monthly_schedules/{docId} {
       allow read: if isApproved();
-      allow write: if isInstruktorOrAdmin();
+      allow write: if can('edit_monthly_schedule');
     }
 
     // Globalne ustawienia aplikacji (np. po ilu dniach przed wygaśnięciem
@@ -227,48 +320,49 @@ service cloud.firestore {
     // Współdzielona kopia zgłoszeń usterek/incydentów (lokalny SQLite
     // pozostaje źródłem prawdy na urządzeniu, to tylko synchronizacja).
     // Zapisuje każdy tylko we własnym imieniu. Odczyt/listowanie jest
-    // otwarte dla każdego zatwierdzonego użytkownika (nie tylko
-    // instruktora/administratora) — zgłoszenia usterek taboru muszą być
+    // otwarte dla każdego zatwierdzonego użytkownika (nie tylko dla
+    // przeglądających raporty) — zgłoszenia usterek taboru muszą być
     // widoczne dla KAŻDEGO maszynisty, który później dostanie ten sam skład
     // (patrz "książka pokładowa", RollingStockLogbooksScreen) — to
     // współdzielony dziennik bezpieczeństwa, nie prywatna historia.
     match /incidents/{incidentId} {
       allow create: if isApproved() && request.resource.data.reporterId == request.auth.uid;
       allow read, list: if isApproved();
-      allow update, delete: if isInstruktorOrAdmin()
+      // Cudze zgłoszenie poprawia/usuwa tylko uprawnienie review_reports.
+      allow update, delete: if can('review_reports')
                             || (isApproved() && resource.data.reporterId == request.auth.uid);
     }
 
     // Zgłoszenia ograniczeń prędkości na szlaku. Czyta każdy zatwierdzony
     // użytkownik (żeby zgłaszający widział status własnego zgłoszenia, a
     // maszyniści zbliżający się do odcinka dostali powiadomienie).
-    // Zgłoszenie instruktora/administratora trafia od razu jako
+    // Zgłoszenie osoby z uprawnieniem manage_traffic trafia od razu jako
     // 'confirmed' (aktywne); zgłoszenie kogokolwiek innego musi wejść jako
     // 'pending' — status NIE jest zaufany po stronie klienta, tylko
-    // wymuszony tu wg PRAWDZIWEJ roli z dokumentu użytkownika. Potwierdzać/
-    // odrzucać/kończyć (update) może wyłącznie instruktor/administrator.
+    // wymuszony tu wg PRAWDZIWYCH uprawnień z dokumentu użytkownika.
+    // Potwierdzać/odrzucać/kończyć (update) może wyłącznie manage_traffic.
     match /line_speed_restrictions/{docId} {
       allow read: if isApproved();
       allow create: if isApproved()
                     && request.resource.data.reportedByUid == request.auth.uid
                     && (
-                         (isInstruktorOrAdmin() && request.resource.data.status == 'confirmed')
-                         || (!isInstruktorOrAdmin() && request.resource.data.status == 'pending')
+                         (can('manage_traffic') && request.resource.data.status == 'confirmed')
+                         || (!can('manage_traffic') && request.resource.data.status == 'pending')
                        );
-      allow update: if isInstruktorOrAdmin();
+      allow update: if can('manage_traffic');
       allow delete: if isAdmin();
     }
 
     // Zamknięty odcinek linii (np. wypadek z pasażerem dzielący ruch na dwie
     // pętle) — w odróżnieniu od line_speed_restrictions zgłasza WYŁĄCZNIE
-    // instruktor/administrator, bez stanu "pending" dla innych ról.
+    // ktoś z uprawnieniem manage_traffic, bez stanu "pending" dla reszty.
     match /line_closures/{docId} {
       allow read: if isApproved();
       allow create: if isApproved()
-                    && isInstruktorOrAdmin()
+                    && can('manage_traffic')
                     && request.resource.data.createdByUid == request.auth.uid
                     && request.resource.data.status == 'active';
-      allow update: if isInstruktorOrAdmin();
+      allow update: if can('manage_traffic');
       allow delete: if isAdmin();
     }
   }
