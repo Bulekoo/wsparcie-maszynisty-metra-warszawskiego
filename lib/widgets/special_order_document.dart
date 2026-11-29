@@ -31,7 +31,11 @@ class SpecialOrderStatusChip extends StatelessWidget {
         children: [
           Icon(style.icon, size: 16, color: style.color),
           const SizedBox(width: 6),
-          Text(status.label, style: TextStyle(color: style.color, fontWeight: FontWeight.w600)),
+          // Flexible: przy dużej czcionce systemowej na wąskim telefonie napis
+          // „Czeka na potwierdzenie" ma się złamać, a nie wyjść poza ekran.
+          Flexible(
+            child: Text(status.label, style: TextStyle(color: style.color, fontWeight: FontWeight.w600)),
+          ),
         ],
       ),
     );
@@ -64,17 +68,25 @@ class SpecialOrderDocument extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Text(lines.first, style: body.copyWith(fontWeight: FontWeight.bold, fontSize: body.fontSize! * 1.1)),
-                ),
-                const SizedBox(width: 12),
-                SpecialOrderStatusChip(order.status),
-              ],
+            // Wrap, nie Row: na telefonie (zwłaszcza przy powiększonym tekście
+            // na ekranie potwierdzenia) znacznik stanu zabierał większość
+            // szerokości i tytuł „ROZKAZ SZCZEGÓLNY „S" nr 7" łamał się w pół
+            // słowa na kilka wąskich linii. Teraz znacznik stoi obok tytułu
+            // tylko wtedy, gdy się mieści; inaczej schodzi pod tytuł.
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                runSpacing: 8,
+                children: [
+                  Text(lines.first, style: body.copyWith(fontWeight: FontWeight.bold, fontSize: body.fontSize! * 1.1)),
+                  SpecialOrderStatusChip(order.status),
+                ],
+              ),
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 6),
             for (final line in lines.skip(1))
               if (line.isEmpty)
                 const SizedBox(height: 10)
