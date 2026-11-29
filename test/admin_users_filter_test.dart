@@ -2,7 +2,6 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:maszynista_metra/models/capability.dart';
 import 'package:maszynista_metra/models/staff_position.dart';
-import 'package:maszynista_metra/models/user_role.dart';
 import 'package:maszynista_metra/screens/admin_users_screen.dart';
 import 'package:maszynista_metra/services/auth_service.dart';
 
@@ -16,8 +15,6 @@ AppUser _user(
     AppUser(
       uid: lastName,
       email: email ?? '${lastName.toLowerCase()}@example.com',
-      // Konstruktor wciąż wymaga dawnej roli; filtr patrzy wyłącznie na access.
-      role: UserRole.maszynista,
       firstName: 'Jan',
       lastName: lastName,
       approved: approved,

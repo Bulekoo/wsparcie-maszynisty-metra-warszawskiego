@@ -88,7 +88,10 @@ class _HomeScreenState extends State<HomeScreen> {
       final appUser = auth.appUser;
       if (appUser != null) {
         context.read<ShiftProvider>().loadActiveShift(appUser.uid);
-        _loadExpiringAuthorizations(appUser);
+        // Autoryzacje dotyczą jazdy — konto przeniesione na stanowisko bez
+        // jazdy zachowuje je w dokumencie, ale ostrzeżenie o wygasaniu
+        // prowadziłoby do ekranu, którego kafelka już nie ma.
+        if (appUser.can(Capability.drive)) _loadExpiringAuthorizations(appUser);
         _loadHandover(appUser);
         ShiftReminderScheduler().refresh(appUser);
         // Dopiero tu znamy tożsamość zgłaszającego — zgłoszenia zapisane
@@ -693,10 +696,14 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   Text(
-                    // Stanowisko, nie „Administrator" — administrowanie
-                    // aplikacją to techniczna flaga, a nie to, kim ktoś
-                    // jest w zakładzie.
-                    appUser.position.label,
+                    // Stanowisko to to, kim ktoś jest w zakładzie;
+                    // administrowanie aplikacją jest osobną, techniczną
+                    // flagą, więc dopisujemy ją obok, zamiast nią
+                    // zastępować stanowisko (konto z dawną rolą
+                    // „administrator" nie widziałoby inaczej, że nią jest).
+                    appUser.isAdmin
+                        ? '${appUser.position.label} · administrator'
+                        : appUser.position.label,
                     style: const TextStyle(fontSize: 11, color: Colors.grey),
                   ),
                 ],

@@ -7,7 +7,7 @@ service cloud.firestore {
     // IDENTYCZNA z Dartem — inaczej aplikacja pokaże przycisk, a zapis
     // odbije się od reguł (albo odwrotnie: reguły przepuszczą coś, czego
     // aplikacja nie pokazuje). Reguły pytają wyłącznie o UPRAWNIENIE
-    // (can('kod')) albo o administratora aplikacji (isAdmin()), nigdy o
+    // (funkcja can z kodem) albo o administratora aplikacji (isAdmin()), nigdy o
     // stanowisko: kto co może, zapisane jest w jednej tabeli poniżej.
 
     function userData() {
@@ -112,7 +112,7 @@ service cloud.firestore {
       // wg ważności autoryzacji maszynisty, a te leżą w dokumentach kont —
       // bez tego Mistrz Płacht widziałby płachtę bez ostrzeżeń, które
       // dotąd miał każdy edytujący (dawny instruktor).
-      // Administrator przechodzi przez can() jak przez każde uprawnienie.
+      // Administrator przechodzi przez tę funkcję jak przez każde uprawnienie.
       allow list: if can('manage_authorizations') || can('edit_duty_roster');
       allow create: if isAdmin();
       allow update: if request.auth != null

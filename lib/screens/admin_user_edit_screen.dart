@@ -499,9 +499,18 @@ class _AdminUserEditScreenState extends State<AdminUserEditScreen> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Konto zatwierdzone'),
-              subtitle: const Text('Wyłącz, by ponownie zablokować dostęp do aplikacji'),
+              // Własnego konta nie da się tu zablokować z tego samego powodu,
+              // dla którego nie da się sobie odebrać administratora:
+              // niezatwierdzony administrator ląduje na ekranie oczekiwania
+              // i nie ma już jak wejść do panelu, żeby to cofnąć. Reguły
+              // Firestore odrzucają taki zapis także spoza aplikacji.
+              subtitle: Text(
+                _isOwnAccount
+                    ? 'Własnego konta nie można zablokować — nie dałoby się tego cofnąć z aplikacji'
+                    : 'Wyłącz, by ponownie zablokować dostęp do aplikacji',
+              ),
               value: _approved,
-              onChanged: (v) => setState(() => _approved = v),
+              onChanged: _isOwnAccount ? null : (v) => setState(() => _approved = v),
             ),
             const SizedBox(height: 16),
             TextFormField(

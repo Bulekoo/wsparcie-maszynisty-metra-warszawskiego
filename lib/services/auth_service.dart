@@ -7,13 +7,11 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import '../models/capability.dart';
 import '../models/machinist_authorization.dart';
 import '../models/staff_position.dart';
-import '../models/user_role.dart';
 import '../utils/service_number_login.dart';
 
 class AppUser {
   final String uid;
   final String email;
-  final UserRole role;
   final String firstName;
   final String lastName;
   final String serviceNumber;
@@ -44,20 +42,11 @@ class AppUser {
   /// administratora lub instruktora, patrz AuthorizationEditScreen.
   final List<MachinistAuthorization> authorizations;
 
-  /// Ustawiane wyłącznie przez administratora (AdminUserEditScreen) — daje
-  /// dostęp do funkcji eksperymentalnych (np. auto-wykrywanie odjazdu na
-  /// Zegarze punktualności) bez konieczności nadawania roli administratora.
-  final bool isBetaTester;
-
-  /// Ustawiane wyłącznie przez administratora (AdminUserEditScreen) — daje
-  /// dostęp do "Generator przerw" pojedynczej osobie bez nadawania roli
-  /// instruktora/administratora (ci mają dostęp zawsze, patrz home_screen.dart).
-  final bool canUseBreakPlanner;
 
   /// Stanowisko + uprawnienia (patrz capability.dart). Ekrany pytają o
-  /// [can], nie o [role] — dawna rola zostaje tylko do czasu przepięcia
-  /// ostatnich miejsc i dla zgodności ze starszymi dokumentami.
-  late final UserAccess access;
+  /// [can] albo [isAdmin], nigdy o stanowisko — kto co może, mówi jedna
+  /// tabela kPositionCapabilities.
+  final UserAccess access;
 
   StaffPosition get position => access.position;
   bool get isAdmin => access.isAdmin;
@@ -66,7 +55,6 @@ class AppUser {
   AppUser({
     required this.uid,
     required this.email,
-    required this.role,
     this.firstName = '',
     this.lastName = '',
     this.serviceNumber = '',
@@ -81,20 +69,8 @@ class AppUser {
     this.licenseStatus = '',
     this.exists = true,
     this.authorizations = const [],
-    this.isBetaTester = false,
-    this.canUseBreakPlanner = false,
-    UserAccess? access,
-  }) {
-    // Bez jawnego [access] (testy, miejsca sprzed stanowisk) wyliczamy go z
-    // dawnej roli i dawnych przełączników — tak samo, jak czyta się stary
-    // dokument z Firestore.
-    this.access = access ??
-        UserAccess.fromUserData({
-          'role': role.code,
-          'canUseBreakPlanner': canUseBreakPlanner,
-          'isBetaTester': isBetaTester,
-        });
-  }
+    this.access = const UserAccess(),
+  });
 
   bool get hasProfileData => firstName.isNotEmpty || lastName.isNotEmpty;
 
@@ -110,8 +86,9 @@ class AppUser {
 /// Warstwa nad Firebase Auth + Firestore. Samodzielna rejestracja jest
 /// wyłączona — jedyny sposób założenia konta to AccountProvisioningService
 /// (Panel administratora), więc tu zostało tylko logowanie i zarządzanie
-/// istniejącym kontem. Rola użytkownika trzymana jest w dokumencie
-/// `users/{uid}` (pole `role`); zmienia ją administrator w panelu.
+/// istniejącym kontem. Stanowisko i uprawnienia użytkownika trzymane są w
+/// dokumencie `users/{uid}` (patrz UserAccess); zmienia je administrator w
+/// panelu.
 ///
 /// Konta istniejące sprzed wprowadzenia flagi `approved` (bez tego pola w
 /// dokumencie) są traktowane jako już zatwierdzone.
@@ -225,10 +202,9 @@ class AuthService {
 
     final doc = await _firestore.collection('users').doc(refreshedUser.uid).get();
     if (!doc.exists) {
-      return AppUser(uid: refreshedUser.uid, email: refreshedUser.email ?? '', role: UserRole.maszynista, exists: false);
+      return AppUser(uid: refreshedUser.uid, email: refreshedUser.email ?? '', exists: false);
     }
     final data = doc.data() ?? {};
-    final role = UserRoleCode.fromCode(data['role'] as String?);
     final serviceNumber = data['serviceNumber'] as String? ?? '';
     final recoveryEmail = data['recoveryEmail'] as String? ?? '';
 
@@ -259,7 +235,6 @@ class AuthService {
     return AppUser(
       uid: refreshedUser.uid,
       email: refreshedUser.email ?? '',
-      role: role,
       firstName: data['firstName'] as String? ?? '',
       lastName: data['lastName'] as String? ?? '',
       serviceNumber: serviceNumber,
@@ -273,8 +248,6 @@ class AuthService {
       recoveryEmail: recoveryEmail,
       licenseStatus: data['licenseStatus'] as String? ?? '',
       authorizations: MachinistAuthorization.listFromDynamic(data['authorizations']),
-      isBetaTester: data['isBetaTester'] as bool? ?? false,
-      canUseBreakPlanner: data['canUseBreakPlanner'] as bool? ?? false,
       access: UserAccess.fromUserData(data),
     );
   }

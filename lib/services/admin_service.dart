@@ -3,8 +3,6 @@ import 'package:cloud_functions/cloud_functions.dart';
 
 import '../models/capability.dart';
 import '../models/machinist_authorization.dart';
-import '../models/staff_position.dart';
-import '../models/user_role.dart';
 import '../utils/service_number_login.dart';
 import 'auth_service.dart';
 
@@ -184,14 +182,6 @@ class AdminService {
     return AppUser(
       uid: uid,
       email: data['email'] as String? ?? '',
-      // Konstruktor AppUser wciąż wymaga dawnej roli (zniknie przy sprzątaniu
-      // po przepięciu wszystkich ekranów). Wyliczamy ją z [access], a nie
-      // czytamy surowego pola `role`, żeby ekrany jeszcze pytające o rolę
-      // widziały to samo, co mówi stanowisko i flaga administratora — także
-      // dla dokumentu, w którym ktoś ustawił same nowe pola.
-      role: UserRoleCode.fromCode(
-        legacyRoleCodeFor(position: access.position, isAdmin: access.isAdmin),
-      ),
       firstName: data['firstName'] as String? ?? '',
       lastName: data['lastName'] as String? ?? '',
       serviceNumber: data['serviceNumber'] as String? ?? '',

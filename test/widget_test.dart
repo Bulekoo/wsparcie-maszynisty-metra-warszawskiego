@@ -229,8 +229,9 @@ void main() {
         ..._administrator,
       });
       expect(find.text('Rozpocznij służbę'), findsOneWidget);
-      // W nagłówku stanowisko — „administrator" to flaga, nie stanowisko.
-      expect(find.text('Warsztatowiec'), findsOneWidget);
+      // W nagłówku stanowisko, a flaga administratora jako dopisek obok —
+      // nie zamiast stanowiska.
+      expect(find.text('Warsztatowiec · administrator'), findsOneWidget);
     });
 
     testWidgets('uprawnienie nadane indywidualnie dokłada kafelek ponad stanowisko', (tester) async {
