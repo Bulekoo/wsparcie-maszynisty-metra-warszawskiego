@@ -95,16 +95,16 @@ class ControllableOrderService extends SpecialOrderSyncService {
   int revokeCalls = 0;
 
   @override
-  Future<String> issue(SpecialOrder order) async {
+  Future<String> issue(SpecialOrder order, {String? id}) async {
     issueCalls++;
     final gate = issueGate;
     if (gate != null) await gate.future;
     if (issueErrors.isNotEmpty) {
       final error = issueErrors.removeAt(0);
-      if (issueWritesBeforeFailing) await super.issue(order);
+      if (issueWritesBeforeFailing) await super.issue(order, id: id);
       throw error;
     }
-    return super.issue(order);
+    return super.issue(order, id: id);
   }
 
   @override

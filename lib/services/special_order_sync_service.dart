@@ -98,12 +98,24 @@ class SpecialOrderSyncService {
   static FirebaseException _notFound() =>
       FirebaseException(plugin: 'cloud_firestore', code: 'not-found', message: 'Rozkazu nie ma w bazie');
 
+  /// Nowy identyfikator rozkazu — do [issue] z parametrem `id`. Powstaje na
+  /// urządzeniu, bez połączenia z serwerem.
+  String newOrderId() => _collection.doc().id;
+
   /// Wydaje rozkaz i zwraca id dokumentu. Rozkaz musi mieć status
   /// [SpecialOrderStatus.issued] — reguły odrzucą wszystko inne.
-  Future<String> issue(SpecialOrder order) async {
-    final ref = _collection.doc();
+  ///
+  /// Z podanym [id] (z [newOrderId]) wydanie jest bezpieczne do ponowienia:
+  /// jeśli rozkaz o tym id już jest na serwerze (poprzednia próba doszła mimo
+  /// przekroczonego limitu czasu), NIC nie jest zapisywane — zostaje
+  /// pierwotna treść, także gdy [order] różni się od niej. Wywołujący, który
+  /// zmienił treść po nieznanym wyniku, musi więc najpierw sprawdzić stan
+  /// ([get] z `fromServer`), a nową treść wydać pod nowym id.
+  Future<String> issue(SpecialOrder order, {String? id}) async {
+    final ref = id == null ? _collection.doc() : _collection.doc(id);
     final data = order.toFirestore();
     await _transaction<void>((tx) async {
+      if (id != null && (await tx.get(ref)).exists) return;
       tx.set(ref, data);
     });
     return ref.id;

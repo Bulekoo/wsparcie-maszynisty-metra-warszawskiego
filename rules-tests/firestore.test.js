@@ -609,6 +609,62 @@ describe('rozkazy szczególne: wydanie → potwierdzenie → wgląd', () => {
     });
   });
 
+  // Aplikacja zapisuje rozkazy TRANSAKCJAMI (patrz SpecialOrderSyncService):
+  // każda najpierw czyta dokument, także taki, którego jeszcze nie ma.
+  it('transakcje aplikacji: wydanie pod własnym id, potwierdzenie i odwołanie z odczytem stanu', async () => {
+    await seedUser('tx_dysp', userDocAsWrittenByApp({ position: 'dyspozytor_metra' }));
+    await seedUser('tx_masz', userDocAsWrittenByApp({ position: 'maszynista' }));
+
+    await asUser(env, 'tx_dysp', async (db) => {
+      const ref = db.doc('special_orders/tx1');
+      // Wydanie: odczyt nieistniejącego dokumentu musi być dozwolony, inaczej
+      // ponawialne wydanie pod stałym id kończyłoby się odmową.
+      await assertSucceeds(
+        db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          assert.equal(snap.exists(), false);
+          tx.set(ref, order({ issuedByUid: 'tx_dysp', recipientUid: 'tx_masz' }));
+        }),
+      );
+      // Ponowienie: dokument już jest — transakcja nic nie zapisuje.
+      await assertSucceeds(
+        db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          assert.equal(snap.exists(), true);
+        }),
+      );
+    });
+    // Maszynista bez uprawnienia nie podejrzy, czy rozkaz o danym id istnieje.
+    await asUser(env, 'tx_masz', (db) => assertFails(db.doc('special_orders/nie_ma_takiego').get()));
+
+    await asUser(env, 'tx_masz', (db) =>
+      assertSucceeds(
+        db.runTransaction(async (tx) => {
+          const ref = db.doc('special_orders/tx1');
+          const snap = await tx.get(ref);
+          assert.equal(snap.data().status, 'issued');
+          tx.update(ref, { status: 'acknowledged', acknowledgedByName: 'Maszynista', acknowledgedAt: 1 });
+        }),
+      ),
+    );
+    await asUser(env, 'tx_dysp', (db) =>
+      assertSucceeds(
+        db.runTransaction(async (tx) => {
+          const ref = db.doc('special_orders/tx1');
+          const snap = await tx.get(ref);
+          assert.equal(snap.data().status, 'acknowledged');
+          tx.update(ref, {
+            status: 'revoked',
+            revokedByUid: 'tx_dysp',
+            revokedByName: 'Dyspozytor',
+            revokedAt: 2,
+            revokeReason: '',
+          });
+        }),
+      ),
+    );
+  });
+
   it('maszynista nie wyda rozkazu; uprawnienie nadane indywidualnie wystarcza', async () => {
     await seedUser('so_m2', userDocAsWrittenByApp({ position: 'maszynista' }));
     await seedUser('so_dyzurny', userDocAsWrittenByApp({ position: 'maszynista', extra: ['issue_special_orders'] }));

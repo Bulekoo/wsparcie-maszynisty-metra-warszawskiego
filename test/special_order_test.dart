@@ -340,6 +340,18 @@ void main() {
       expect(describeSpecialOrderError(const SpecialOrderRevokedException()), contains('odwołany'));
     });
 
+    test('ponowione wydanie pod tym samym id nie tworzy drugiego rozkazu ani nie zmienia treści', () async {
+      final id = service.newOrderId();
+      expect(await service.issue(_order(number: '7'), id: id), id);
+      // Ponowienie po „nie wiadomo, czy doszło" — nawet ze zmienioną treścią
+      // zostaje to, co maszynista już mógł zobaczyć.
+      expect(await service.issue(_order(number: '8'), id: id), id);
+      final all = await service.watchIssuedOn('2026-11-29').first;
+      expect(all, hasLength(1));
+      expect(all.single.number, '7');
+      expect(service.newOrderId(), isNot(id));
+    });
+
     test('ponowione potwierdzenie nie nadpisuje pierwszego (nazwisko i godzina zostają)', () async {
       final id = await service.issue(_order());
       await service.acknowledge(id, receiverName: 'Kowalski', at: DateTime(2026, 11, 29, 14, 7));

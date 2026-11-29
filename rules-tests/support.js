@@ -38,6 +38,7 @@ function openClient(env, mockUserToken) {
   const docApi = (docPath) => {
     const ref = lite.doc(db, docPath);
     return {
+      ref,
       get: () => lite.getDoc(ref),
       set: (data) => lite.setDoc(ref, data),
       update: (data) => lite.updateDoc(ref, data),
@@ -52,6 +53,16 @@ function openClient(env, mockUserToken) {
         get: () => lite.getDocs(lite.query(lite.collection(db, name), lite.where(field, op, value))),
       }),
     }),
+    // Transakcja jak w aplikacji (SpecialOrderSyncService): odczyt stanu i
+    // zapis w jednym zatwierdzeniu. `tx` przyjmuje obiekty z db.doc(ścieżka).
+    runTransaction: (body) =>
+      lite.runTransaction(db, (tx) =>
+        body({
+          get: (d) => tx.get(d.ref),
+          set: (d, data) => tx.set(d.ref, data),
+          update: (d, data) => tx.update(d.ref, data),
+        }),
+      ),
     // Wiele dokumentów jednym zapisem: { 'kolekcja/id': dane, ... }.
     setAll: async (docs) => {
       const batch = lite.writeBatch(db);
