@@ -8,8 +8,10 @@ import '../data/repositories/directory_repository.dart';
 import '../models/contact.dart';
 import '../models/monthly_schedule.dart';
 import '../services/monthly_schedule_sync_service.dart';
+import '../services/roster_photo_parser.dart';
 import '../utils/contact_name_matching.dart';
 import '../utils/grafik_section_label.dart';
+import '../utils/photo_import_error.dart';
 
 const _contentTypesByExtension = {
   'jpg': 'image/jpeg',
@@ -156,16 +158,14 @@ class _GrafikPhotoImportScreenState extends State<GrafikPhotoImportScreen> {
         };
       }).toList();
 
-      final functions = FirebaseFunctions.instanceFor(region: 'europe-west1');
-      final callable = functions.httpsCallable(
-        'parseRosterPhoto',
-        options: HttpsCallableOptions(timeout: const Duration(seconds: 170)),
+      final callableFuture = callRosterPhotoParser(
+        payload: {'images': images, 'docType': 'grafik'},
+        timeout: const Duration(seconds: 170),
       );
-      final callableFuture = callable.call({'images': images, 'docType': 'grafik'});
       final directoryFuture = DirectoryRepository().getContacts();
-      final response = await callableFuture;
+      final parsed = await callableFuture;
       final allContacts = (await directoryFuture).contacts;
-      _applyParsed(_asStringMap(response.data), allContacts);
+      _applyParsed(_asStringMap(parsed), allContacts);
     } on FirebaseFunctionsException catch (e) {
       setState(() => _errorMessage = _messageForError(e));
     } catch (_) {
@@ -281,24 +281,15 @@ class _GrafikPhotoImportScreenState extends State<GrafikPhotoImportScreen> {
     }
   }
 
-  String _messageForError(FirebaseFunctionsException e) {
-    switch (e.code) {
-      case 'unauthenticated':
-        return 'Zaloguj się ponownie i spróbuj jeszcze raz';
-      case 'permission-denied':
-        // Ekran otwiera się tylko z MonthlyScheduleScreen dla osób z
-        // uprawnieniem do edycji grafików; odmowa przychodzi z funkcji
-        // chmurowej — komunikat nie wymienia stanowisk, bo o dostępie
-        // decyduje uprawnienie, a nie to, kim ktoś jest.
-        return 'Nie masz uprawnienia do importu grafiku ze zdjęcia (edycja grafików)';
-      case 'not-found':
-        return 'Funkcja odczytu zdjęć nie jest jeszcze wdrożona';
-      case 'deadline-exceeded':
-        return 'Odczyt trwał zbyt długo — spróbuj z mniejszą liczbą zdjęć';
-      default:
-        return e.message ?? 'Nie udało się odczytać zdjęcia';
-    }
-  }
+  String _messageForError(FirebaseFunctionsException e) => photoImportErrorMessage(
+        code: e.code,
+        message: e.message,
+      // Ekran otwiera się tylko z MonthlyScheduleScreen dla osób z
+      // uprawnieniem do edycji grafików; odmowa przychodzi z funkcji
+      // chmurowej — komunikat nie wymienia stanowisk, bo o dostępie
+      // decyduje uprawnienie, a nie to, kim ktoś jest.
+        permissionDenied: 'Nie masz uprawnienia do importu grafiku ze zdjęcia (edycja grafików)',
+      );
 
   String _normalizeName(String s) => s.toLowerCase().trim().replaceAll(RegExp(r'\s+'), ' ');
 

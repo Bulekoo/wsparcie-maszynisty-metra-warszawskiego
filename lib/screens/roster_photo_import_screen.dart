@@ -10,9 +10,11 @@ import '../models/crew_roster.dart';
 import '../models/relief_roster.dart';
 import '../services/crew_roster_sync_service.dart';
 import '../services/relief_roster_sync_service.dart';
+import '../services/roster_photo_parser.dart';
 import '../utils/contact_name_matching.dart';
 import '../utils/crew_roster_merge.dart';
 import '../utils/relief_roster_merge.dart';
+import '../utils/photo_import_error.dart';
 
 const _contentTypesByExtension = {
   'jpg': 'image/jpeg',
@@ -297,15 +299,12 @@ class _RosterPhotoImportScreenState extends State<RosterPhotoImportScreen> {
         };
       }).toList();
 
-      final functions = FirebaseFunctions.instanceFor(region: 'europe-west1');
-      final callable = functions.httpsCallable(
-        'parseRosterPhoto',
-        options: HttpsCallableOptions(timeout: const Duration(seconds: 110)),
+      final callableFuture = callRosterPhotoParser(
+        payload: {'images': images, 'docType': widget.docType},
+        timeout: const Duration(seconds: 110),
       );
-      final callableFuture = callable.call({'images': images, 'docType': widget.docType});
       final directoryFuture = DirectoryRepository().getContacts();
-      final response = await callableFuture;
-      final data = _asStringMap(response.data);
+      final data = _asStringMap(await callableFuture);
       final modelWarnings = ((data['warnings'] as List?) ?? []).map((w) => w.toString()).toList();
 
       final allContacts = (await directoryFuture).contacts;
@@ -394,24 +393,15 @@ class _RosterPhotoImportScreenState extends State<RosterPhotoImportScreen> {
     }
   }
 
-  String _messageForError(FirebaseFunctionsException e) {
-    switch (e.code) {
-      case 'unauthenticated':
-        return 'Zaloguj się ponownie i spróbuj jeszcze raz';
-      case 'permission-denied':
-        // Ekran otwiera się tylko z DutyRosterScreen dla osób z uprawnieniem
-        // do edycji płacht; odmowa przychodzi z funkcji chmurowej, która
-        // sprawdza to po swojej stronie — komunikat nie wymienia stanowisk,
-        // bo o dostępie decyduje uprawnienie, a nie to, kim ktoś jest.
-        return 'Nie masz uprawnienia do importu płachty ze zdjęcia (edycja płacht)';
-      case 'not-found':
-        return 'Funkcja odczytu zdjęć nie jest jeszcze wdrożona';
-      case 'deadline-exceeded':
-        return 'Odczyt trwał zbyt długo — spróbuj z mniejszą liczbą zdjęć';
-      default:
-        return e.message ?? 'Nie udało się odczytać zdjęcia';
-    }
-  }
+  String _messageForError(FirebaseFunctionsException e) => photoImportErrorMessage(
+        code: e.code,
+        message: e.message,
+      // Ekran otwiera się tylko z DutyRosterScreen dla osób z uprawnieniem
+      // do edycji płacht; odmowa przychodzi z funkcji chmurowej, która
+      // sprawdza to po swojej stronie — komunikat nie wymienia stanowisk,
+      // bo o dostępie decyduje uprawnienie, a nie to, kim ktoś jest.
+        permissionDenied: 'Nie masz uprawnienia do importu płachty ze zdjęcia (edycja płacht)',
+      );
 
   Future<void> _save() async {
     setState(() => _isSaving = true);
