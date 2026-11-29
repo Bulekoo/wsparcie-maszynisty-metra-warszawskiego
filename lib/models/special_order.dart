@@ -197,6 +197,17 @@ class SpecialOrder {
 
   bool get awaitsAcknowledgement => status == SpecialOrderStatus.issued;
 
+  /// Ten sam rozkaz z dopisanym potwierdzeniem („Otrzymał …"). Treść
+  /// zostaje nietknięta — kopia powstaje przez zapis i odczyt wszystkich
+  /// pól ([toFirestore]/[SpecialOrder.fromFirestore]), więc nowe pole
+  /// modelu nie zniknie z niej po cichu, jak przy ręcznym przepisywaniu.
+  SpecialOrder acknowledgedCopy({required String byName, required DateTime at}) => SpecialOrder.fromFirestore(id, {
+        ...toFirestore(),
+        'status': SpecialOrderStatus.acknowledged.code,
+        'acknowledgedByName': byName,
+        'acknowledgedAt': Timestamp.fromDate(at),
+      });
+
   /// yyyy-MM-dd dla [SpecialOrder.orderDate].
   static String dateKey(DateTime d) =>
       '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';

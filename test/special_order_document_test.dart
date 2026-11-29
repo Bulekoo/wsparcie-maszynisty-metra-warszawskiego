@@ -55,6 +55,24 @@ void main() {
     expect(title.width, greaterThan(250));
   });
 
+  testWidgets('podgląd niewydanego rozkazu nie udaje, że rozkaz czeka na potwierdzenie', (tester) async {
+    tester.view.physicalSize = const Size(600, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: SingleChildScrollView(child: SpecialOrderDocument(_order(), draft: true))),
+      ),
+    );
+    expect(find.text(SpecialOrderDocument.draftLabel), findsOneWidget);
+    expect(find.byType(SpecialOrderStatusChip), findsNothing);
+    expect(find.textContaining('czeka na potwierdzenie'), findsNothing);
+    expect(find.text('Otrzymał: Kowalski — rozkaz jeszcze niewydany'), findsOneWidget);
+    // Treść jest ta sama co po wydaniu.
+    expect(find.textContaining('ROZKAZ SZCZEGÓLNY'), findsOneWidget);
+    expect(find.text('1. Zezwalam:'), findsOneWidget);
+  });
+
   testWidgets('na szerokim ekranie znacznik stoi obok tytułu, przy prawej krawędzi', (tester) async {
     await _pump(tester, _order(status: SpecialOrderStatus.acknowledged), width: 1200);
     final title = tester.getRect(find.textContaining('ROZKAZ SZCZEGÓLNY'));

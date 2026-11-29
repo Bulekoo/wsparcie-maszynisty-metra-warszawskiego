@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maszynista_metra/models/special_order.dart';
@@ -326,6 +329,123 @@ void main() {
     test('komunikaty błędów zapisu mówią, co zrobić', () {
       expect(describeSpecialOrderError(Exception('x')), startsWith('Nie udało się zapisać'));
       expect(SpecialOrder.dateKey(DateTime(2026, 1, 5)), '2026-01-05');
+      // Nieznany wynik (limit czasu z Darta albo z SDK) nie może brzmieć jak
+      // pewna porażka — zapis mógł dojść.
+      final unknown = describeSpecialOrderError(TimeoutException('x'));
+      expect(unknown, contains('Nie wiadomo, czy zapis doszedł'));
+      expect(
+        describeSpecialOrderError(FirebaseException(plugin: 'cloud_firestore', code: 'deadline-exceeded')),
+        unknown,
+      );
+      expect(describeSpecialOrderError(const SpecialOrderRevokedException()), contains('odwołany'));
+    });
+
+    test('ponowione potwierdzenie nie nadpisuje pierwszego (nazwisko i godzina zostają)', () async {
+      final id = await service.issue(_order());
+      await service.acknowledge(id, receiverName: 'Kowalski', at: DateTime(2026, 11, 29, 14, 7));
+      // Ponowienie po „nie wiadomo, czy doszło" — kończy się powodzeniem,
+      // ale niczego nie zmienia.
+      await service.acknowledge(id, receiverName: 'Kowalski', at: DateTime(2026, 11, 29, 14, 30));
+      final order = (await service.get(id))!;
+      expect(order.status, SpecialOrderStatus.acknowledged);
+      expect(order.acknowledgedAt, DateTime(2026, 11, 29, 14, 7));
+    });
+
+    test('odwołanego rozkazu nie da się potwierdzić — osobny błąd, stan bez zmian', () async {
+      final id = await service.issue(_order());
+      await service.revoke(id, byUid: 'dysp1', byName: 'Nowak', at: DateTime(2026, 11, 29, 15, 0));
+      await expectLater(
+        service.acknowledge(id, receiverName: 'Kowalski', at: DateTime(2026, 11, 29, 15, 1)),
+        throwsA(isA<SpecialOrderRevokedException>()),
+      );
+      final order = (await service.get(id))!;
+      expect(order.status, SpecialOrderStatus.revoked);
+      expect(order.acknowledgedAt, isNull);
+    });
+
+    test('ponowione odwołanie zostawia pierwszy podpis, godzinę i powód', () async {
+      final id = await service.issue(_order());
+      await service.revoke(id, byUid: 'dysp1', byName: 'Nowak', at: DateTime(2026, 11, 29, 15, 0), reason: 'pomyłka');
+      await service.revoke(id, byUid: 'dysp2', byName: 'Inny', at: DateTime(2026, 11, 29, 15, 20), reason: 'drugi raz');
+      final order = (await service.get(id))!;
+      expect(order.revokedByUid, 'dysp1');
+      expect(order.revokedAt, DateTime(2026, 11, 29, 15, 0));
+      expect(order.revokeReason, 'pomyłka');
+    });
+
+    test('odwołać można też rozkaz już potwierdzony — potwierdzenie zostaje w treści', () async {
+      final id = await service.issue(_order());
+      await service.acknowledge(id, receiverName: 'Kowalski', at: DateTime(2026, 11, 29, 14, 7));
+      await service.revoke(id, byUid: 'dysp1', byName: 'Nowak', at: DateTime(2026, 11, 29, 15, 0));
+      final lines = specialOrderLines((await service.get(id))!);
+      expect(lines, contains('Otrzymał: Kowalski, godz. 14:07'));
+      expect(lines.last, 'ODWOŁANY: Nowak, godz. 15:00');
+    });
+
+    test('potwierdzenie i odwołanie nieistniejącego rozkazu zgłaszają „nie ma w bazie"', () async {
+      Matcher notFound() => throwsA(isA<FirebaseException>().having((e) => e.code, 'code', 'not-found'));
+      await expectLater(service.acknowledge('brak', receiverName: 'K', at: DateTime(2026)), notFound());
+      await expectLater(service.revoke('brak', byUid: 'd', byName: 'N', at: DateTime(2026)), notFound());
+      expect(await service.get('brak'), isNull);
+    });
+
+    test('lista z informacją o połączeniu niesie te same rozkazy co zwykła', () async {
+      await service.issue(_order(number: '1', issuedAt: DateTime(2026, 11, 29, 9, 0)));
+      await service.issue(_order(number: '2', issuedAt: DateTime(2026, 11, 29, 12, 0)));
+      final mine = await service.watchSnapshotsForRecipient('masz1').first;
+      expect(mine.orders.map((o) => o.number), ['2', '1']);
+      expect(mine.fromCache, isFalse);
+      final day = await service.watchSnapshotsIssuedOn('2026-11-29').first;
+      expect(day.orders.map((o) => o.number), ['2', '1']);
+      expect((await service.watchForRecipient('masz1').first).map((o) => o.number), ['2', '1']);
+    });
+  });
+
+  group('kopia z potwierdzeniem', () {
+    test('zmienia tylko pola potwierdzenia — treść i podpisy zostają co do znaku', () {
+      final order = SpecialOrder(
+        id: 'abc',
+        kind: SpecialOrderKind.o,
+        templateVersion: kSpecialOrderTemplateO.version,
+        place: SpecialOrderPlace.stp,
+        station: 'A-1',
+        number: '12',
+        trainLabel: '5/23',
+        orderDate: '2026-11-29',
+        clauses: [
+          _o('o1f', const {}, [
+            {'where': 'na szlaku A1–A2', 'from': '1,2', 'to': '1,9', 'speed': '20', 'reason': 'roboty'},
+          ]),
+          _o('o3a', {'train': '17', 'station': 'A3'}),
+        ],
+        issuedByUid: 'dysp1',
+        issuedByName: 'Nowak',
+        issuedAt: DateTime(2026, 11, 29, 14, 5),
+        relayedByName: 'Zieliński',
+        relayedAt: DateTime(2026, 11, 29, 14, 6),
+        recipientUid: 'masz1',
+        recipientName: 'Kowalski',
+      );
+      final copy = order.acknowledgedCopy(byName: 'Kowalski', at: DateTime(2026, 11, 29, 14, 7));
+      expect(copy.id, 'abc');
+      expect(copy.status, SpecialOrderStatus.acknowledged);
+      expect(copy.acknowledgedByName, 'Kowalski');
+      expect(copy.acknowledgedAt, DateTime(2026, 11, 29, 14, 7));
+
+      Map<String, dynamic> withoutAck(Map<String, dynamic> m) =>
+          {...m}..removeWhere((k, _) => const {'status', 'acknowledgedByName', 'acknowledgedAt'}.contains(k));
+      expect(withoutAck(copy.toFirestore()), withoutAck(order.toFirestore()));
+      // Cały dokument poza linią „Otrzymał" jest identyczny.
+      final before = specialOrderLines(order);
+      final after = specialOrderLines(copy);
+      expect(after.length, before.length);
+      for (var i = 0; i < before.length; i++) {
+        if (before[i].startsWith('Otrzymał:')) {
+          expect(after[i], 'Otrzymał: Kowalski, godz. 14:07');
+        } else {
+          expect(after[i], before[i]);
+        }
+      }
     });
   });
 }

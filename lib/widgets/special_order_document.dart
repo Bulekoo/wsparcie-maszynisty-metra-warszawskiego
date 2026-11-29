@@ -42,6 +42,38 @@ class SpecialOrderStatusChip extends StatelessWidget {
   }
 }
 
+/// Znacznik podglądu — rozkaz dopiero składany w formularzu nie ma stanu,
+/// więc nie może nosić znacznika „Czeka na potwierdzenie" jak wydany.
+class _DraftChip extends StatelessWidget {
+  const _DraftChip();
+
+  @override
+  Widget build(BuildContext context) {
+    const color = Colors.lightBlueAccent;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.15),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.6)),
+      ),
+      child: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.edit_note, size: 18, color: color),
+          SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              SpecialOrderDocument.draftLabel,
+              style: TextStyle(color: color, fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Rozkaz szczególny w układzie papierowego wzoru — ten sam tekst
 /// ([specialOrderLines]) widzi wydający przed wydaniem, maszynista przy
 /// potwierdzaniu i obie strony później. Celowo zwykły, duży tekst bez
@@ -53,11 +85,24 @@ class SpecialOrderDocument extends StatelessWidget {
   /// Skala tekstu — ekran potwierdzenia u maszynisty używa większej.
   final double textScale;
 
-  const SpecialOrderDocument(this.order, {super.key, this.textScale = 1});
+  /// Podgląd rozkazu, który NIE został jeszcze wydany (formularz wydającego):
+  /// zamiast stanu pokazuje znacznik [draftLabel], a linia „Otrzymał" nie
+  /// twierdzi, że rozkaz czeka na potwierdzenie — maszynista go jeszcze nie
+  /// ma. Sama treść (nagłówek i punkty) jest identyczna z tą po wydaniu.
+  final bool draft;
+
+  static const draftLabel = 'Podgląd — niewydany';
+
+  const SpecialOrderDocument(this.order, {super.key, this.textScale = 1, this.draft = false});
 
   @override
   Widget build(BuildContext context) {
-    final lines = specialOrderLines(order);
+    final lines = [
+      for (final line in specialOrderLines(order))
+        draft && line.startsWith('Otrzymał:')
+            ? 'Otrzymał: ${order.recipientName.isEmpty ? '…' : order.recipientName} — rozkaz jeszcze niewydany'
+            : line,
+    ];
     final base = Theme.of(context).textTheme.bodyLarge ?? const TextStyle(fontSize: 16);
     final body = base.copyWith(fontSize: (base.fontSize ?? 16) * textScale, height: 1.35);
     final revoked = order.status == SpecialOrderStatus.revoked;
@@ -82,7 +127,7 @@ class SpecialOrderDocument extends StatelessWidget {
                 runSpacing: 8,
                 children: [
                   Text(lines.first, style: body.copyWith(fontWeight: FontWeight.bold, fontSize: body.fontSize! * 1.1)),
-                  SpecialOrderStatusChip(order.status),
+                  if (draft) const _DraftChip() else SpecialOrderStatusChip(order.status),
                 ],
               ),
             ),
