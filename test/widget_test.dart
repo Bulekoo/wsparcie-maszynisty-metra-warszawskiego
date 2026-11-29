@@ -87,7 +87,9 @@ const _dlaKazdego = {
   'Egzamin okresowy',
   'Płachty',
 };
-const _jazda = {'Zegar punktualności', 'Checklisty', 'Moje zmiany', 'Moje autoryzacje'};
+// „Rozkazy szczególne" to rozkazy adresowane do prowadzącego pociąg.
+const _jazda = {'Zegar punktualności', 'Rozkazy szczególne', 'Checklisty', 'Moje zmiany', 'Moje autoryzacje'};
+const _wydawanieRozkazow = {'Wydawanie rozkazów'};
 const _zgloszenia = {'Zgłoszenia maszynistów'};
 const _autoryzacje = {'Autoryzacje'};
 const _generatorPrzerw = {'Generator przerw'};
@@ -161,6 +163,7 @@ void main() {
         ..._autoryzacje,
         ..._generatorPrzerw,
         ..._administrator,
+        ..._wydawanieRozkazow,
       });
       expect(find.text('Rozpocznij służbę'), findsOneWidget);
     });
@@ -201,7 +204,9 @@ void main() {
     testWidgets('dyspozytor metra: sensowny ekran bez kafelków jazdy i bez rozpoczynania służby', (tester) async {
       await _pumpHome(tester, await _signedIn(const UserAccess(position: StaffPosition.dyspozytorMetra)));
 
-      expect(_tileLabels(tester), _dlaKazdego);
+      // Wydawanie rozkazów szczególnych to jego narzędzie; własnych rozkazów
+      // („Rozkazy szczególne") nie ma, bo nie prowadzi pociągu.
+      expect(_tileLabels(tester), {..._dlaKazdego, ..._wydawanieRozkazow});
       expect(find.text('Rozpocznij służbę'), findsNothing);
       expect(find.text('Dyspozytor Metra'), findsOneWidget);
     });
@@ -227,6 +232,7 @@ void main() {
         ..._autoryzacje,
         ..._generatorPrzerw,
         ..._administrator,
+        ..._wydawanieRozkazow,
       });
       expect(find.text('Rozpocznij służbę'), findsOneWidget);
       // W nagłówku stanowisko, a flaga administratora jako dopisek obok —
@@ -242,7 +248,18 @@ void main() {
         ),
       );
 
-      expect(_tileLabels(tester), {..._dlaKazdego, ..._generatorPrzerw});
+      expect(_tileLabels(tester), {..._dlaKazdego, ..._wydawanieRozkazow, ..._generatorPrzerw});
+    });
+
+    testWidgets('wydawanie rozkazów nadane indywidualnie (np. dyżurny stacji) dokłada kafelek maszyniście', (tester) async {
+      await _pumpHome(
+        tester,
+        await _signedIn(
+          const UserAccess(position: StaffPosition.maszynista, extra: {Capability.issueSpecialOrders}),
+        ),
+      );
+
+      expect(_tileLabels(tester), {..._dlaKazdego, ..._jazda, ..._wydawanieRozkazow});
     });
   });
 }

@@ -16,9 +16,11 @@ import 'providers/line_speed_restriction_provider.dart';
 import 'providers/roster_provider.dart';
 import 'providers/schedule_provider.dart';
 import 'providers/shift_provider.dart';
+import 'providers/special_order_provider.dart';
 import 'screens/auth_gate.dart';
 import 'services/app_notification_service.dart';
 import 'services/sync_outbox_service.dart';
+import 'widgets/incoming_special_order_gate.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -61,6 +63,11 @@ class _MaszynistaAppState extends State<MaszynistaApp> with WidgetsBindingObserv
   final _incidents = IncidentProvider();
   Timer? _flushTimer;
 
+  // true, gdy pełnoekranowy rozkaz szczególny (albo informacja o jego
+  // odwołaniu) przykrywa aplikację — ustawia to IncomingSpecialOrderGate.
+  // Patrz [didPopRoute].
+  final _specialOrderCovering = ValueNotifier<bool>(false);
+
   @override
   void initState() {
     super.initState();
@@ -83,11 +90,23 @@ class _MaszynistaAppState extends State<MaszynistaApp> with WidgetsBindingObserv
     }
   }
 
+  /// Systemowe „wstecz" (Android, przycisk wstecz przeglądarki) przy
+  /// pełnoekranowym rozkazie szczególnym cofałoby ekran POD rozkazem —
+  /// maszynista, chcąc odruchowo zamknąć rozkaz, po cichu zamknąłby zegar
+  /// punktualności, którego w tej chwili nawet nie widzi. Rozkaz leży nad
+  /// nawigatorem, więc sam tego nie przechwyci; ten obserwator jest
+  /// zarejestrowany w initState, czyli PRZED obserwatorem nawigatora, i
+  /// dostaje „wstecz" jako pierwszy. Zwrócenie true = obsłużone (połknięte);
+  /// rozkaz zamyka się wyłącznie własnymi przyciskami.
+  @override
+  Future<bool> didPopRoute() async => _specialOrderCovering.value;
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _flushTimer?.cancel();
     _incidents.dispose();
+    _specialOrderCovering.dispose();
     super.dispose();
   }
 
@@ -106,6 +125,15 @@ class _MaszynistaAppState extends State<MaszynistaApp> with WidgetsBindingObserv
         ChangeNotifierProvider(create: (_) => ShiftProvider()),
         ChangeNotifierProvider(create: (_) => LineSpeedRestrictionProvider()),
         ChangeNotifierProvider(create: (_) => LineClosureProvider()),
+        // Rozkazy szczególne adresowane do zalogowanego: nasłuch rusza od
+        // razu po zalogowaniu (lazy: false), a nie dopiero, gdy ktoś otworzy
+        // listę — rozkaz ma wyskoczyć nad dowolnym ekranem. Wylogowanie i
+        // zmiana konta przepinają nasłuch przez bindUser.
+        ChangeNotifierProxyProvider<AuthProvider, SpecialOrderProvider>(
+          lazy: false,
+          create: (_) => SpecialOrderProvider(),
+          update: (_, auth, orders) => orders!..bindUser(auth.appUser),
+        ),
       ],
       child: MaterialApp(
         title: 'Maszynista Metra',
@@ -114,6 +142,12 @@ class _MaszynistaAppState extends State<MaszynistaApp> with WidgetsBindingObserv
           colorSchemeSeed: const Color(0xFF00539F),
           brightness: Brightness.dark,
           useMaterial3: true,
+        ),
+        // Nad nawigatorem: przychodzący rozkaz szczególny ma przykryć KAŻDY
+        // ekran (także zegar punktualności i okna dialogowe), a pasek
+        // odłożonego rozkazu ma być widoczny wszędzie.
+        builder: (context, child) => IncomingSpecialOrderGate(
+          child: child ?? const SizedBox.shrink(),
         ),
         home: const AuthGate(),
       ),

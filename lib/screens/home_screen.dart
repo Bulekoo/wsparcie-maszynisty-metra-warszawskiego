@@ -19,6 +19,7 @@ import '../providers/incident_provider.dart';
 import '../providers/line_closure_provider.dart';
 import '../providers/line_speed_restriction_provider.dart';
 import '../providers/shift_provider.dart';
+import '../providers/special_order_provider.dart';
 import '../services/admin_service.dart';
 import '../services/app_settings_service.dart';
 import '../services/auth_service.dart';
@@ -44,6 +45,7 @@ import 'line_speed_restrictions_screen.dart';
 import 'metro_geometry_map_screen.dart';
 import 'my_authorizations_screen.dart';
 import 'my_shifts_screen.dart';
+import 'my_special_orders_screen.dart';
 import 'profile_screen.dart';
 import 'punctuality_clock_screen.dart';
 import 'relief_break_planner_screen.dart';
@@ -52,6 +54,7 @@ import 'roster_screen.dart';
 import 'schedules_screen.dart';
 import 'shift_checklist_gate_screen.dart';
 import 'shift_report_screen.dart';
+import 'special_orders_board_screen.dart';
 import 'start_shift_screen.dart';
 import 'traffic_situation_screen.dart';
 
@@ -634,6 +637,15 @@ class _HomeScreenState extends State<HomeScreen> {
     final canUseBreakPlanner =
         appUser?.can(Capability.useBreakPlanner) ?? false;
     final isAdmin = appUser?.isAdmin ?? false;
+    final canIssueSpecialOrders =
+        appUser?.can(Capability.issueSpecialOrders) ?? false;
+    // Dostawca rozkazów bywa nieobecny w testach tego ekranu — stąd „?".
+    final specialOrders = context.watch<SpecialOrderProvider?>();
+    final pendingSpecialOrders = specialOrders?.pending.length ?? 0;
+    // Rozkaz jest adresowany do osoby: konto bez uprawnienia jazdy, które
+    // mimo to rozkaz dostało, też musi mieć do niego kafelek.
+    final showMySpecialOrders =
+        canDrive || (specialOrders?.orders.isNotEmpty ?? false);
     final activeShift = shiftProvider.activeShift;
 
     return Scaffold(
@@ -756,6 +768,20 @@ class _HomeScreenState extends State<HomeScreen> {
                 childAspectRatio: 1.1,
               ),
               children: [
+                // Dla wydającego (dyspozytor) to główne narzędzie — pierwszy
+                // kafelek; ma własny przycisk „Wydaj rozkaz".
+                if (canIssueSpecialOrders)
+                  _HomeTile(
+                    icon: Icons.fact_check,
+                    label: 'Wydawanie rozkazów',
+                    color: Colors.lightBlueAccent,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const SpecialOrdersBoardScreen(),
+                      ),
+                    ),
+                  ),
                 if (canDrive)
                   _HomeTile(
                     icon: Icons.access_time_filled,
@@ -765,6 +791,24 @@ class _HomeScreenState extends State<HomeScreen> {
                       context,
                       MaterialPageRoute(
                         builder: (_) => const PunctualityClockScreen(),
+                      ),
+                    ),
+                  ),
+                if (showMySpecialOrders)
+                  _HomeTile(
+                    icon: pendingSpecialOrders > 0
+                        ? Icons.assignment_late
+                        : Icons.assignment,
+                    label: 'Rozkazy szczególne',
+                    color: Colors.amber,
+                    // Ile rozkazów czeka na potwierdzenie — liczba, nie sama
+                    // kropka w kolorze.
+                    badge: pendingSpecialOrders,
+                    badgeSemantics: 'czeka na potwierdzenie',
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const MySpecialOrdersScreen(),
                       ),
                     ),
                   ),
@@ -1327,16 +1371,25 @@ class _HomeTile extends StatelessWidget {
   final Color color;
   final VoidCallback onTap;
 
+  /// Licznik w rogu kafelka (np. rozkazy czekające na potwierdzenie);
+  /// 0 — bez licznika.
+  final int badge;
+
+  /// Co liczy [badge] — dla czytników ekranu („2 czeka na potwierdzenie").
+  final String badgeSemantics;
+
   const _HomeTile({
     required this.icon,
     required this.label,
     required this.color,
     required this.onTap,
+    this.badge = 0,
+    this.badgeSemantics = '',
   });
 
   @override
   Widget build(BuildContext context) {
-    return Card(
+    final card = Card(
       color: color.withValues(alpha: 0.15),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
@@ -1358,6 +1411,43 @@ class _HomeTile extends StatelessWidget {
           ],
         ),
       ),
+    );
+    if (badge <= 0) return card;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        card,
+        Positioned(
+          top: 10,
+          right: 10,
+          // Licznik nie przechwytuje dotknięć — cały kafelek zostaje celem.
+          child: IgnorePointer(
+            child: Semantics(
+              label: '$badge $badgeSemantics'.trim(),
+              child: ExcludeSemantics(
+                child: Container(
+                  constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade700,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: Colors.white, width: 1.5),
+                  ),
+                  child: Text(
+                    '$badge',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

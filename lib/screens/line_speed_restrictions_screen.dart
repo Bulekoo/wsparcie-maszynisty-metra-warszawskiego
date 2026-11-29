@@ -6,14 +6,23 @@ import '../models/capability.dart';
 import '../models/line_speed_restriction.dart';
 import '../providers/auth_provider.dart';
 import '../providers/shift_provider.dart';
+import '../providers/special_order_provider.dart';
 import '../services/line_speed_restriction_sync_service.dart';
+import '../widgets/special_orders_hub.dart';
 
-/// Przegląd i potwierdzanie ograniczeń prędkości na liniach — widoczny dla
-/// każdego (żeby zgłaszający widział status własnego zgłoszenia), ale akcje
-/// potwierdzania/odrzucania/kończenia tylko z uprawnieniem "zarządzanie
-/// ruchem" ([Capability.manageTraffic], patrz firestore.rules).
+/// „Ograniczenia na linii": ograniczenia prędkości oraz rozkazy szczególne.
+///
+/// Zakładka ograniczeń — przegląd i potwierdzanie ograniczeń prędkości,
+/// widoczna dla każdego (żeby zgłaszający widział status własnego
+/// zgłoszenia), ale akcje potwierdzania/odrzucania/kończenia tylko z
+/// uprawnieniem "zarządzanie ruchem" ([Capability.manageTraffic], patrz
+/// firestore.rules). Zakładka rozkazów — wejście do własnych rozkazów
+/// szczególnych i do tablicy wydającego (patrz [SpecialOrdersHub]).
 class LineSpeedRestrictionsScreen extends StatefulWidget {
-  const LineSpeedRestrictionsScreen({super.key});
+  /// Zakładka otwarta na starcie: 0 — ograniczenia, 1 — rozkazy szczególne.
+  final int initialTab;
+
+  const LineSpeedRestrictionsScreen({super.key, this.initialTab = 0});
 
   @override
   State<LineSpeedRestrictionsScreen> createState() =>
@@ -38,73 +47,106 @@ class _LineSpeedRestrictionsScreenState
   // To samo uprawnienie, którym reguły Firestore bronią update — inaczej
   // przycisk byłby widoczny, a zapis odrzucany (albo odwrotnie).
   bool get _canModerate =>
-      context.read<AuthProvider>().appUser?.can(Capability.manageTraffic) ?? false;
+      context.read<AuthProvider>().appUser?.can(Capability.manageTraffic) ??
+      false;
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Ograniczenia na linii')),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(8),
-            child: Wrap(
-              spacing: 8,
-              children: _lines
-                  .map(
-                    (l) => ChoiceChip(
-                      label: Text(l),
-                      selected: _selectedLine == l,
-                      onSelected: (_) => setState(() => _selectedLine = l),
-                    ),
-                  )
-                  .toList(),
-            ),
+    final appUser = context.watch<AuthProvider>().appUser;
+    // Dostawca bywa nieobecny w testach tego ekranu — stąd typ z „?".
+    final orders = context.watch<SpecialOrderProvider?>();
+    final pendingOrders = orders?.pending.length ?? 0;
+    return DefaultTabController(
+      length: 2,
+      initialIndex: widget.initialTab.clamp(0, 1),
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Ograniczenia na linii'),
+          bottom: TabBar(
+            tabs: [
+              const Tab(text: 'Ograniczenia prędkości'),
+              // Liczba słowem w nazwie zakładki — nie sama kropka w kolorze.
+              Tab(
+                text: pendingOrders > 0
+                    ? 'Rozkazy szczególne ($pendingOrders)'
+                    : 'Rozkazy szczególne',
+              ),
+            ],
           ),
-          const Divider(height: 1),
-          Expanded(
-            child: StreamBuilder<List<LineSpeedRestriction>>(
-              stream: _sync.watchAllForLine(_selectedLine),
-              builder: (context, snapshot) {
-                if (snapshot.connectionState == ConnectionState.waiting) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                // Po błędzie strumienia (konto jeszcze niezatwierdzone →
-                // permission-denied, brak indeksu) snapshot.data jest null —
-                // bez tej gałęzi ekran ogłaszał "Brak zgłoszonych ograniczeń",
-                // choć na linii mogą obowiązywać aktywne ograniczenia. Fałszywe
-                // "brak" jest tu gorsze niż brak wyniku (jak w zamknięciach).
-                if (snapshot.hasError) {
-                  return Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Text(
-                        'Błąd wczytywania ograniczeń: ${snapshot.error}',
-                        style: const TextStyle(color: Colors.red),
-                        textAlign: TextAlign.center,
-                      ),
+        ),
+        body: TabBarView(
+          children: [
+            _restrictionsTab(),
+            SpecialOrdersHub(
+              canIssue: appUser?.can(Capability.issueSpecialOrders) ?? false,
+              canDrive: appUser?.can(Capability.drive) ?? false,
+              orders: orders,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _restrictionsTab() {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(8),
+          child: Wrap(
+            spacing: 8,
+            children: _lines
+                .map(
+                  (l) => ChoiceChip(
+                    label: Text(l),
+                    selected: _selectedLine == l,
+                    onSelected: (_) => setState(() => _selectedLine = l),
+                  ),
+                )
+                .toList(),
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: StreamBuilder<List<LineSpeedRestriction>>(
+            stream: _sync.watchAllForLine(_selectedLine),
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              // Po błędzie strumienia (konto jeszcze niezatwierdzone →
+              // permission-denied, brak indeksu) snapshot.data jest null —
+              // bez tej gałęzi ekran ogłaszał "Brak zgłoszonych ograniczeń",
+              // choć na linii mogą obowiązywać aktywne ograniczenia. Fałszywe
+              // "brak" jest tu gorsze niż brak wyniku (jak w zamknięciach).
+              if (snapshot.hasError) {
+                return Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(
+                      'Błąd wczytywania ograniczeń: ${snapshot.error}',
+                      style: const TextStyle(color: Colors.red),
+                      textAlign: TextAlign.center,
                     ),
-                  );
-                }
-                final restrictions = snapshot.data ?? [];
-                if (restrictions.isEmpty) {
-                  return const Center(
-                    child: Text('Brak zgłoszonych ograniczeń'),
-                  );
-                }
-                return ListView.builder(
-                  itemCount: restrictions.length,
-                  itemBuilder: (context, index) => _RestrictionTile(
-                    restriction: restrictions[index],
-                    canModerate: _canModerate,
-                    sync: _sync,
                   ),
                 );
-              },
-            ),
+              }
+              final restrictions = snapshot.data ?? [];
+              if (restrictions.isEmpty) {
+                return const Center(child: Text('Brak zgłoszonych ograniczeń'));
+              }
+              return ListView.builder(
+                itemCount: restrictions.length,
+                itemBuilder: (context, index) => _RestrictionTile(
+                  restriction: restrictions[index],
+                  canModerate: _canModerate,
+                  sync: _sync,
+                ),
+              );
+            },
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
