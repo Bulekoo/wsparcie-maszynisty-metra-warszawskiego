@@ -167,6 +167,7 @@ void main() {
         'review_reports',
         'manage_authorizations',
         'manage_rolling_stock',
+        'issue_special_orders',
         'experimental',
       ]);
     });

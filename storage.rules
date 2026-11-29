@@ -25,7 +25,10 @@ service firebase.storage {
     // konto może nie mieć `role`, a stare nie ma `isAdmin`.
     function isAppAdmin() {
       let data = firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
-      return data.get('isAdmin', false) == true || data.get('role', '') == 'administrator';
+      // Zablokowane konto (approved == false) nie jest administratorem —
+      // tak samo jak isAdmin() w firestore.rules.
+      return data.get('approved', true) == true
+        && (data.get('isAdmin', false) == true || data.get('role', '') == 'administrator');
     }
 
     match /rosters/{allPaths=**} {

@@ -16,6 +16,7 @@ enum Capability {
   reviewReports,
   manageAuthorizations,
   manageRollingStock,
+  issueSpecialOrders,
   experimental,
 }
 
@@ -31,6 +32,7 @@ extension CapabilityInfo on Capability {
         Capability.reviewReports => 'review_reports',
         Capability.manageAuthorizations => 'manage_authorizations',
         Capability.manageRollingStock => 'manage_rolling_stock',
+        Capability.issueSpecialOrders => 'issue_special_orders',
         Capability.experimental => 'experimental',
       };
 
@@ -43,6 +45,7 @@ extension CapabilityInfo on Capability {
         Capability.reviewReports => 'Zgłoszenia i raporty wszystkich',
         Capability.manageAuthorizations => 'Autoryzacje maszynistów',
         Capability.manageRollingStock => 'Książki pokładowe taboru',
+        Capability.issueSpecialOrders => 'Wydawanie rozkazów szczególnych',
         Capability.experimental => 'Funkcje eksperymentalne',
       };
 
@@ -59,6 +62,8 @@ extension CapabilityInfo on Capability {
           'Edycja i usuwanie cudzych zgłoszeń, raporty i płynność jazdy cudzych służb.',
         Capability.manageAuthorizations => 'Nadawanie i zmiana autoryzacji (linie, stacje, serie taboru).',
         Capability.manageRollingStock => 'Książki pokładowe wszystkich składów, nie tylko własnego.',
+        Capability.issueSpecialOrders =>
+          'Wydawanie i odwoływanie rozkazów szczególnych „S" i „O"; wgląd w aktywne służby, żeby wskazać pociąg.',
         Capability.experimental => 'Funkcje w fazie testów, np. automatyczne wykrywanie odjazdu.',
       };
 
@@ -102,8 +107,8 @@ const Map<StaffPosition, Set<Capability>> kPositionCapabilities = {
   StaffPosition.instruktor: _management,
   StaffPosition.starszyMaszynista: {Capability.drive},
   StaffPosition.maszynista: {Capability.drive},
-  StaffPosition.dyspozytorMetra: {Capability.manageTraffic},
-  StaffPosition.dyspozytorElektrowozowni: {Capability.manageRollingStock},
+  StaffPosition.dyspozytorMetra: {Capability.manageTraffic, Capability.issueSpecialOrders},
+  StaffPosition.dyspozytorElektrowozowni: {Capability.manageRollingStock, Capability.issueSpecialOrders},
   StaffPosition.mistrzWarsztatu: {Capability.manageRollingStock},
   StaffPosition.warsztatowiec: {Capability.manageRollingStock},
 };

@@ -120,6 +120,7 @@ const CAPABILITIES = [
   'review_reports',
   'manage_authorizations',
   'manage_rolling_stock',
+  'issue_special_orders',
   'experimental',
 ];
 
@@ -181,7 +182,15 @@ function accessOf(actor, table) {
   if (doc.isBetaTester === true) caps.add('experimental');
   // Konto bez pola `approved` (sprzed jego wprowadzenia) jest zatwierdzone.
   const approved = !Object.hasOwn(doc, 'approved') || doc.approved === true;
-  return { signedIn: true, approved, isAdmin, position, can: (cap) => isAdmin || caps.has(cap) };
+  // Konto niezatwierdzone (zablokowane) nie ma na serwerze NIC: ani flagi
+  // administratora, ani uprawnień ze stanowiska.
+  return {
+    signedIn: true,
+    approved,
+    isAdmin: approved && isAdmin,
+    position,
+    can: (cap) => approved && (isAdmin || caps.has(cap)),
+  };
 }
 
 // ── Katalog operacji ─────────────────────────────────────────────────────
@@ -302,13 +311,14 @@ function buildCatalog() {
   const shiftOf = (uid) => seedDoc('shifts', (c) => ({ uid: uid(c), line: 'M1', status: 'active' }));
   const ownShift = shiftOf((c) => c.uid);
   const othersShift = shiftOf(() => SOMEONE_ELSE);
-  const readsAllShifts = (a) => a.can('review_reports') || a.can('use_break_planner');
+  const readsAllShifts = (a) =>
+    a.can('review_reports') || a.can('use_break_planner') || a.can('issue_special_orders');
   add('shifts: odczyt własnej służby', () => true, { seed: ownShift, run: getDoc('shifts') });
-  add('shifts: odczyt cudzej służby [review_reports lub use_break_planner]', readsAllShifts, {
+  add('shifts: odczyt cudzej służby [review_reports, use_break_planner lub issue_special_orders]', readsAllShifts, {
     seed: othersShift,
     run: getDoc('shifts'),
   });
-  add('shifts: lista wszystkich służb [review_reports lub use_break_planner]', readsAllShifts, {
+  add('shifts: lista wszystkich służb [review_reports, use_break_planner lub issue_special_orders]', readsAllShifts, {
     run: listAll('shifts'),
   });
   add('shifts: lista własnych służb', () => true, {
@@ -501,6 +511,103 @@ function buildCatalog() {
     run: getDoc('sekrety'),
   });
   add('nieznana kolekcja: zapis [nikt]', () => false, { run: setDoc('sekrety', () => ({ x: 1 })) });
+
+  // ── special_orders ──
+  const issues = can('issue_special_orders');
+  const orderBody = (over) => ({
+    kind: 'S',
+    place: 'M1',
+    number: '7',
+    trainLabel: '5/23',
+    orderDate: '2026-11-29',
+    clauses: [{ templateId: 's1b', sectionTitle: '1. Zezwalam:', text: 'przejechać…' }],
+    issuedByName: 'Dyspozytor',
+    recipientName: 'Maszynista',
+    status: 'issued',
+    ...over,
+  });
+  const orderSeed = (over) => seedDoc('special_orders', (c) => orderBody(over(c)));
+  const toMe = orderSeed((c) => ({ issuedByUid: SOMEONE_ELSE, recipientUid: c.uid }));
+  const toOther = orderSeed(() => ({ issuedByUid: SOMEONE_ELSE, recipientUid: 'inny_maszynista' }));
+  const byMe = orderSeed((c) => ({ issuedByUid: c.uid, recipientUid: 'inny_maszynista' }));
+  const ackPatch = () => ({ status: 'acknowledged', acknowledgedByName: 'Ja', acknowledgedAt: 1 });
+  const revokePatch = (c) => ({
+    status: 'revoked',
+    revokedByUid: c.uid,
+    revokedByName: 'Ja',
+    revokedAt: 1,
+    revokeReason: 'pomyłka',
+  });
+
+  add('special_orders: odczyt rozkazu adresowanego do mnie', (a) => a.approved, {
+    seed: toMe,
+    run: getDoc('special_orders'),
+  });
+  add('special_orders: odczyt cudzego rozkazu [issue_special_orders]', issues, {
+    seed: toOther,
+    run: getDoc('special_orders'),
+  });
+  add('special_orders: lista moich rozkazów', (a) => a.approved, {
+    run: (db, c) => db.collection('special_orders').where('recipientUid', '==', c.uid).get(),
+  });
+  add('special_orders: lista wszystkich z dnia [issue_special_orders]', issues, {
+    run: (db) => db.collection('special_orders').where('orderDate', '==', '2026-11-29').get(),
+  });
+  add('special_orders: wydanie rozkazu [issue_special_orders]', issues, {
+    run: setDoc('special_orders', (c) => orderBody({ issuedByUid: c.uid, recipientUid: 'inny_maszynista' })),
+  });
+  add('special_orders: wydanie rozkazu podpisanego cudzym uid [nikt]', () => false, {
+    run: setDoc('special_orders', () => orderBody({ issuedByUid: SOMEONE_ELSE, recipientUid: 'inny_maszynista' })),
+  });
+  add('special_orders: wydanie rozkazu od razu „potwierdzonego" [nikt]', () => false, {
+    run: setDoc('special_orders', (c) =>
+      orderBody({ issuedByUid: c.uid, recipientUid: 'inny_maszynista', status: 'acknowledged', acknowledgedAt: 1 }),
+    ),
+  });
+  add('special_orders: wydanie rozkazu bez adresata [nikt]', () => false, {
+    run: setDoc('special_orders', (c) => orderBody({ issuedByUid: c.uid, recipientUid: '' })),
+  });
+  add('special_orders: potwierdzenie rozkazu adresowanego do mnie', (a) => a.approved, {
+    seed: toMe,
+    run: updateDoc('special_orders', ackPatch),
+  });
+  add('special_orders: potwierdzenie cudzego rozkazu [nikt]', () => false, {
+    seed: toOther,
+    run: updateDoc('special_orders', ackPatch),
+  });
+  add('special_orders: adresat zmienia treść przy potwierdzeniu [nikt]', () => false, {
+    seed: toMe,
+    run: updateDoc('special_orders', () => ({ ...ackPatch(), number: '8' })),
+  });
+  add('special_orders: adresat zmienia samą treść [nikt]', () => false, {
+    seed: toMe,
+    run: updateDoc('special_orders', () => ({ trainLabel: '9/99' })),
+  });
+  add('special_orders: ponowne potwierdzenie już potwierdzonego [nikt]', () => false, {
+    seed: orderSeed((c) => ({ issuedByUid: SOMEONE_ELSE, recipientUid: c.uid, status: 'acknowledged', acknowledgedAt: 1 })),
+    run: updateDoc('special_orders', () => ({ status: 'acknowledged', acknowledgedByName: 'Inny', acknowledgedAt: 2 })),
+  });
+  add('special_orders: potwierdzenie odwołanego [nikt]', () => false, {
+    seed: orderSeed((c) => ({ issuedByUid: SOMEONE_ELSE, recipientUid: c.uid, status: 'revoked', revokedAt: 1 })),
+    run: updateDoc('special_orders', ackPatch),
+  });
+  add('special_orders: odwołanie rozkazu [issue_special_orders]', issues, {
+    seed: byMe,
+    run: updateDoc('special_orders', revokePatch),
+  });
+  add('special_orders: odwołanie podpisane cudzym uid [nikt]', () => false, {
+    seed: byMe,
+    run: updateDoc('special_orders', (c) => ({ ...revokePatch(c), revokedByUid: SOMEONE_ELSE })),
+  });
+  add('special_orders: wydający dopisuje potwierdzenie za maszynistę [nikt]', () => false, {
+    seed: byMe,
+    run: updateDoc('special_orders', ackPatch),
+  });
+  add('special_orders: wydający zmienia treść wydanego rozkazu [nikt]', () => false, {
+    seed: byMe,
+    run: updateDoc('special_orders', () => ({ number: '8' })),
+  });
+  add('special_orders: usunięcie [admin]', admin, { seed: byMe, run: deleteDoc('special_orders') });
 
   return ops;
 }

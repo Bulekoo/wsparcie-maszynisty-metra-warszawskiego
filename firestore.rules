@@ -23,8 +23,22 @@ service cloud.firestore {
       return data.get('isAdmin', false) == true || data.get('role', '') == 'administrator';
     }
 
+    // Konto niezatwierdzone (zablokowane przełącznikiem „Konto zatwierdzone"
+    // w edycji konta) nie ma NIC: ani administratora, ani uprawnień ze
+    // stanowiska. Wcześniej blokada działała tylko w aplikacji (AuthGate) —
+    // serwer nadal przepuszczał zapisy zablokowanego instruktora czy
+    // administratora, bo sprawdzał samą rolę. Konta sprzed wprowadzenia
+    // flagi `approved` (bez pola) są zatwierdzone, jak w AuthService.
+    function isApprovedData(data) {
+      return data.get('approved', true) == true;
+    }
+
     function isAdmin() {
-      return request.auth != null && isAdminData(userData());
+      return request.auth != null && isApprovedAdminData(userData());
+    }
+
+    function isApprovedAdminData(data) {
+      return isApprovedData(data) && isAdminData(data);
     }
 
     // Tabela "stanowisko -> uprawnienia" — kopia kPositionCapabilities.
@@ -41,8 +55,8 @@ service cloud.firestore {
         'instruktor': ['drive', 'edit_duty_roster', 'edit_monthly_schedule', 'use_break_planner', 'manage_traffic', 'review_reports', 'manage_authorizations', 'manage_rolling_stock'],
         'starszy_maszynista': ['drive'],
         'maszynista': ['drive'],
-        'dyspozytor_metra': ['manage_traffic'],
-        'dyspozytor_elektrowozowni': ['manage_rolling_stock'],
+        'dyspozytor_metra': ['manage_traffic', 'issue_special_orders'],
+        'dyspozytor_elektrowozowni': ['manage_rolling_stock', 'issue_special_orders'],
         'mistrz_warsztatu': ['manage_rolling_stock'],
         'warsztatowiec': ['manage_rolling_stock']
       };
@@ -80,14 +94,17 @@ service cloud.firestore {
     }
 
     function can(cap) {
-      return request.auth != null && hasCapability(userData(), cap);
+      return request.auth != null && approvedCapability(userData(), cap);
+    }
+
+    function approvedCapability(data, cap) {
+      return isApprovedData(data) && hasCapability(data, cap);
     }
 
     // Konta sprzed wprowadzenia flagi `approved` (bez tego pola w dokumencie)
     // są traktowane jako już zatwierdzone — patrz AuthService.
     function isApproved() {
-      return request.auth != null &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('approved', true) == true;
+      return request.auth != null && isApprovedData(userData());
     }
 
     // Profil użytkownika: samodzielna rejestracja jest wyłączona — konta
@@ -196,7 +213,10 @@ service cloud.firestore {
     // bez tego konto z samym generatorem dostawało permission-denied.
     match /shifts/{shiftId} {
       allow read: if request.auth != null &&
-        (resource.data.uid == request.auth.uid || can('review_reports') || can('use_break_planner'));
+        (resource.data.uid == request.auth.uid || can('review_reports') || can('use_break_planner')
+          // Wydający rozkaz szczególny wskazuje pociąg z listy aktywnych
+          // służb — stamtąd bierze się adresat (maszynista tego pociągu).
+          || can('issue_special_orders'));
       // Służba „jako maszynista / starszy maszynista" to JAZDA: funkcja
       // extendAuthorizationOnShiftStart przedłuża po niej ważność
       // autoryzacji, ufając polu `role` służby. Stanowiska bez uprawnienia
@@ -363,6 +383,54 @@ service cloud.firestore {
                     && request.resource.data.createdByUid == request.auth.uid
                     && request.resource.data.status == 'active';
       allow update: if can('manage_traffic');
+      allow delete: if isAdmin();
+    }
+
+    // Rozkazy szczególne „S" i „O" (patrz lib/models/special_order.dart).
+    // Dyspozytor albo dyżurny dyktuje rozkaz przez radio i wydaje go tu;
+    // maszynista potwierdza treść i odbiór; wydający widzi potwierdzenie.
+    //
+    // Treść rozkazu jest NIEZMIENNA od wydania. Po utworzeniu wolno zmienić
+    // tylko dwie rzeczy i każdą tylko właściwej stronie:
+    //  - adresat: jednorazowe potwierdzenie (issued -> acknowledged) i
+    //    wyłącznie pola „Otrzymał" — nie może niczego w treści poprawić,
+    //    cofnąć potwierdzenia ani potwierdzić cudzego rozkazu;
+    //  - wydający (uprawnienie issue_special_orders): odwołanie, podpisane
+    //    własnym uid — nie może dopisać potwierdzenia za maszynistę.
+    // Pomyłkę w treści poprawia się odwołaniem i wydaniem nowego rozkazu,
+    // jak na papierze.
+    match /special_orders/{orderId} {
+      // Adresat i wydający czytają swoje; kto wydaje rozkazy, widzi
+      // wszystkie (tablica dyspozytora). Zapytania aplikacji filtrują po
+      // recipientUid albo po dacie — patrz SpecialOrderSyncService.
+      allow read: if isApproved()
+                  && (resource.data.recipientUid == request.auth.uid
+                      || resource.data.issuedByUid == request.auth.uid
+                      || can('issue_special_orders'));
+      allow create: if can('issue_special_orders')
+                    && request.resource.data.issuedByUid == request.auth.uid
+                    && request.resource.data.status == 'issued'
+                    && request.resource.data.recipientUid is string
+                    && request.resource.data.recipientUid.size() > 0
+                    && !('acknowledgedAt' in request.resource.data)
+                    && !('acknowledgedByName' in request.resource.data)
+                    && !('revokedAt' in request.resource.data);
+      allow update: if isApproved()
+                    && (
+                      (resource.data.recipientUid == request.auth.uid
+                        && resource.data.status == 'issued'
+                        && request.resource.data.status == 'acknowledged'
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                             'status', 'acknowledgedByName', 'acknowledgedAt'
+                           ]))
+                      || (can('issue_special_orders')
+                        && resource.data.status != 'revoked'
+                        && request.resource.data.status == 'revoked'
+                        && request.resource.data.revokedByUid == request.auth.uid
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                             'status', 'revokedByUid', 'revokedByName', 'revokedAt', 'revokeReason'
+                           ]))
+                    );
       allow delete: if isAdmin();
     }
   }

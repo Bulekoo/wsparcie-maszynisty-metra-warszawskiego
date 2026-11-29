@@ -187,6 +187,14 @@ describe('administrator aplikacji (flaga isAdmin, niezależna od stanowiska)', (
   });
 });
 
+// Porównanie „przed i po" ma sens tylko dla tego, co istniało przed zmianą:
+// kolekcja rozkazów szczególnych doszła później, więc stare reguły
+// odmawiają tam wszystkiego z definicji — to nie jest regresja.
+const NEW_COLLECTIONS = ['special_orders:'];
+function sinceBefore(outcomes) {
+  return new Map([...outcomes].filter(([name]) => !NEW_COLLECTIONS.some((prefix) => name.startsWith(prefix))));
+}
+
 describe('(b) konta sprzed stanowisk (samo pole role) zachowują się dokładnie jak przed zmianą', () => {
   const legacyActors = [
     { key: 'old_maszynista', doc: { role: 'maszynista' } },
@@ -196,8 +204,6 @@ describe('(b) konta sprzed stanowisk (samo pole role) zachowują się dokładnie
     { key: 'old_maszynista_appr', doc: { role: 'maszynista', approved: true } },
     { key: 'old_instruktor_appr', doc: { role: 'instruktor', approved: true } },
     { key: 'old_maszynista_unappr', doc: { role: 'maszynista', approved: false } },
-    { key: 'old_instruktor_unappr', doc: { role: 'instruktor', approved: false } },
-    { key: 'old_admin_unappr', doc: { role: 'administrator', approved: false } },
     { key: 'old_planner', doc: { role: 'maszynista', canUseBreakPlanner: true } },
     { key: 'old_planner_off', doc: { role: 'maszynista', canUseBreakPlanner: false } },
     { key: 'old_beta', doc: { role: 'starszy_maszynista', isBetaTester: true } },
@@ -211,9 +217,30 @@ describe('(b) konta sprzed stanowisk (samo pole role) zachowują się dokładnie
     it(`${actor.key}: te same odpowiedzi pod regułami sprzed zmiany i po niej`, async () => {
       const now = await runCatalog(env, actor);
       const previously = await runCatalog(envBefore, actor);
-      assert.deepEqual(differences(now, previously, 'po zmianie', 'przed zmianą'), []);
+      assert.deepEqual(differences(now, sinceBefore(previously), 'po zmianie', 'przed zmianą'), []);
       // I zgodnie z modelem — dawna rola czytana jak stanowisko.
       assert.deepEqual(differences(now, expectedOutcomes(actor, TABLE), 'reguły', 'oczekiwane'), []);
+    });
+  }
+
+  for (const actor of [
+    { key: 'old_instruktor_unappr', doc: { role: 'instruktor', approved: false } },
+    { key: 'old_admin_unappr', doc: { role: 'administrator', approved: false } },
+  ]) {
+    it(`${actor.key}: zablokowane konto traci na serwerze to, co dawała mu rola (naprawiona luka)`, async () => {
+      // Przed zmianą reguły pytały o samą rolę, więc konto zablokowane
+      // przełącznikiem „Konto zatwierdzone" nadal mogło zapisywać płachty
+      // czy zarządzać kontami — blokada działała tylko w aplikacji. Teraz
+      // zablokowane konto odpowiada modelowi (nic poza własnym profilem), a
+      // każda różnica względem starych reguł idzie wyłącznie w stronę odmowy.
+      const now = await runCatalog(env, actor);
+      const previously = await runCatalog(envBefore, actor);
+      assert.deepEqual(differences(now, expectedOutcomes(actor, TABLE), 'reguły', 'oczekiwane'), []);
+      const changed = differences(now, sinceBefore(previously), 'po zmianie', 'przed zmianą');
+      assert.ok(changed.length > 0, 'stare reguły powinny były przepuszczać zablokowane konto');
+      for (const line of changed) {
+        assert.match(line, /po zmianie=deny, przed zmianą=allow$/, line);
+      }
     });
   }
 
@@ -227,7 +254,7 @@ describe('(b) konta sprzed stanowisk (samo pole role) zachowują się dokładnie
     const actor = { key: 'old_no_role', doc: { firstName: 'Bez', lastName: 'Roli' } };
     const now = await runCatalog(env, actor);
     const previously = await runCatalog(envBefore, actor);
-    assert.deepEqual(differences(now, previously, 'po zmianie', 'przed zmianą'), [
+    assert.deepEqual(differences(now, sinceBefore(previously), 'po zmianie', 'przed zmianą'), [
       "line_speed_restrictions: zgłoszenie 'pending' [tylko BEZ manage_traffic]: po zmianie=allow, przed zmianą=deny",
     ]);
     assert.deepEqual(differences(now, expectedOutcomes(actor, TABLE), 'reguły', 'oczekiwane'), []);
@@ -242,8 +269,8 @@ describe('(b) konta sprzed stanowisk (samo pole role) zachowują się dokładnie
     for (const name of [
       'users: lista kont [manage_authorizations lub edit_duty_roster]',
       'users: nadanie autoryzacji cudzemu kontu [manage_authorizations]',
-      'shifts: odczyt cudzej służby [review_reports lub use_break_planner]',
-      'shifts: lista wszystkich służb [review_reports lub use_break_planner]',
+      'shifts: odczyt cudzej służby [review_reports, use_break_planner lub issue_special_orders]',
+      'shifts: lista wszystkich służb [review_reports, use_break_planner lub issue_special_orders]',
       'shift_motion_samples: odczyt cudzych [review_reports]',
       'train_order_swaps: utworzenie [manage_traffic]',
       'train_order_swaps: zmiana [manage_traffic]',
@@ -472,8 +499,8 @@ describe('(d) uprawnienia nadane indywidualnie', () => {
       { key: 'planner_position', doc: { position: 'warsztatowiec', canUseBreakPlanner: true } },
     ]) {
       const actual = await assertMatchesOracle(actor);
-      assert.equal(actual.get('shifts: odczyt cudzej służby [review_reports lub use_break_planner]'), 'allow');
-      assert.equal(actual.get('shifts: lista wszystkich służb [review_reports lub use_break_planner]'), 'allow');
+      assert.equal(actual.get('shifts: odczyt cudzej służby [review_reports, use_break_planner lub issue_special_orders]'), 'allow');
+      assert.equal(actual.get('shifts: lista wszystkich służb [review_reports, use_break_planner lub issue_special_orders]'), 'allow');
       assert.equal(actual.get('shift_motion_samples: odczyt cudzych [review_reports]'), 'deny');
       assert.equal(actual.get('crew_rosters: zmiana [edit_duty_roster]'), 'deny');
     }
@@ -484,7 +511,7 @@ describe('(d) uprawnienia nadane indywidualnie', () => {
       key: 'planner_extra',
       doc: { position: 'maszynista', extraCapabilities: ['use_break_planner'] },
     });
-    assert.equal(actual.get('shifts: odczyt cudzej służby [review_reports lub use_break_planner]'), 'allow');
+    assert.equal(actual.get('shifts: odczyt cudzej służby [review_reports, use_break_planner lub issue_special_orders]'), 'allow');
   });
 
   it('zepsute pola nie dają dostępu i nie odbierają tego, co własne', async () => {
@@ -520,6 +547,80 @@ describe('(d) uprawnienia nadane indywidualnie', () => {
   });
 });
 
+describe('rozkazy szczególne: wydanie → potwierdzenie → wgląd', () => {
+  const order = (over) => ({
+    kind: 'O',
+    place: 'M1',
+    station: '',
+    number: '3',
+    trainLabel: '5/23',
+    orderDate: '2026-11-29',
+    clauses: [{ templateId: 'o1c', sectionTitle: '1. Nakazuję:', text: 'wykonać pracę pociągu pogotowia…' }],
+    issuedByName: 'Dyspozytor',
+    recipientName: 'Maszynista',
+    status: 'issued',
+    ...over,
+  });
+
+  it('dyspozytor wydaje, maszynista potwierdza raz, obie strony czytają — nikt nie rusza treści', async () => {
+    await seedUser('so_dysp', userDocAsWrittenByApp({ position: 'dyspozytor_metra' }));
+    await seedUser('so_masz', userDocAsWrittenByApp({ position: 'maszynista' }));
+    await seedUser('so_obcy', userDocAsWrittenByApp({ position: 'maszynista' }));
+
+    await asUser(env, 'so_dysp', (db) =>
+      assertSucceeds(db.doc('special_orders/flow1').set(order({ issuedByUid: 'so_dysp', recipientUid: 'so_masz' }))),
+    );
+    // Postronny maszynista nie przeczyta ani nie potwierdzi cudzego rozkazu.
+    await asUser(env, 'so_obcy', async (db) => {
+      await assertFails(db.doc('special_orders/flow1').get());
+      await assertFails(
+        db.doc('special_orders/flow1').update({ status: 'acknowledged', acknowledgedByName: 'Obcy', acknowledgedAt: 1 }),
+      );
+    });
+    await asUser(env, 'so_masz', async (db) => {
+      const ref = db.doc('special_orders/flow1');
+      await assertSucceeds(ref.get());
+      // Potwierdzenie nie może przy okazji poprawić treści…
+      await assertFails(ref.update({ status: 'acknowledged', acknowledgedByName: 'M', acknowledgedAt: 1, number: '4' }));
+      await assertSucceeds(ref.update({ status: 'acknowledged', acknowledgedByName: 'Maszynista', acknowledgedAt: 1 }));
+      // …ani zostać powtórzone, cofnięte czy zamienione na odwołanie.
+      await assertFails(ref.update({ status: 'acknowledged', acknowledgedByName: 'Inny', acknowledgedAt: 2 }));
+      await assertFails(ref.update({ status: 'issued' }));
+      await assertFails(ref.update({ status: 'revoked', revokedByUid: 'so_masz', revokedByName: 'M', revokedAt: 1 }));
+      // Rozkaz zostaje do wglądu.
+      await assertSucceeds(ref.get());
+      await assertFails(ref.delete());
+    });
+    await asUser(env, 'so_dysp', async (db) => {
+      const ref = db.doc('special_orders/flow1');
+      const snap = await assertSucceeds(ref.get());
+      assert.equal(snap.data().status, 'acknowledged');
+      await assertFails(ref.update({ number: '9' }));
+      await assertFails(ref.update({ acknowledgedByName: 'Podmieniony' }));
+      // Potwierdzony rozkaz nadal można odwołać (np. „do odwołania").
+      await assertSucceeds(
+        ref.update({ status: 'revoked', revokedByUid: 'so_dysp', revokedByName: 'Dyspozytor', revokedAt: 2, revokeReason: '' }),
+      );
+      // Odwołanego nie da się odwołać ponownie ani „przywrócić".
+      await assertFails(
+        ref.update({ status: 'revoked', revokedByUid: 'so_dysp', revokedByName: 'Dyspozytor', revokedAt: 3, revokeReason: 'x' }),
+      );
+      await assertFails(ref.update({ status: 'issued' }));
+    });
+  });
+
+  it('maszynista nie wyda rozkazu; uprawnienie nadane indywidualnie wystarcza', async () => {
+    await seedUser('so_m2', userDocAsWrittenByApp({ position: 'maszynista' }));
+    await seedUser('so_dyzurny', userDocAsWrittenByApp({ position: 'maszynista', extra: ['issue_special_orders'] }));
+    await asUser(env, 'so_m2', (db) =>
+      assertFails(db.doc('special_orders/x1').set(order({ issuedByUid: 'so_m2', recipientUid: 'so_dyzurny' }))),
+    );
+    await asUser(env, 'so_dyzurny', (db) =>
+      assertSucceeds(db.doc('special_orders/x2').set(order({ issuedByUid: 'so_dyzurny', recipientUid: 'so_m2' }))),
+    );
+  });
+});
+
 describe('(e) niezalogowany i niezatwierdzony', () => {
   it('niezalogowany: nic poza odczytem jednego wpisu login_lookup (ekran logowania)', async () => {
     const actual = await runCatalog(env, { key: 'anon', doc: null, auth: false });
@@ -547,6 +648,14 @@ describe('(e) niezalogowany i niezatwierdzony', () => {
     { key: 'unappr_new', doc: userDocAsWrittenByApp({ position: 'maszynista', approved: false }) },
     { key: 'unappr_starszy', doc: userDocAsWrittenByApp({ position: 'starszy_maszynista', approved: false }) },
     { key: 'unappr_warsztat', doc: userDocAsWrittenByApp({ position: 'warsztatowiec', approved: false }) },
+    // Zablokowanie ma działać także na konta z uprawnieniami — i na
+    // administratora: niezatwierdzony nie zarządza niczym.
+    { key: 'unappr_instruktor', doc: userDocAsWrittenByApp({ position: 'instruktor', approved: false }) },
+    { key: 'unappr_kierownik', doc: userDocAsWrittenByApp({ position: 'kierownik', approved: false }) },
+    { key: 'unappr_dyspozytor', doc: userDocAsWrittenByApp({ position: 'dyspozytor_metra', approved: false }) },
+    { key: 'unappr_admin', doc: userDocAsWrittenByApp({ position: 'maszynista', isAdmin: true, approved: false }) },
+    { key: 'unappr_legacy_admin', doc: { role: 'administrator', approved: false } },
+    { key: 'unappr_extra', doc: userDocAsWrittenByApp({ position: 'maszynista', extra: ['edit_duty_roster'], approved: false }) },
     // Zalogowany w Firebase Auth, ale bez dokumentu w /users.
     { key: 'unappr_ghost', doc: null },
   ]) {
