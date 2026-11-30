@@ -10,35 +10,47 @@ import '../screens/special_order_acknowledge_screen.dart';
 import '../services/app_notification_service.dart';
 import 'special_order_document.dart';
 
-/// Reakcja na zdarzenie rozkazu (dźwięk, wibracja, powiadomienie) —
-/// wstrzykiwana, żeby testy nie dotykały wtyczek.
+/// Jak długo po pojawieniu się (albo podmianie) pełnego ekranu przyciski
+/// „Rozumiem" i „Odłóż" są nieaktywne. Pełny ekran wyskakuje bez
+/// uprzedzenia, często dokładnie pod kciuk, który właśnie coś naciskał (np.
+/// potwierdzenie odjazdu na zegarze punktualności) — bez tej zwłoki jedno
+/// przypadkowe dotknięcie zamykało informację o odwołaniu, zanim maszynista
+/// ją zobaczył.
+const kSpecialOrderArmDelay = Duration(seconds: 1);
+
+/// Co ile powtarzamy sygnał o odłożonym, wciąż niepotwierdzonym rozkazie.
+const kSpecialOrderReminderInterval = Duration(minutes: 2);
+
+/// Reakcja na zdarzenie rozkazu (wibracja, powiadomienie) — wstrzykiwana,
+/// żeby testy nie dotykały wtyczek.
 typedef SpecialOrderAlert = void Function(SpecialOrderEvent event);
 
 /// Tytuł i treść powiadomienia o zdarzeniu — czysta funkcja, do testów.
 ({String title, String body}) specialOrderAlertText(SpecialOrderEvent event) {
   final order = event.order;
   final name = specialOrderShortTitle(order);
+  final issued = 'Pociąg ${order.trainLabel}. Wydał: ${order.issuedByName}, godz. ${specialOrderClock(order.issuedAt)}.';
   switch (event.kind) {
     case SpecialOrderEventKind.received:
-      return (
-        title: '$name — potwierdź odbiór',
-        body: 'Pociąg ${order.trainLabel}. Wydał: ${order.issuedByName}, godz. ${specialOrderClock(order.issuedAt)}.',
-      );
+      return (title: '$name — potwierdź odbiór', body: issued);
+    case SpecialOrderEventKind.reminder:
+      return (title: '$name — nadal niepotwierdzony', body: issued);
     case SpecialOrderEventKind.revoked:
-      final at = order.revokedAt;
       return (
         title: '$name ODWOŁANY',
         body: [
-          'Odwołał: ${order.revokedByName}${at == null ? '' : ', godz. ${specialOrderClock(at)}'}.',
+          '${specialOrderRevokedByLabel(order)}.',
           if (order.revokeReason.isNotEmpty) 'Powód: ${order.revokeReason}',
         ].join(' '),
       );
   }
 }
 
-/// Domyślna reakcja: wibracja, dźwięk systemowy i lokalne powiadomienie.
-/// Wszystko best-effort — rozkaz i tak stoi na pełnym ekranie, więc brak
-/// wibracji (web) czy zgody na powiadomienia nie może niczego wywrócić.
+/// Domyślna reakcja: wibracja i lokalne powiadomienie. Bez dźwięku z
+/// aplikacji — dźwięk daje samo powiadomienie, o ile system na to pozwala.
+/// Wszystko best-effort: brak wibracji (web) czy zgody na powiadomienia nie
+/// może niczego wywrócić, a rozkaz i tak stoi na pełnym ekranie albo na
+/// stałym pasku.
 void defaultSpecialOrderAlert(SpecialOrderEvent event) {
   final text = specialOrderAlertText(event);
   void bestEffort(Future<void> Function() action) {
@@ -48,7 +60,6 @@ void defaultSpecialOrderAlert(SpecialOrderEvent event) {
   }
 
   bestEffort(HapticFeedback.vibrate);
-  bestEffort(() => SystemSound.play(SystemSoundType.alert));
   bestEffort(() => AppNotificationService().show(title: text.title, body: text.body));
 }
 
@@ -59,12 +70,20 @@ void defaultSpecialOrderAlert(SpecialOrderEvent event) {
 ///  - rozkaz czekający na potwierdzenie: pełny ekran z treścią i
 ///    potwierdzeniem; kilka — po kolei, w kolejności wydania, z licznikiem;
 ///  - „Odłóż" (maszynista prowadzi pociąg): pełny ekran znika, zostaje pasek
-///    na górze każdego ekranu aż do potwierdzenia albo odwołania;
+///    na górze każdego ekranu aż do potwierdzenia albo odwołania, a sygnał
+///    powtarza się co [reminderInterval];
+///  - rozkaz zaległy (patrz [kSpecialOrderStaleAfter]): sam NIE staje na
+///    pełnym ekranie i nie daje sygnału — ma stały pasek, a dotknięcie paska
+///    otwiera go do przeczytania i potwierdzenia;
 ///  - odwołanie rozkazu: jednorazowa informacja z „Rozumiem" — przed
-///    czekającymi rozkazami, bo cofnięte zezwolenie jest pilniejsze.
+///    czekającymi rozkazami, bo cofnięte zezwolenie jest pilniejsze;
+///  - brak połączenia / zerwany nasłuch: nieblokujący pasek (tylko u kont,
+///    które rozkazów się spodziewają albo jakiś mają).
 ///
 /// Leży nad nawigatorem, więc NIE ma tu Overlay ani tras: żadnych dialogów,
-/// podpowiedzi (Tooltip) ani pól tekstowych — tylko zwykłe widgety.
+/// podpowiedzi (Tooltip) ani pól tekstowych — tylko zwykłe widgety. Z tego
+/// samego powodu systemowe „wstecz" trafia do nawigatora POD pełnym ekranem;
+/// żeby je połknąć, aplikacja dostaje [covering].
 class IncomingSpecialOrderGate extends StatefulWidget {
   final Widget child;
 
@@ -74,7 +93,28 @@ class IncomingSpecialOrderGate extends StatefulWidget {
   /// Domyślnie [defaultSpecialOrderAlert].
   final SpecialOrderAlert? alert;
 
-  const IncomingSpecialOrderGate({super.key, required this.child, this.provider, this.alert});
+  /// Bramka ustawia tu `true`, gdy pełny ekran (rozkaz albo odwołanie)
+  /// przykrywa aplikację, i `false`, gdy nie przykrywa. Zmiana idzie PO
+  /// klatce, w której przykrycie się zmieniło — nigdy w trakcie budowania —
+  /// oraz (na `false`) po klatce, w której bramkę usunięto z drzewa albo
+  /// podano jej inny notifier.
+  final ValueNotifier<bool>? covering;
+
+  /// Patrz [kSpecialOrderArmDelay]. Zero wyłącza zwłokę (testy).
+  final Duration armDelay;
+
+  /// Patrz [kSpecialOrderReminderInterval].
+  final Duration reminderInterval;
+
+  const IncomingSpecialOrderGate({
+    super.key,
+    required this.child,
+    this.provider,
+    this.alert,
+    this.covering,
+    this.armDelay = kSpecialOrderArmDelay,
+    this.reminderInterval = kSpecialOrderReminderInterval,
+  });
 
   @override
   State<IncomingSpecialOrderGate> createState() => _IncomingSpecialOrderGateState();
@@ -88,10 +128,22 @@ class _IncomingSpecialOrderGateState extends State<IncomingSpecialOrderGate> {
   /// ekranie — odłożenie to „nie teraz", a nie „nie pokazuj".
   final Set<String> _deferred = {};
 
+  /// Zaległe rozkazy otwarte dotknięciem paska. Zaległy rozkaz jest domyślnie
+  /// zamknięty (odwrotnie niż świeży), więc pamiętamy otwarte.
+  final Set<String> _openedStale = {};
+
   /// Kolejka pełnego ekranu z ostatniego przebudowania i liczba rozkazów,
   /// które z niej zeszły — do licznika „Rozkaz 2 z 3".
   List<String> _queueIds = const [];
   int _handled = 0;
+
+  /// Powtarzanie sygnału o odłożonych rozkazach; działa tylko, gdy są.
+  Timer? _reminderTimer;
+
+  /// Przykrycie z ostatniego build i to, czy jego publikacja w [covering]
+  /// już czeka na koniec klatki.
+  bool _covered = false;
+  bool _coveringUpdateScheduled = false;
 
   @override
   void didChangeDependencies() {
@@ -102,7 +154,17 @@ class _IncomingSpecialOrderGateState extends State<IncomingSpecialOrderGate> {
   @override
   void didUpdateWidget(IncomingSpecialOrderGate oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final old = oldWidget.covering;
+    if (old != null && !identical(old, widget.covering) && old.value) {
+      // Odpięty notifier nie może zostać z „przykrywa" na zawsze.
+      _releaseAfterFrame(old);
+    }
+    if (oldWidget.reminderInterval != widget.reminderInterval) {
+      _reminderTimer?.cancel();
+      _reminderTimer = null;
+    }
     _attach();
+    _syncReminder();
   }
 
   void _attach() {
@@ -111,6 +173,7 @@ class _IncomingSpecialOrderGateState extends State<IncomingSpecialOrderGate> {
     _provider?.removeListener(_onProviderChanged);
     _provider = provider..addListener(_onProviderChanged);
     _deferred.clear();
+    _openedStale.clear();
     _queueIds = const [];
     _handled = 0;
     _absorb();
@@ -119,41 +182,117 @@ class _IncomingSpecialOrderGateState extends State<IncomingSpecialOrderGate> {
   @override
   void dispose() {
     _provider?.removeListener(_onProviderChanged);
+    _reminderTimer?.cancel();
+    // Bramka znika — nic już nie przykrywa aplikacji, „wstecz" ma znów
+    // działać. Czekająca publikacja z _publishCovering sama się pominie
+    // (mounted == false), więc wystarczy zdjąć „przykrywa".
+    final covering = widget.covering;
+    if (covering != null && covering.value) _releaseAfterFrame(covering);
     super.dispose();
+  }
+
+  /// Ustawia `false` po klatce, nie od razu. dispose (i didUpdateWidget)
+  /// dzieje się w trakcie budowania drzewa: słuchacz nad bramką (aplikacja,
+  /// która połyka „wstecz") przebudowałby się w chwili, gdy drzewo jest
+  /// zablokowane — w trybie debug to wyjątek, a „wstecz" zostałoby
+  /// zablokowane na stałe. Właściciel mógł jednak zwolnić notifier w tej
+  /// samej klatce (zamykanie aplikacji); wtedy nie ma już kogo powiadamiać,
+  /// a zapis do zwolnionego notifiera rzuca w trybie debug FlutterError —
+  /// to jedyny błąd, jaki może stąd wyjść (wyjątki słuchaczy ChangeNotifier
+  /// zgłasza sam, nie przekazuje dalej).
+  static void _releaseAfterFrame(ValueNotifier<bool> notifier) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      try {
+        notifier.value = false;
+      } on FlutterError catch (_) {
+        // Zwolniony razem z właścicielem — nic do zrobienia.
+      }
+    });
   }
 
   void _onProviderChanged() {
     if (mounted) setState(_absorb);
   }
 
+  SpecialOrderAlert get _alert => widget.alert ?? defaultSpecialOrderAlert;
+
   /// Przyjmuje nowy stan providera: sygnalizuje zdarzenia (każde raz —
   /// kolejka providera oddaje je tylko raz) i porządkuje kolejkę.
   void _absorb() {
     final provider = _provider!;
-    final alert = widget.alert ?? defaultSpecialOrderAlert;
     for (final event in provider.takeEvents()) {
-      alert(event);
+      _alert(event);
     }
     final pendingIds = {for (final o in provider.pending) o.id};
     // Potwierdzony albo odwołany rozkaz nie jest już „odłożony".
     _deferred.removeWhere((id) => !pendingIds.contains(id));
+    _openedStale.removeWhere((id) => !pendingIds.contains(id));
     _syncQueue();
+    _syncReminder();
+  }
+
+  /// Rozkazy, które mają stać na pełnym ekranie, w kolejności wydania:
+  /// świeże, o ile nie odłożone, i zaległe, o ile otwarte z paska.
+  List<SpecialOrder> _fullScreenQueue() {
+    final provider = _provider!;
+    return [
+      for (final o in provider.pending)
+        if (provider.isStale(o) ? _openedStale.contains(o.id) : !_deferred.contains(o.id)) o,
+    ];
+  }
+
+  /// Odłożone, wciąż niepotwierdzone i NIEzaległe — te mają pasek i
+  /// powtarzany sygnał.
+  List<SpecialOrder> _deferredFresh() {
+    final provider = _provider!;
+    return [
+      for (final o in provider.pending)
+        if (_deferred.contains(o.id) && !provider.isStale(o)) o,
+    ];
   }
 
   void _syncQueue() {
-    final ids = [
-      for (final o in _provider!.pending)
-        if (!_deferred.contains(o.id)) o.id,
-    ];
+    final ids = [for (final o in _fullScreenQueue()) o.id];
     final left = _queueIds.where((id) => !ids.contains(id)).length;
     _handled = ids.isEmpty ? 0 : _handled + left;
     _queueIds = ids;
   }
 
-  void _defer(String orderId) {
+  /// Po „Odłóż" rozkaz nie może przeleżeć cicho całej służby: dopóki są
+  /// odłożone rozkazy, sygnał wraca co [IncomingSpecialOrderGate.reminderInterval]
+  /// — bez ponownego zasłaniania ekranu (maszynista odłożył, bo prowadzi).
+  void _syncReminder() {
+    if (_deferredFresh().isEmpty) {
+      _reminderTimer?.cancel();
+      _reminderTimer = null;
+      return;
+    }
+    _reminderTimer ??= Timer.periodic(widget.reminderInterval, (_) => _remind());
+  }
+
+  void _remind() {
+    final waiting = _deferredFresh();
+    if (waiting.isEmpty) {
+      // Odłożony rozkaz w międzyczasie stał się zaległy — ma własny pasek.
+      _reminderTimer?.cancel();
+      _reminderTimer = null;
+      if (mounted) setState(() {});
+      return;
+    }
+    // Jeden sygnał na raz (najstarszy rozkaz); pasek wymienia wszystkie.
+    _alert(SpecialOrderEvent(SpecialOrderEventKind.reminder, waiting.first));
+  }
+
+  /// „Odłóż" / „Zamknij": pełny ekran znika, zostaje pasek.
+  void _defer(SpecialOrder order) {
     setState(() {
-      _deferred.add(orderId);
+      if (_provider!.isStale(order)) {
+        _openedStale.remove(order.id);
+      } else {
+        _deferred.add(order.id);
+      }
       _syncQueue();
+      _syncReminder();
     });
   }
 
@@ -161,59 +300,111 @@ class _IncomingSpecialOrderGateState extends State<IncomingSpecialOrderGate> {
     setState(() {
       _deferred.clear();
       _syncQueue();
+      _syncReminder();
+    });
+  }
+
+  void _openStale() {
+    setState(() {
+      _openedStale.addAll([for (final o in _provider!.stalePending) o.id]);
+      _syncQueue();
+    });
+  }
+
+  /// Publikuje przykrycie w [IncomingSpecialOrderGate.covering] — po klatce,
+  /// bo słuchacz (aplikacja) może w odpowiedzi przebudować coś nad bramką,
+  /// a tego nie wolno robić w trakcie budowania.
+  void _publishCovering(bool covered) {
+    _covered = covered;
+    final notifier = widget.covering;
+    if (notifier == null || notifier.value == covered || _coveringUpdateScheduled) return;
+    _coveringUpdateScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _coveringUpdateScheduled = false;
+      if (mounted) widget.covering?.value = _covered;
     });
   }
 
   @override
   Widget build(BuildContext context) {
     final provider = _provider!;
-    final pending = provider.pending;
-    final queue = [for (final o in pending) if (!_deferred.contains(o.id)) o];
-    final deferred = [for (final o in pending) if (_deferred.contains(o.id)) o];
+    final queue = _fullScreenQueue();
+    final deferred = _deferredFresh();
+    final staleClosed = [
+      for (final o in provider.stalePending)
+        if (!_openedStale.contains(o.id)) o,
+    ];
     final notices = provider.revocationNotices;
     final notice = notices.isEmpty ? null : notices.first;
     final current = notice == null && queue.isNotEmpty ? queue.first : null;
     final covered = notice != null || current != null;
-    final streamError = provider.streamError;
-    final hasBar = deferred.isNotEmpty || streamError != null;
+    _publishCovering(covered);
+
+    // Ostrzeżenia o łączności tylko tam, gdzie mają znaczenie: u kont, które
+    // rozkazów się spodziewają, albo takich, które jakiś rozkaz mają.
+    final watchesConnection = provider.expectsOrders || provider.orders.isNotEmpty;
+    final streamError = watchesConnection ? provider.streamError : null;
+    final offline = watchesConnection && streamError == null && provider.offline;
+
+    final bars = <_BarSpec>[
+      if (streamError != null)
+        _BarSpec(
+          key: const ValueKey('special-orders-stream-error-bar'),
+          background: const Color(0xFFB71C1C),
+          foreground: Colors.white,
+          icon: Icons.cloud_off,
+          text: 'Rozkazy szczególne nie odświeżają się — dotknij, aby ponowić',
+          onTap: provider.retry,
+        ),
+      if (offline)
+        // Bez akcji: Firestore sam wznawia połączenie, nie ma czego ponawiać.
+        const _BarSpec(
+          key: ValueKey('special-orders-offline-bar'),
+          background: Color(0xFFBF360C),
+          foreground: Colors.white,
+          icon: Icons.wifi_off,
+          text: 'Brak połączenia — nowe rozkazy mogą nie docierać',
+        ),
+      if (staleClosed.isNotEmpty)
+        _BarSpec(
+          key: const ValueKey('special-orders-stale-bar'),
+          background: const Color(0xFFFFB74D),
+          foreground: Colors.black,
+          icon: Icons.history,
+          text: _staleLabel(staleClosed),
+          onTap: _openStale,
+        ),
+      if (deferred.isNotEmpty)
+        _BarSpec(
+          key: const ValueKey('special-orders-deferred-bar'),
+          background: const Color(0xFFFFC107),
+          foreground: Colors.black,
+          icon: Icons.assignment_late,
+          text: _deferredLabel(deferred),
+          onTap: _reopenDeferred,
+        ),
+    ];
 
     return Stack(
       fit: StackFit.expand,
       children: [
-        // Stały układ (pasek + aplikacja), żeby pojawienie się paska nie
+        // Stały układ (paski + aplikacja), żeby pojawienie się paska nie
         // przebudowało nawigatora pod spodem od zera.
         Column(
           children: [
             Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (streamError != null)
-                  _TopBar(
-                    key: const ValueKey('special-orders-stream-error-bar'),
-                    background: const Color(0xFFB71C1C),
-                    foreground: Colors.white,
-                    icon: Icons.cloud_off,
-                    text: 'Rozkazy szczególne nie odświeżają się — dotknij, aby ponowić',
-                    safeTop: true,
-                    onTap: provider.retry,
-                  ),
-                if (deferred.isNotEmpty)
-                  _TopBar(
-                    key: const ValueKey('special-orders-deferred-bar'),
-                    background: const Color(0xFFFFC107),
-                    foreground: Colors.black,
-                    icon: Icons.assignment_late,
-                    text: _deferredLabel(deferred),
-                    safeTop: streamError == null,
-                    onTap: _reopenDeferred,
-                  ),
+                for (final (i, bar) in bars.indexed)
+                  // Tylko pierwszy pasek odsuwa się od paska stanu systemu.
+                  _TopBar(key: bar.key, spec: bar, safeTop: i == 0),
               ],
             ),
             Expanded(
               child: MediaQuery.removePadding(
                 context: context,
                 // Pasek zajął już miejsce pod paskiem stanu systemu.
-                removeTop: hasBar,
+                removeTop: bars.isNotEmpty,
                 child: IgnorePointer(
                   ignoring: covered,
                   child: ExcludeFocus(
@@ -230,6 +421,7 @@ class _IncomingSpecialOrderGateState extends State<IncomingSpecialOrderGate> {
             key: ValueKey('revoked-${notice.id}'),
             order: notice,
             remaining: notices.length,
+            armDelay: widget.armDelay,
             onUnderstood: () => provider.dismissRevocation(notice.id),
           )
         else if (current != null)
@@ -237,46 +429,64 @@ class _IncomingSpecialOrderGateState extends State<IncomingSpecialOrderGate> {
             key: ValueKey('incoming-${current.id}'),
             order: current,
             provider: provider,
+            stale: provider.isStale(current),
             position: _handled + 1,
             total: _handled + queue.length,
-            onDefer: () => _defer(current.id),
+            armDelay: widget.armDelay,
+            onDefer: () => _defer(current),
           ),
       ],
     );
   }
 
+  static String _short(SpecialOrder o) => '${o.kind.code} nr ${o.number}';
+
   static String _deferredLabel(List<SpecialOrder> deferred) {
-    String short(SpecialOrder o) => '${o.kind.code} nr ${o.number}';
-    if (deferred.length == 1) return 'Niepotwierdzony rozkaz ${short(deferred.first)} — dotknij';
-    return 'Niepotwierdzone rozkazy: ${deferred.length} (${deferred.map(short).join(', ')}) — dotknij';
+    if (deferred.length == 1) return 'Niepotwierdzony rozkaz ${_short(deferred.first)} — dotknij';
+    return 'Niepotwierdzone rozkazy: ${deferred.length} (${deferred.map(_short).join(', ')}) — dotknij';
+  }
+
+  static String _staleLabel(List<SpecialOrder> stale) {
+    String dated(SpecialOrder o) => '${_short(o)} z ${specialOrderShortDate(o.issuedAt)}';
+    if (stale.length == 1) return 'Zaległy niepotwierdzony rozkaz ${dated(stale.first)} — dotknij';
+    return 'Zaległe niepotwierdzone rozkazy: ${stale.length} (${stale.map(dated).join(', ')}) — dotknij';
   }
 }
 
-/// Stały pasek nad aplikacją: ikona + słowa, cały pasek jest przyciskiem.
-class _TopBar extends StatelessWidget {
+/// Opis jednego paska nad aplikacją. [onTap] puste = pasek tylko informuje.
+class _BarSpec {
+  final Key key;
   final Color background;
   final Color foreground;
   final IconData icon;
   final String text;
-  final bool safeTop;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
-  const _TopBar({
-    super.key,
+  const _BarSpec({
+    required this.key,
     required this.background,
     required this.foreground,
     required this.icon,
     required this.text,
-    required this.safeTop,
-    required this.onTap,
+    this.onTap,
   });
+}
+
+/// Stały pasek nad aplikacją: ikona + słowa; pasek z akcją jest w całości
+/// przyciskiem (i ma strzałkę), informacyjny — nie.
+class _TopBar extends StatelessWidget {
+  final _BarSpec spec;
+  final bool safeTop;
+
+  const _TopBar({super.key, required this.spec, required this.safeTop});
 
   @override
   Widget build(BuildContext context) {
+    final foreground = spec.foreground;
     return Material(
-      color: background,
+      color: spec.background,
       child: InkWell(
-        onTap: onTap,
+        onTap: spec.onTap,
         child: SafeArea(
           top: safeTop,
           bottom: false,
@@ -286,15 +496,15 @@ class _TopBar extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: Row(
                 children: [
-                  Icon(icon, color: foreground, size: 28),
+                  Icon(spec.icon, color: foreground, size: 28),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
-                      text,
+                      spec.text,
                       style: TextStyle(color: foreground, fontSize: 17, fontWeight: FontWeight.bold),
                     ),
                   ),
-                  Icon(Icons.chevron_right, color: foreground, size: 28),
+                  if (spec.onTap != null) Icon(Icons.chevron_right, color: foreground, size: 28),
                 ],
               ),
             ),
@@ -305,6 +515,39 @@ class _TopBar extends StatelessWidget {
   }
 }
 
+/// Zwłoka uzbrojenia przycisków pełnego ekranu (patrz
+/// [kSpecialOrderArmDelay]). Stan żyje w State strony, a strona ma klucz z
+/// identyfikatorem rozkazu — każda NOWA strona (także podmieniona w jednej
+/// klatce: rozkaz → odwołanie, odwołanie → następne odwołanie, rozkaz →
+/// następny rozkaz) zaczyna więc nieuzbrojona.
+mixin _ArmsAfterDelay<T extends StatefulWidget> on State<T> {
+  Duration get armDelay;
+
+  Timer? _armTimer;
+  bool _armed = false;
+
+  /// Czy przyciski zamykające stronę już działają.
+  bool get armed => _armed;
+
+  @override
+  void initState() {
+    super.initState();
+    if (armDelay <= Duration.zero) {
+      _armed = true;
+      return;
+    }
+    _armTimer = Timer(armDelay, () {
+      if (mounted) setState(() => _armed = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _armTimer?.cancel();
+    super.dispose();
+  }
+}
+
 /// Nagłówek pełnego ekranu — kolor, ikona i słowa mówią, co to za ekran.
 class _PageHeader extends StatelessWidget {
   final Color background;
@@ -312,6 +555,10 @@ class _PageHeader extends StatelessWidget {
   final IconData icon;
   final String title;
   final String subtitle;
+
+  /// „Wydany 29.11.2026, godz. 14:05" — na każdej stronie, żeby rozkaz z
+  /// innego dnia nie wyglądał jak świeży.
+  final String issued;
   final String? counter;
 
   const _PageHeader({
@@ -320,6 +567,7 @@ class _PageHeader extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.subtitle,
+    required this.issued,
     this.counter,
   });
 
@@ -341,6 +589,7 @@ class _PageHeader extends StatelessWidget {
                   children: [
                     Text(title, style: TextStyle(color: foreground, fontSize: 20, fontWeight: FontWeight.bold)),
                     Text(subtitle, style: TextStyle(color: foreground, fontSize: 17)),
+                    Text(issued, style: TextStyle(color: foreground, fontSize: 17, fontWeight: FontWeight.w600)),
                   ],
                 ),
               ),
@@ -360,16 +609,22 @@ class _PageHeader extends StatelessWidget {
 class _IncomingOrderPage extends StatefulWidget {
   final SpecialOrder order;
   final SpecialOrderProvider provider;
+
+  /// Rozkaz zaległy, otwarty z paska — inny nagłówek i „Zamknij".
+  final bool stale;
   final int position;
   final int total;
+  final Duration armDelay;
   final VoidCallback onDefer;
 
   const _IncomingOrderPage({
     super.key,
     required this.order,
     required this.provider,
+    required this.stale,
     required this.position,
     required this.total,
+    required this.armDelay,
     required this.onDefer,
   });
 
@@ -377,7 +632,7 @@ class _IncomingOrderPage extends StatefulWidget {
   State<_IncomingOrderPage> createState() => _IncomingOrderPageState();
 }
 
-class _IncomingOrderPageState extends State<_IncomingOrderPage> {
+class _IncomingOrderPageState extends State<_IncomingOrderPage> with _ArmsAfterDelay {
   /// Czy pod krawędzią ekranu jest jeszcze treść. Służy WYŁĄCZNIE do
   /// podpowiedzi „przewiń w dół" — o tym, czy wolno potwierdzić, decyduje
   /// układ (przycisk leży pod treścią), nie ten pomiar.
@@ -386,6 +641,9 @@ class _IncomingOrderPageState extends State<_IncomingOrderPage> {
   // Własny kontroler: nad nawigatorem nie ma PrimaryScrollController, a
   // Scrollbar i lista muszą dzielić ten sam.
   final _scroll = ScrollController();
+
+  @override
+  Duration get armDelay => widget.armDelay;
 
   @override
   void dispose() {
@@ -402,17 +660,20 @@ class _IncomingOrderPageState extends State<_IncomingOrderPage> {
   @override
   Widget build(BuildContext context) {
     final order = widget.order;
+    final stale = widget.stale;
     final scheme = Theme.of(context).colorScheme;
+    final deferLabel = stale ? 'Zamknij' : 'Odłóż — potwierdzę później';
     return Material(
       color: scheme.surface,
       child: Column(
         children: [
           _PageHeader(
-            background: const Color(0xFFFFC107),
+            background: stale ? const Color(0xFFFFB74D) : const Color(0xFFFFC107),
             foreground: Colors.black,
-            icon: Icons.assignment_late,
-            title: 'ROZKAZ DO POTWIERDZENIA',
+            icon: stale ? Icons.history : Icons.assignment_late,
+            title: stale ? 'ZALEGŁY ROZKAZ — NIEPOTWIERDZONY' : 'ROZKAZ DO POTWIERDZENIA',
             subtitle: '${order.kind.code} nr ${order.number} · pociąg ${order.trainLabel}',
+            issued: specialOrderIssuedLabel(order),
             counter: widget.total > 1 ? 'Rozkaz ${widget.position} z ${widget.total}' : null,
           ),
           Expanded(
@@ -437,38 +698,44 @@ class _IncomingOrderPageState extends State<_IncomingOrderPage> {
               top: false,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                // „Odłóż" zajmuje LEWĄ połowę, „Rozumiem" na stronie odwołania
+                // — prawą: nawet gdy strony podmienią się pod palcem, te dwa
+                // przyciski nigdy nie leżą w tym samym miejscu.
+                child: Row(
                   children: [
-                    if (_moreBelow)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(Icons.arrow_downward, size: 20),
-                            const SizedBox(width: 8),
-                            Flexible(
-                              child: Text(
-                                'Potwierdzenie jest pod treścią rozkazu — przewiń w dół',
-                                style: TextStyle(fontSize: 16, color: scheme.onSurface),
-                              ),
-                            ),
-                          ],
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: armed ? widget.onDefer : null,
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(56),
+                          textStyle: Theme.of(context)
+                              .textTheme
+                              .labelLarge
+                              ?.copyWith(fontSize: 17, fontWeight: FontWeight.w600),
+                        ),
+                        icon: Icon(armed ? Icons.schedule : Icons.hourglass_top),
+                        label: Text(
+                          armed ? deferLabel : '${stale ? 'Zamknij' : 'Odłóż'} (za chwilę)',
+                          textAlign: TextAlign.center,
                         ),
                       ),
-                    OutlinedButton.icon(
-                      onPressed: widget.onDefer,
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size.fromHeight(56),
-                        textStyle: Theme.of(context)
-                            .textTheme
-                            .labelLarge
-                            ?.copyWith(fontSize: 17, fontWeight: FontWeight.w600),
-                      ),
-                      icon: const Icon(Icons.schedule),
-                      label: const Text('Odłóż — potwierdzę później'),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _moreBelow
+                          ? Row(
+                              children: [
+                                const Icon(Icons.arrow_downward, size: 20),
+                                const SizedBox(width: 8),
+                                Flexible(
+                                  child: Text(
+                                    'Potwierdzenie jest pod treścią rozkazu — przewiń w dół',
+                                    style: TextStyle(fontSize: 16, color: scheme.onSurface),
+                                  ),
+                                ),
+                              ],
+                            )
+                          : const SizedBox.shrink(),
                     ),
                   ],
                 ),
@@ -487,12 +754,14 @@ class _RevocationNoticePage extends StatefulWidget {
 
   /// Ile informacji o odwołaniu czeka (razem z tą).
   final int remaining;
+  final Duration armDelay;
   final VoidCallback onUnderstood;
 
   const _RevocationNoticePage({
     super.key,
     required this.order,
     required this.remaining,
+    required this.armDelay,
     required this.onUnderstood,
   });
 
@@ -500,8 +769,11 @@ class _RevocationNoticePage extends StatefulWidget {
   State<_RevocationNoticePage> createState() => _RevocationNoticePageState();
 }
 
-class _RevocationNoticePageState extends State<_RevocationNoticePage> {
+class _RevocationNoticePageState extends State<_RevocationNoticePage> with _ArmsAfterDelay {
   final _scroll = ScrollController();
+
+  @override
+  Duration get armDelay => widget.armDelay;
 
   @override
   void dispose() {
@@ -525,6 +797,7 @@ class _RevocationNoticePageState extends State<_RevocationNoticePage> {
             icon: Icons.block,
             title: 'ROZKAZ ODWOŁANY',
             subtitle: '${order.kind.code} nr ${order.number} · pociąg ${order.trainLabel}',
+            issued: specialOrderIssuedLabel(order),
             counter: remaining > 1 ? 'Odwołane: $remaining' : null,
           ),
           Expanded(
@@ -562,17 +835,34 @@ class _RevocationNoticePageState extends State<_RevocationNoticePage> {
               top: false,
               child: Padding(
                 padding: const EdgeInsets.all(12),
-                child: FilledButton.icon(
-                  onPressed: widget.onUnderstood,
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size.fromHeight(64),
-                    textStyle: Theme.of(context)
-                        .textTheme
-                        .labelLarge
-                        ?.copyWith(fontSize: 20, fontWeight: FontWeight.bold),
-                  ),
-                  icon: const Icon(Icons.check, size: 28),
-                  label: const Text('Rozumiem'),
+                // „Rozumiem" w PRAWEJ połowie — patrz „Odłóż" na stronie
+                // rozkazu (lewa połowa).
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: remaining > 1
+                          ? Text(
+                              'Kolejne odwołania: ${remaining - 1}',
+                              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: scheme.onSurface),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: armed ? widget.onUnderstood : null,
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size.fromHeight(64),
+                          textStyle: Theme.of(context)
+                              .textTheme
+                              .labelLarge
+                              ?.copyWith(fontSize: 20, fontWeight: FontWeight.bold),
+                        ),
+                        icon: Icon(armed ? Icons.check : Icons.hourglass_top, size: 28),
+                        label: Text(armed ? 'Rozumiem' : 'Rozumiem (za chwilę)', textAlign: TextAlign.center),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),

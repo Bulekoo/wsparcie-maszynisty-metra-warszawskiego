@@ -62,6 +62,15 @@ class MySpecialOrdersScreen extends StatelessWidget {
     final orders = provider.orders;
     final streamError = provider.streamError;
     if (orders.isEmpty) {
+      // Kolejność ma znaczenie: „Nie masz rozkazów" wolno powiedzieć dopiero,
+      // gdy pustą listę potwierdził SERWER. Pusta lista z pamięci urządzenia
+      // (brak sieci, pierwsze pobranie) znaczy tylko „nie wiem".
+      if (provider.offline) {
+        return const _CenteredMessage(
+          leading: Icon(Icons.wifi_off, size: 64),
+          text: 'Brak połączenia — nie udało się sprawdzić na serwerze, czy masz rozkazy szczególne.',
+        );
+      }
       if (provider.loading) {
         return const _CenteredMessage(
           leading: CircularProgressIndicator(),
@@ -80,15 +89,23 @@ class MySpecialOrdersScreen extends StatelessWidget {
           ),
         );
       }
+      if (provider.fromCache) {
+        return const _CenteredMessage(
+          leading: CircularProgressIndicator(),
+          text: 'Sprawdzam rozkazy na serwerze…',
+        );
+      }
       return const _CenteredMessage(
         leading: Icon(Icons.assignment_turned_in_outlined, size: 64),
         text: 'Nie masz rozkazów szczególnych',
       );
     }
 
-    final pending = provider.pending;
+    final stale = provider.stalePending;
+    final pending = provider.freshPending;
     final history = groupSpecialOrderHistory(orders);
-    final todayKey = SpecialOrder.dateKey((now ?? DateTime.now)());
+    final today = (now ?? DateTime.now)();
+    final todayKey = SpecialOrder.dateKey(today);
     void open(SpecialOrder order) {
       Navigator.of(context).push(
         MaterialPageRoute<void>(
@@ -100,14 +117,34 @@ class MySpecialOrdersScreen extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
-        if (streamError != null) _StaleListWarning(message: streamError, onRetry: provider.retry),
+        if (streamError != null)
+          _ListWarning(
+            icon: Icons.cloud_off,
+            message: '$streamError Lista może być nieaktualna.',
+            onRetry: provider.retry,
+          )
+        else if (provider.offline)
+          // Bez „Ponów": Firestore sam wznawia połączenie.
+          const _ListWarning(icon: Icons.wifi_off, message: 'Brak połączenia — lista może być nieaktualna.'),
+        // Zaległe NAD wszystkim: to one wymagają wyjaśnienia z dyspozytorem.
+        if (stale.isNotEmpty) ...[
+          _SectionHeader(
+            icon: Icons.history,
+            color: _staleColor,
+            text: 'Zaległe — niepotwierdzone (${stale.length})',
+          ),
+          for (final o in stale)
+            _OrderRow(key: ValueKey('stale-${o.id}'), order: o, today: today, stale: true, onTap: () => open(o)),
+          const SizedBox(height: 12),
+        ],
         if (pending.isNotEmpty) ...[
           _SectionHeader(
             icon: Icons.assignment_late,
             color: specialOrderStatusStyle(SpecialOrderStatus.issued).color,
             text: 'Czekają na potwierdzenie (${pending.length})',
           ),
-          for (final o in pending) _OrderRow(key: ValueKey('pending-${o.id}'), order: o, highlighted: true, onTap: () => open(o)),
+          for (final o in pending)
+            _OrderRow(key: ValueKey('pending-${o.id}'), order: o, today: today, highlighted: true, onTap: () => open(o)),
           const SizedBox(height: 12),
         ],
         if (history.isNotEmpty) const _SectionHeader(icon: Icons.history, text: 'Historia'),
@@ -161,12 +198,17 @@ class _CenteredMessage extends StatelessWidget {
   }
 }
 
-/// Lista jest, ale nasłuch zerwany — to, co widać, może być nieaktualne.
-class _StaleListWarning extends StatelessWidget {
-  final String message;
-  final VoidCallback onRetry;
+/// Kolor wyróżnienia zaległych rozkazów (zawsze obok ikony i słowa).
+const _staleColor = Colors.deepOrange;
 
-  const _StaleListWarning({required this.message, required this.onRetry});
+/// Lista jest, ale nie wiadomo, czy aktualna: nasłuch zerwany (z „Ponów")
+/// albo brak połączenia (bez akcji — połączenie wraca samo).
+class _ListWarning extends StatelessWidget {
+  final IconData icon;
+  final String message;
+  final VoidCallback? onRetry;
+
+  const _ListWarning({required this.icon, required this.message, this.onRetry});
 
   @override
   Widget build(BuildContext context) {
@@ -177,20 +219,22 @@ class _StaleListWarning extends StatelessWidget {
         padding: const EdgeInsets.all(12),
         child: Row(
           children: [
-            Icon(Icons.cloud_off, color: scheme.onErrorContainer, size: 28),
+            Icon(icon, color: scheme.onErrorContainer, size: 28),
             const SizedBox(width: 12),
             Expanded(
               child: Text(
-                '$message Lista może być nieaktualna.',
+                message,
                 style: TextStyle(fontSize: 16, color: scheme.onErrorContainer),
               ),
             ),
-            const SizedBox(width: 8),
-            FilledButton(
-              onPressed: onRetry,
-              style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
-              child: const Text('Ponów'),
-            ),
+            if (onRetry != null) ...[
+              const SizedBox(width: 8),
+              FilledButton(
+                onPressed: onRetry,
+                style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+                child: const Text('Ponów'),
+              ),
+            ],
           ],
         ),
       ),
@@ -223,19 +267,36 @@ class _SectionHeader extends StatelessWidget {
 class _OrderRow extends StatelessWidget {
   final SpecialOrder order;
   final bool highlighted;
+
+  /// Zaległy niepotwierdzony rozkaz — osobne wyróżnienie i dopisek.
+  final bool stale;
+
+  /// Gdy podane, rozkaz wydany innego dnia pokazuje też DATĘ wydania —
+  /// sama godzina sprawia, że wczorajszy rozkaz wygląda jak dzisiejszy.
+  /// (Historia jest pogrupowana dniami, więc tam data jest w nagłówku.)
+  final DateTime? today;
   final VoidCallback onTap;
 
-  const _OrderRow({super.key, required this.order, required this.onTap, this.highlighted = false});
+  const _OrderRow({
+    super.key,
+    required this.order,
+    required this.onTap,
+    this.highlighted = false,
+    this.stale = false,
+    this.today,
+  });
 
   @override
   Widget build(BuildContext context) {
     final revoked = order.status == SpecialOrderStatus.revoked;
-    final accent = specialOrderStatusStyle(SpecialOrderStatus.issued).color;
+    final accent = stale ? _staleColor : specialOrderStatusStyle(SpecialOrderStatus.issued).color;
+    final today = this.today;
+    final otherDay = today != null && SpecialOrder.dateKey(order.issuedAt) != SpecialOrder.dateKey(today);
     return Card(
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
-        side: highlighted ? BorderSide(color: accent, width: 2) : BorderSide.none,
+        side: highlighted || stale ? BorderSide(color: accent, width: stale ? 3 : 2) : BorderSide.none,
       ),
       child: InkWell(
         onTap: onTap,
@@ -260,9 +321,26 @@ class _OrderRow extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text('Pociąg ${order.trainLabel}', style: const TextStyle(fontSize: 16)),
                     Text(
-                      'Wydał: ${order.issuedByName}, godz. ${specialOrderClock(order.issuedAt)}',
+                      'Wydał: ${order.issuedByName}, '
+                      '${otherDay ? '${specialOrderDate(order.issuedAt)}, ' : ''}'
+                      'godz. ${specialOrderClock(order.issuedAt)}',
                       style: const TextStyle(fontSize: 16),
                     ),
+                    if (stale) ...[
+                      const SizedBox(height: 6),
+                      const Row(
+                        children: [
+                          Icon(Icons.history, color: _staleColor, size: 24),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Zaległy — zgłoś dyspozytorowi',
+                              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     SpecialOrderStatusChip(order.status),
                   ],

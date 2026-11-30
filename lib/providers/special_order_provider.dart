@@ -5,20 +5,50 @@ import 'package:cloud_firestore/cloud_firestore.dart' show FirebaseException;
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/capability.dart';
 import '../models/special_order.dart';
 import '../services/auth_service.dart' show AppUser;
 import '../services/special_order_sync_service.dart';
 
+/// Po ilu godzinach od wydania niepotwierdzony rozkaz jest „zaległy".
+/// Rozkaz dotyczy jednego pociągu i jednej jazdy: taki, który przeleżał
+/// niepotwierdzony pół doby, najpewniej dotyczy dawno zakończonej służby.
+/// Nie może po uruchomieniu aplikacji stanąć na pełnym ekranie jak świeżo
+/// podyktowany — maszynista potwierdziłby odruchowo zezwolenie, którego nikt
+/// mu dziś nie dawał. Zostaje widoczny (pasek, góra listy) do zgłoszenia
+/// dyspozytorowi.
+const kSpecialOrderStaleAfter = Duration(hours: 12);
+
+/// Komunikat po potwierdzeniu, na które serwer nie odpowiedział w limicie
+/// czasu. Własny, bo ogólny („sprawdź listę rozkazów, zanim powtórzysz")
+/// tutaj by mylił: lista pokazuje wyłącznie stan z serwera, więc dopóki
+/// rozkaz na niej czeka — NIE jest potwierdzony, a ponowienie jest
+/// bezpieczne (serwis nie potwierdza drugi raz).
+const kSpecialOrderAckNoResponse = 'Brak odpowiedzi serwera — rozkaz NIE jest jeszcze potwierdzony. '
+    'Spróbuj ponownie; ponowienie nie potwierdzi go dwa razy.';
+
+/// Komunikat po nieudanym potwierdzeniu — czysta funkcja, do testów.
+String describeAcknowledgeError(Object error) {
+  final noResponse =
+      error is TimeoutException || (error is FirebaseException && error.code == 'deadline-exceeded');
+  return noResponse ? kSpecialOrderAckNoResponse : describeSpecialOrderError(error);
+}
+
 /// Co się stało z rozkazem — zdarzenie do JEDNORAZOWEJ reakcji interfejsu
-/// (dźwięk, wibracja, powiadomienie). Sam stan (co czeka, co odwołano) jest
+/// (wibracja, powiadomienie). Sam stan (co czeka, co odwołano) jest
 /// w [SpecialOrderProvider.pending] i [SpecialOrderProvider.revocationNotices].
 enum SpecialOrderEventKind {
   /// Rozkaz czeka na potwierdzenie i ta sesja widzi go pierwszy raz — także
-  /// rozkaz zastany przy starcie aplikacji.
+  /// rozkaz zastany przy starcie aplikacji (o ile nie jest zaległy).
   received,
 
   /// Wydający odwołał rozkaz (czekający albo już potwierdzony).
   revoked,
+
+  /// Odłożony rozkaz dalej czeka na potwierdzenie. Tego zdarzenia provider
+  /// sam nie wysyła — tworzy je bramka (IncomingSpecialOrderGate), bo tylko
+  /// ona wie, co maszynista odłożył.
+  reminder,
 }
 
 class SpecialOrderEvent {
@@ -79,18 +109,20 @@ class PrefsSpecialOrderNoticeStore implements SpecialOrderNoticeStore {
 /// rozkazu: wszystkie trzy muszą zgadzać się co do tego, czy rozkaz jest
 /// potwierdzony.
 ///
-/// Zasada, od której nie ma wyjątków: rozkaz jest „potwierdzony" dopiero,
-/// gdy SERWER przyjął zapis. Firestore pokazuje własny, jeszcze niewysłany
-/// zapis w strumieniu od razu (kompensacja opóźnień), więc sam strumień
-/// potrafi twierdzić „potwierdzony", gdy dyspozytor nic jeszcze nie widzi —
-/// dlatego dopóki próba potwierdzenia nie skończyła się sukcesem, rozkaz
-/// zostaje tu czekającym, cokolwiek mówi strumień.
+/// Zasada, od której nie ma wyjątków: stan rozkazu to stan PRZYJĘTY PRZEZ
+/// SERWER. Serwis zapisuje transakcjami, więc strumień nigdy nie pokazuje
+/// własnego, niewysłanego zapisu tego urządzenia — gdy mówi „potwierdzony",
+/// rozkaz jest potwierdzony (także gdy lokalna próba skończyła się limitem
+/// czasu), a gdy mówi „czeka" — czeka. Provider niczego w tym obrazie nie
+/// maskuje; jedyne, co dokłada, to stan potwierdzony już odpowiedzią serwera
+/// na własny zapis, zanim doniesie go strumień (patrz [_ahead]).
 class SpecialOrderProvider extends ChangeNotifier {
   SpecialOrderProvider({
     SpecialOrderSyncService? service,
     DateTime Function()? now,
     SpecialOrderNoticeStore? noticeStore,
     this.streamRetryDelay = const Duration(seconds: 10),
+    this.offlineWarningDelay = const Duration(seconds: 20),
   })  : _service = service ?? SpecialOrderSyncService(),
         _now = now ?? DateTime.now,
         _noticeStore = noticeStore ?? PrefsSpecialOrderNoticeStore();
@@ -113,15 +145,22 @@ class SpecialOrderProvider extends ChangeNotifier {
   /// którym dyspozytor myśli, że doszedł — nie może czekać na dotknięcie.
   final Duration streamRetryDelay;
 
+  /// Jak długo lista musi nieprzerwanie pochodzić z pamięci urządzenia,
+  /// zanim powiemy „brak połączenia". Pierwsza migawka po starcie bywa z
+  /// pamięci przez chwilę także przy dobrej sieci — ostrzeżenie migające
+  /// przy każdym uruchomieniu nauczyłoby maszynistów je ignorować.
+  final Duration offlineWarningDelay;
+
   String? _uid;
   String _displayName = '';
+  bool _expectsOrders = false;
 
   /// Rośnie przy każdej zmianie konta — odpowiedzi asynchroniczne z
   /// poprzedniego konta (nasłuch, zapis w toku) są po niej ignorowane.
   int _generation = 0;
   bool _disposed = false;
 
-  StreamSubscription<List<SpecialOrder>>? _sub;
+  StreamSubscription<SpecialOrdersSnapshot>? _sub;
   Timer? _retryTimer;
   int _failedAttempts = 0;
 
@@ -130,7 +169,13 @@ class SpecialOrderProvider extends ChangeNotifier {
   bool _loading = false;
   String? _streamError;
 
-  /// Stan z ostatniej migawki — do wykrycia PRZEJŚCIA w „odwołany".
+  /// Serwer nie potwierdził aktualności listy (migawka z pamięci urządzenia
+  /// albo jeszcze żadnej).
+  bool _fromCache = false;
+  bool _offline = false;
+  Timer? _offlineTimer;
+
+  /// Stan z ostatniego przeliczenia — do wykrycia PRZEJŚCIA w „odwołany".
   final Map<String, SpecialOrderStatus> _seenStatus = {};
 
   /// Rozkazy, dla których zdarzenie „nowy rozkaz" już poszło.
@@ -143,15 +188,23 @@ class SpecialOrderProvider extends ChangeNotifier {
   final Set<String> _ackInFlight = {};
   final Map<String, String> _ackErrors = {};
 
-  /// Próba potwierdzenia poszła, serwer jej (jeszcze) nie przyjął.
-  final Set<String> _ackUnconfirmed = {};
-
-  /// Serwer przyjął potwierdzenie, a strumień jeszcze go nie pokazał.
-  final Map<String, ({String name, DateTime at})> _ackConfirmed = {};
+  /// Stan rozkazu znany z ODPOWIEDZI SERWERA na własne potwierdzenie
+  /// (przyjęte albo odrzucone, bo rozkaz jest już odwołany), którego
+  /// strumień jeszcze nie doniósł. Bez tego maszynista po „zapisano" przez
+  /// chwilę dalej widziałby „czeka", a po odwołaniu — przycisk potwierdzenia,
+  /// który nic nie robi. Wpis znika, gdy tylko strumień pokaże rozkaz w
+  /// stanie innym niż „czeka".
+  final Map<String, SpecialOrder> _ahead = {};
 
   bool get isBound => _uid != null;
 
   String? get boundUid => _uid;
+
+  /// Czy to konto spodziewa się rozkazów (prowadzi pociągi). Decyduje
+  /// wyłącznie o tym, czy pokazywać ostrzeżenia o braku łączności z listą
+  /// rozkazów — dyspozytor czy administrator nie ma co oglądać paska „nowe
+  /// rozkazy mogą nie docierać". Sam rozkaz pokazujemy każdemu adresatowi.
+  bool get expectsOrders => _expectsOrders;
 
   /// True od podpięcia konta do pierwszej migawki (albo błędu).
   bool get loading => _loading;
@@ -159,13 +212,44 @@ class SpecialOrderProvider extends ChangeNotifier {
   /// Komunikat, gdy nasłuch rozkazów jest zerwany; null, gdy działa.
   String? get streamError => _streamError;
 
+  /// Lista NIE jest potwierdzona przez serwer: pochodzi z pamięci urządzenia
+  /// albo pierwsze pobranie jeszcze trwa. Pusta lista w tym stanie nie
+  /// znaczy „brak rozkazów". Bywa prawdą przez chwilę przy każdym starcie —
+  /// do ostrzegania służy [offline].
+  bool get fromCache => _uid != null && _fromCache;
+
+  /// Brak połączenia z serwerem rozkazów: stan [fromCache] trwa nieprzerwanie
+  /// co najmniej [offlineWarningDelay]. Nowe rozkazy i odwołania mogą nie
+  /// docierać, a lista może być nieaktualna.
+  bool get offline => _offline;
+
   /// Wszystkie rozkazy adresowane do tej osoby, najnowsze pierwsze.
   List<SpecialOrder> get orders => _orders;
 
-  /// Rozkazy czekające na potwierdzenie, w kolejności WYDANIA (najstarszy
-  /// pierwszy) — tak, jak były dyktowane i jak trzeba je czytać.
+  /// Rozkazy czekające na potwierdzenie (także zaległe), w kolejności
+  /// WYDANIA (najstarszy pierwszy) — tak, jak były dyktowane i jak trzeba je
+  /// czytać.
   List<SpecialOrder> get pending =>
       [for (final o in _orders.reversed) if (o.awaitsAcknowledgement) o];
+
+  /// Czy rozkaz jest zaległy: czeka na potwierdzenie dłużej niż
+  /// [kSpecialOrderStaleAfter] od wydania.
+  bool isStale(SpecialOrder order) => _isStaleAt(order, _now());
+
+  static bool _isStaleAt(SpecialOrder order, DateTime now) =>
+      order.awaitsAcknowledgement && now.difference(order.issuedAt) > kSpecialOrderStaleAfter;
+
+  /// Czekające rozkazy, które NIE są zaległe — te stają na pełnym ekranie.
+  List<SpecialOrder> get freshPending {
+    final now = _now();
+    return [for (final o in pending) if (!_isStaleAt(o, now)) o];
+  }
+
+  /// Zaległe niepotwierdzone rozkazy — do zgłoszenia dyspozytorowi.
+  List<SpecialOrder> get stalePending {
+    final now = _now();
+    return [for (final o in pending) if (_isStaleAt(o, now)) o];
+  }
 
   /// Odwołane rozkazy, o których maszynista jeszcze nie powiedział
   /// „Rozumiem" — w kolejności, w jakiej odwołania zauważono.
@@ -183,6 +267,8 @@ class SpecialOrderProvider extends ChangeNotifier {
   bool isAcknowledging(String orderId) => _ackInFlight.contains(orderId);
 
   /// Komunikat po nieudanym potwierdzeniu tego rozkazu (do ponowienia).
+  /// Znika sam, gdy rozkaz przestaje czekać — także wtedy, gdy zapis uznany
+  /// za nieudany (limit czasu) jednak doszedł i strumień to pokazał.
   String? acknowledgeErrorFor(String orderId) => _ackErrors[orderId];
 
   /// Oddaje zdarzenia, na które interfejs jeszcze nie zareagował, i czyści
@@ -196,27 +282,36 @@ class SpecialOrderProvider extends ChangeNotifier {
   }
 
   /// Podpina konto z AuthProvider: zatwierdzone konto słucha swoich
-  /// rozkazów, brak konta (wylogowanie) czyści stan. Celowo BEZ pytania o
-  /// uprawnienie jazdy — rozkaz jest adresowany do konkretnej osoby i jeśli
+  /// rozkazów, brak konta (wylogowanie) czyści stan. Nasłuch NIE zależy od
+  /// uprawnienia jazdy — rozkaz jest adresowany do konkretnej osoby i jeśli
   /// wydający ją wskazał, ma go zobaczyć; nasłuch u kogoś, kto rozkazów nie
-  /// dostaje, to jedno puste zapytanie.
+  /// dostaje, to jedno puste zapytanie. Uprawnienie jazdy zapamiętujemy
+  /// tylko po to, żeby wiedzieć, komu pokazywać ostrzeżenia o łączności
+  /// ([expectsOrders]).
   void bindUser(AppUser? user) {
     if (user == null || !user.exists || !user.approved) {
       unbind();
     } else {
-      bind(user.uid, user.displayName);
+      bind(user.uid, user.displayName, expectsOrders: user.can(Capability.drive));
     }
   }
 
   /// Zaczyna słuchać rozkazów konta [uid]. Ponowne wywołanie dla tego
-  /// samego konta tylko odświeża nazwisko — wolno wołać przy każdej zmianie
-  /// AuthProvider, także w trakcie budowania drzewa (powiadomienie
-  /// słuchaczy idzie mikrozadaniem, nie synchronicznie).
-  void bind(String uid, String displayName) {
+  /// samego konta tylko odświeża nazwisko i [expectsOrders] — wolno wołać
+  /// przy każdej zmianie AuthProvider, także w trakcie budowania drzewa
+  /// (powiadomienie słuchaczy idzie mikrozadaniem, nie synchronicznie).
+  void bind(String uid, String displayName, {bool expectsOrders = true}) {
     _displayName = displayName;
-    if (uid == _uid) return;
+    if (uid == _uid) {
+      if (expectsOrders != _expectsOrders) {
+        _expectsOrders = expectsOrders;
+        _notifySoon();
+      }
+      return;
+    }
     _reset();
     _uid = uid;
+    _expectsOrders = expectsOrders;
     _loading = true;
     final generation = _generation;
     _notifySoon();
@@ -242,6 +337,10 @@ class SpecialOrderProvider extends ChangeNotifier {
   /// Potwierdza treść i odbiór rozkazu: nazwisko z konta, godzina z zegara.
   /// Zwraca true dopiero, gdy serwer przyjął zapis; do tego czasu rozkaz
   /// zostaje w [pending], a błąd trafia do [acknowledgeErrorFor].
+  ///
+  /// Rozkaz, który wydający zdążył odwołać, nie daje błędu potwierdzenia:
+  /// przechodzi w odwołany i zgłasza się w [revocationNotices] jak każde
+  /// odwołanie (wynik: false).
   Future<bool> acknowledge(SpecialOrder order) async {
     final id = order.id;
     if (_uid == null || id.isEmpty || _ackInFlight.contains(id)) return false;
@@ -249,41 +348,60 @@ class SpecialOrderProvider extends ChangeNotifier {
     final name = _displayName;
     final at = _now();
     _ackInFlight.add(id);
-    _ackUnconfirmed.add(id);
     _ackErrors.remove(id);
-    _recompute();
     notifyListeners();
 
     var accepted = false;
     String? error;
+    // Stan rozkazu, który potwierdził sam serwer (patrz _ahead).
+    SpecialOrder? serverState;
     try {
       await _service.acknowledge(id, receiverName: name, at: at);
       accepted = true;
-      _confirm(generation, id, name, at);
+      serverState = (byId(id) ?? order).acknowledgedCopy(byName: name, at: at);
+    } on SpecialOrderRevokedException catch (e) {
+      // Serwer odpowiedział: rozkaz jest odwołany. To nie błąd zapisu, tylko
+      // odwołanie — pobieramy je (kto, kiedy, dlaczego), żeby pokazać od
+      // razu, bez czekania na strumień. Gdyby odczyt się nie udał, zostaje
+      // prawdziwy komunikat „został odwołany — nie obowiązuje".
+      final actual = await _fetch(id);
+      if (actual != null && actual.status == SpecialOrderStatus.revoked) {
+        serverState = actual;
+      } else {
+        error = describeAcknowledgeError(e);
+      }
     } catch (e) {
-      error = describeSpecialOrderError(e);
+      error = describeAcknowledgeError(e);
       if (e is FirebaseException && e.code == 'permission-denied') {
-        // Reguły odrzucają potwierdzenie także wtedy, gdy rozkaz JUŻ nie
-        // czeka: wcześniejsza próba (uznana za nieudaną po limicie czasu)
-        // jednak doszła albo wydający zdążył rozkaz odwołać. Odrzucenie
-        // znaczy, że serwer odpowiada, więc pytamy go o stan faktyczny,
-        // zamiast pokazywać mylące „brak uprawnień".
+        // Zabezpieczenie: serwis sam rozpoznaje rozkaz już potwierdzony i
+        // odwołany, ale reguły odrzucą zapis także wtedy, gdy stan zmienił
+        // się między odczytem a zapisem. Odrzucenie znaczy, że serwer
+        // odpowiada, więc pytamy JEGO (nie pamięć urządzenia) o stan
+        // faktyczny, zamiast pokazywać mylące „brak uprawnień".
         final actual = await _fetch(id);
-        if (actual != null && actual.status == SpecialOrderStatus.acknowledged) {
-          accepted = true;
+        if (actual != null && actual.status != SpecialOrderStatus.issued) {
           error = null;
-          _confirm(generation, id, actual.acknowledgedByName, actual.acknowledgedAt ?? at);
-        } else if (actual != null && actual.status == SpecialOrderStatus.revoked) {
-          // Odwołanie pokaże się samo ze strumienia — bez błędu potwierdzenia.
-          error = null;
-          if (generation == _generation) _ackUnconfirmed.remove(id);
+          serverState = actual;
+          accepted = actual.status == SpecialOrderStatus.acknowledged;
         }
       }
     }
     if (generation != _generation || _disposed) return false;
     _ackInFlight.remove(id);
-    if (error != null) _ackErrors[id] = error;
+    final streamState = _rawById(id);
+    if (serverState != null && streamState != null && streamState.awaitsAcknowledgement) {
+      _ahead[id] = serverState;
+    }
     _recompute();
+    final visible = byId(id);
+    if (visible != null && visible.status == SpecialOrderStatus.acknowledged) {
+      // Strumień (albo odpowiedź serwera) mówi „potwierdzony" — to jest
+      // potwierdzony, cokolwiek stało się z odpowiedzią na tę próbę.
+      accepted = true;
+    } else if (error != null && (visible == null || visible.awaitsAcknowledgement)) {
+      _ackErrors[id] = error;
+    }
+    _detect();
     notifyListeners();
     return accepted;
   }
@@ -307,15 +425,18 @@ class SpecialOrderProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _confirm(int generation, String id, String name, DateTime at) {
-    if (generation != _generation) return;
-    _ackUnconfirmed.remove(id);
-    _ackConfirmed[id] = (name: name, at: at);
+  SpecialOrder? _rawById(String id) {
+    for (final o in _raw) {
+      if (o.id == id) return o;
+    }
+    return null;
   }
 
+  /// Stan rozkazu prosto z serwera — nigdy z pamięci urządzenia, bo pytamy
+  /// właśnie po to, żeby rozstrzygnąć, co serwer przyjął.
   Future<SpecialOrder?> _fetch(String id) async {
     try {
-      return await _service.get(id).timeout(specialOrderWriteTimeout);
+      return await _service.get(id, fromServer: true).timeout(specialOrderWriteTimeout);
     } catch (_) {
       return null;
     }
@@ -339,10 +460,13 @@ class SpecialOrderProvider extends ChangeNotifier {
     final uid = _uid;
     if (uid == null || generation != _generation || _disposed) return;
     unawaited(_sub?.cancel());
-    _sub = _service.watchForRecipient(uid).listen(
-      (orders) {
+    // Dopóki serwer nie potwierdzi listy, liczymy czas „bez połączenia" —
+    // także wtedy, gdy żadna migawka nie przyjdzie w ogóle.
+    _noteSource(fromCache: true);
+    _sub = _service.watchSnapshotsForRecipient(uid).listen(
+      (snapshot) {
         if (generation != _generation) return;
-        _onSnapshot(orders);
+        _onSnapshot(snapshot);
       },
       onError: (Object e, StackTrace st) {
         if (generation != _generation) return;
@@ -351,40 +475,38 @@ class SpecialOrderProvider extends ChangeNotifier {
     );
   }
 
-  void _onSnapshot(List<SpecialOrder> orders) {
+  /// Zapamiętuje, skąd jest lista, i pilnuje ostrzeżenia o braku połączenia.
+  /// Firestore nie zgłasza utraty sieci błędem strumienia — po prostu
+  /// milknie albo oddaje migawkę z pamięci; to jedyny sygnał.
+  void _noteSource({required bool fromCache}) {
+    _fromCache = fromCache;
+    if (!fromCache) {
+      _offlineTimer?.cancel();
+      _offlineTimer = null;
+      _offline = false;
+      return;
+    }
+    if (_offline || _offlineTimer != null) return;
+    final generation = _generation;
+    _offlineTimer = Timer(offlineWarningDelay, () {
+      _offlineTimer = null;
+      if (generation != _generation || _disposed) return;
+      _offline = true;
+      notifyListeners();
+    });
+  }
+
+  void _onSnapshot(SpecialOrdersSnapshot snapshot) {
     _loading = false;
     _streamError = null;
     _failedAttempts = 0;
-    _raw = orders;
-    final now = _now();
-    for (final o in orders) {
-      final before = _seenStatus[o.id];
-      _seenStatus[o.id] = o.status;
-      if (o.status == SpecialOrderStatus.acknowledged && !_ackUnconfirmed.contains(o.id)) {
-        // Strumień dogonił potwierdzenie przyjęte przez serwer.
-        _ackConfirmed.remove(o.id);
-      }
-      if (o.status != SpecialOrderStatus.revoked) continue;
-      // Odwołanie kończy sprawę potwierdzenia — nie ma już czego ponawiać.
-      _ackUnconfirmed.remove(o.id);
-      _ackConfirmed.remove(o.id);
-      _ackErrors.remove(o.id);
-      if (_dismissedRevocations.contains(o.id) || _revocationNoticeIds.contains(o.id)) continue;
-      final revokedAt = o.revokedAt;
-      final sawItValid = before != null && before != SpecialOrderStatus.revoked;
-      final foundRecent =
-          before == null && revokedAt != null && now.difference(revokedAt) <= recentRevocationWindow;
-      if (sawItValid || foundRecent) {
-        _revocationNoticeIds.add(o.id);
-        _events.add(SpecialOrderEvent(SpecialOrderEventKind.revoked, o));
-      }
-    }
+    _noteSource(fromCache: snapshot.fromCache);
+    _raw = snapshot.orders;
+    // Strumień dogonił to, co wiedzieliśmy z odpowiedzi serwera.
+    final stillWaiting = {for (final o in _raw) if (o.awaitsAcknowledgement) o.id};
+    _ahead.removeWhere((id, _) => !stillWaiting.contains(id));
     _recompute();
-    // „Nowy rozkaz" liczymy po stanie WIDOCZNYM dla maszynisty (po
-    // _recompute), najstarszy pierwszy — w kolejności wydania.
-    for (final o in pending) {
-      if (_announced.add(o.id)) _events.add(SpecialOrderEvent(SpecialOrderEventKind.received, o));
-    }
+    _detect();
     notifyListeners();
   }
 
@@ -394,6 +516,11 @@ class SpecialOrderProvider extends ChangeNotifier {
     _streamError = error is FirebaseException && error.code == 'permission-denied'
         ? 'Brak dostępu do rozkazów szczególnych dla tego konta.'
         : 'Nie udało się połączyć z listą rozkazów szczególnych.';
+    // Zerwany nasłuch ma własny, mocniejszy komunikat — bez drugiego paska.
+    _offlineTimer?.cancel();
+    _offlineTimer = null;
+    _offline = false;
+    _fromCache = true;
     unawaited(_sub?.cancel());
     _sub = null;
     _failedAttempts++;
@@ -404,46 +531,42 @@ class SpecialOrderProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Składa listę widoczną dla interfejsu: strumień + to, co wiemy o
-  /// własnych próbach potwierdzenia (patrz opis klasy).
+  /// Składa listę widoczną dla interfejsu: stan ze strumienia, a dla
+  /// rozkazów, które według strumienia jeszcze czekają — stan potwierdzony
+  /// już odpowiedzią serwera (patrz [_ahead]).
   void _recompute() {
     _orders = [
-      for (final o in _raw)
-        if (o.status == SpecialOrderStatus.acknowledged && _ackUnconfirmed.contains(o.id))
-          _withAcknowledgement(o, SpecialOrderStatus.issued, '', null)
-        else if (o.status == SpecialOrderStatus.issued && _ackConfirmed[o.id] != null)
-          _withAcknowledgement(o, SpecialOrderStatus.acknowledged, _ackConfirmed[o.id]!.name, _ackConfirmed[o.id]!.at)
-        else
-          o,
+      for (final o in _raw) o.awaitsAcknowledgement ? (_ahead[o.id] ?? o) : o,
     ];
   }
 
-  static SpecialOrder _withAcknowledgement(SpecialOrder o, SpecialOrderStatus status, String name, DateTime? at) =>
-      SpecialOrder(
-        id: o.id,
-        kind: o.kind,
-        templateVersion: o.templateVersion,
-        place: o.place,
-        station: o.station,
-        number: o.number,
-        trainLabel: o.trainLabel,
-        orderDate: o.orderDate,
-        clauses: o.clauses,
-        issuedByUid: o.issuedByUid,
-        issuedByName: o.issuedByName,
-        issuedAt: o.issuedAt,
-        relayedByName: o.relayedByName,
-        relayedAt: o.relayedAt,
-        recipientUid: o.recipientUid,
-        recipientName: o.recipientName,
-        status: status,
-        acknowledgedByName: name,
-        acknowledgedAt: at,
-        revokedByUid: o.revokedByUid,
-        revokedByName: o.revokedByName,
-        revokedAt: o.revokedAt,
-        revokeReason: o.revokeReason,
-      );
+  /// Wykrywa na widocznej liście odwołania i nowe rozkazy; każde zdarzenie
+  /// zgłasza raz.
+  void _detect() {
+    final now = _now();
+    for (final o in _orders) {
+      final before = _seenStatus[o.id];
+      _seenStatus[o.id] = o.status;
+      // Rozkaz przestał czekać — nie ma już czego ponawiać.
+      if (!o.awaitsAcknowledgement) _ackErrors.remove(o.id);
+      if (o.status != SpecialOrderStatus.revoked) continue;
+      if (_dismissedRevocations.contains(o.id) || _revocationNoticeIds.contains(o.id)) continue;
+      final revokedAt = o.revokedAt;
+      final sawItValid = before != null && before != SpecialOrderStatus.revoked;
+      final foundRecent =
+          before == null && revokedAt != null && now.difference(revokedAt) <= recentRevocationWindow;
+      if (sawItValid || foundRecent) {
+        _revocationNoticeIds.add(o.id);
+        _events.add(SpecialOrderEvent(SpecialOrderEventKind.revoked, o));
+      }
+    }
+    // „Nowy rozkaz" — najstarszy pierwszy, w kolejności wydania. Zaległy
+    // nie daje sygnału: nie jest „nowy", tylko do wyjaśnienia.
+    for (final o in pending) {
+      if (_isStaleAt(o, now)) continue;
+      if (_announced.add(o.id)) _events.add(SpecialOrderEvent(SpecialOrderEventKind.received, o));
+    }
+  }
 
   void _reset() {
     _generation++;
@@ -451,12 +574,17 @@ class SpecialOrderProvider extends ChangeNotifier {
     _sub = null;
     _retryTimer?.cancel();
     _retryTimer = null;
+    _offlineTimer?.cancel();
+    _offlineTimer = null;
     _failedAttempts = 0;
     _uid = null;
+    _expectsOrders = false;
     _raw = const [];
     _orders = const [];
     _loading = false;
     _streamError = null;
+    _fromCache = false;
+    _offline = false;
     _seenStatus.clear();
     _announced.clear();
     _events.clear();
@@ -464,8 +592,7 @@ class SpecialOrderProvider extends ChangeNotifier {
     _dismissedRevocations = {};
     _ackInFlight.clear();
     _ackErrors.clear();
-    _ackUnconfirmed.clear();
-    _ackConfirmed.clear();
+    _ahead.clear();
   }
 
   void _notifySoon() {
@@ -479,6 +606,7 @@ class SpecialOrderProvider extends ChangeNotifier {
     _disposed = true;
     unawaited(_sub?.cancel());
     _retryTimer?.cancel();
+    _offlineTimer?.cancel();
     super.dispose();
   }
 }

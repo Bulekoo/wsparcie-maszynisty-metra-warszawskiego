@@ -20,6 +20,9 @@ const _matchesRadio = 'Treść zgodna z podyktowaną przez radio';
 Finder _filledButton(String label) =>
     find.ancestor(of: find.text(label), matching: find.byWidgetPredicate((w) => w is FilledButton));
 
+const _emptyOffline = 'Brak połączenia — nie udało się sprawdzić na serwerze, czy masz rozkazy szczególne.';
+const _listOffline = 'Brak połączenia — lista może być nieaktualna.';
+
 double _top(WidgetTester tester, Finder finder) => tester.getTopLeft(finder).dy;
 
 void main() {
@@ -58,6 +61,15 @@ void main() {
     }
   }
 
+  /// Strumień rozkazów sterowany z testu (lista z pamięci urządzenia,
+  /// milczący serwer). Rozgłoszeniowy — migawki dodawaj po podpięciu konta.
+  StreamController<SpecialOrdersSnapshot> scriptStream() {
+    final controller = StreamController<SpecialOrdersSnapshot>.broadcast();
+    addTearDown(controller.close);
+    service.onWatch = (_) => controller.stream;
+    return controller;
+  }
+
   /// Dwa czekające, dziś jeden odwołany i jeden potwierdzony, wczoraj jeden
   /// potwierdzony. Zwraca id po numerach rozkazów.
   Future<Map<String, String>> seedHistory() async {
@@ -80,7 +92,7 @@ void main() {
 
   group('stany listy', () {
     testWidgets('ładowanie, dopóki nie przyszła pierwsza migawka', (tester) async {
-      final never = StreamController<List<SpecialOrder>>();
+      final never = StreamController<SpecialOrdersSnapshot>();
       addTearDown(never.close);
       service.onWatch = (_) => never.stream;
       await pumpList(tester, settle: false);
@@ -88,6 +100,56 @@ void main() {
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
       expect(find.text('Wczytuję rozkazy…'), findsOneWidget);
       expect(find.text('Nie masz rozkazów szczególnych'), findsNothing, reason: '„pusto" dopiero, gdy to wiadomo');
+
+      // Serwer milczy dalej — po 20 s to już nie „wczytuję", tylko brak połączenia.
+      await tester.pump(const Duration(seconds: 20));
+      expect(find.text(_emptyOffline), findsOneWidget);
+      expect(find.text('Nie masz rozkazów szczególnych'), findsNothing);
+      expect(find.byIcon(Icons.wifi_off), findsOneWidget);
+
+      provider.unbind();
+      await tester.pump();
+    });
+
+    testWidgets('pusta lista z pamięci urządzenia nie mówi „Nie masz rozkazów" — dopiero serwer to potwierdza',
+        (tester) async {
+      final stream = scriptStream();
+      await pumpList(tester, settle: false);
+
+      stream.add(cacheSnapshot(const []));
+      await tester.pump();
+      expect(find.text('Nie masz rozkazów szczególnych'), findsNothing);
+      expect(find.text('Sprawdzam rozkazy na serwerze…'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 20));
+      expect(find.text(_emptyOffline), findsOneWidget);
+      expect(find.text('Nie masz rozkazów szczególnych'), findsNothing);
+
+      stream.add(serverSnapshot(const []));
+      await tester.pump();
+      expect(find.text('Nie masz rozkazów szczególnych'), findsOneWidget);
+      expect(find.text(_emptyOffline), findsNothing);
+    });
+
+    testWidgets('lista z pamięci dłużej niż 20 s: baner, że może być nieaktualna; znika po odpowiedzi serwera',
+        (tester) async {
+      final stream = scriptStream();
+      await pumpList(tester, settle: false);
+      stream.add(cacheSnapshot([storedOrder('a', testOrder())]));
+      await tester.pump();
+      expect(find.text('Rozkaz S nr 7'), findsOneWidget, reason: 'rozkaz z pamięci urządzenia też widać');
+      expect(find.text(_listOffline), findsNothing, reason: 'przy starcie lista bywa z pamięci przez chwilę');
+
+      await tester.pump(const Duration(seconds: 20));
+      expect(find.text(_listOffline), findsOneWidget);
+      expect(find.text('Rozkaz S nr 7'), findsOneWidget);
+      // Stan ikoną i słowem; bez „Ponów" — Firestore sam wznawia połączenie.
+      expect(find.byIcon(Icons.wifi_off), findsOneWidget);
+      expect(find.text('Ponów'), findsNothing);
+
+      stream.add(serverSnapshot([storedOrder('a', testOrder())]));
+      await tester.pumpAndSettle();
+      expect(find.text(_listOffline), findsNothing);
     });
 
     testWidgets('pusto', (tester) async {
@@ -102,7 +164,7 @@ void main() {
       var fail = true;
       service.onWatch = (uid) => fail
           ? Stream.error(FirebaseException(plugin: 'cloud_firestore', code: 'unavailable'))
-          : SpecialOrderSyncService(firestore: firestore).watchForRecipient(uid);
+          : SpecialOrderSyncService(firestore: firestore).watchSnapshotsForRecipient(uid);
       await pumpList(tester);
 
       expect(find.text('Nie udało się połączyć z listą rozkazów szczególnych.'), findsOneWidget);
@@ -117,12 +179,10 @@ void main() {
 
     testWidgets('zerwany nasłuch przy wczytanej liście: lista zostaje, z ostrzeżeniem, że może być nieaktualna',
         (tester) async {
-      final stream = StreamController<List<SpecialOrder>>();
-      addTearDown(stream.close);
-      service.onWatch = (_) => stream.stream;
+      final stream = scriptStream();
       await pumpList(tester, settle: false);
 
-      stream.add([SpecialOrder.fromFirestore('a', testOrder().toFirestore())]);
+      stream.add(serverSnapshot([storedOrder('a', testOrder())]));
       await tester.pumpAndSettle();
       expect(find.text('Rozkaz S nr 7'), findsOneWidget);
 
@@ -214,6 +274,30 @@ void main() {
       expect(find.text('Rozkaz S nr 7'), findsOneWidget);
     });
 
+    testWidgets('zaległy niepotwierdzony: osobno, na samej górze, z datą wydania i dopiskiem „zgłoś dyspozytorowi"',
+        (tester) async {
+      // Zegar: 29.11 14:07; rozkaz nr 3 z 27.11 22:00 czeka dłużej niż 12 h.
+      await service.issue(testOrder(number: '3', orderDate: '2026-11-27', issuedAt: DateTime(2026, 11, 27, 22, 0)));
+      await service.issue(testOrder(number: '7'));
+      await pumpList(tester);
+
+      final staleHeader = find.text('Zaległe — niepotwierdzone (1)');
+      final waitingHeader = find.text('Czekają na potwierdzenie (1)');
+      expect(staleHeader, findsOneWidget);
+      expect(waitingHeader, findsOneWidget, reason: 'zaległy nie liczy się do świeżo czekających');
+      expect(_top(tester, staleHeader), lessThan(_top(tester, find.text('Rozkaz S nr 3'))));
+      expect(_top(tester, find.text('Rozkaz S nr 3')), lessThan(_top(tester, waitingHeader)));
+      expect(_top(tester, waitingHeader), lessThan(_top(tester, find.text('Rozkaz S nr 7'))));
+
+      final staleCard = find.ancestor(of: find.text('Rozkaz S nr 3'), matching: find.byType(Card)).first;
+      expect(find.descendant(of: staleCard, matching: find.text('Zaległy — zgłoś dyspozytorowi')), findsOneWidget);
+      expect(find.descendant(of: staleCard, matching: find.byIcon(Icons.history)), findsOneWidget);
+      // Rozkaz z innego dnia ma przy godzinie także datę; dzisiejszy — samą godzinę.
+      expect(find.text('Wydał: Nowak, 27.11.2026, godz. 22:00'), findsOneWidget);
+      expect(find.text('Wydał: Nowak, godz. 14:05'), findsOneWidget);
+      expect(find.text('Zaległy — zgłoś dyspozytorowi'), findsOneWidget, reason: 'tylko przy zaległym');
+    });
+
     test('historia: bez czekających, dni malejąco, w dniu najnowszy pierwszy', () {
       SpecialOrder at(String number, String day, DateTime issuedAt, {String status = 'acknowledged'}) =>
           SpecialOrder.fromFirestore(number, {
@@ -247,6 +331,11 @@ void main() {
       await open(tester, 'Rozkaz S nr 7');
 
       expect(find.widgetWithText(AppBar, 'Rozkaz S nr 7'), findsOneWidget);
+      // Data i godzina wydania stale pod tytułem — rozkaz z innego dnia nie
+      // może wyglądać jak świeży.
+      expect(find.text('Wydany 29.11.2026, godz. 14:05'), findsOneWidget);
+      expect(_top(tester, find.text('Wydany 29.11.2026, godz. 14:05')),
+          lessThan(_top(tester, find.byType(SpecialOrderDocument))));
       expect(tester.widget<SpecialOrderDocument>(find.byType(SpecialOrderDocument)).order.id, ids['7']);
       expect(tester.widget<FilledButton>(_filledButton(_confirmLabel)).onPressed, isNull);
 
@@ -290,6 +379,51 @@ void main() {
       await tester.pumpAndSettle();
       expect((await service.get(id))!.status, SpecialOrderStatus.acknowledged);
       expect(find.text('Rozkaz NIE jest potwierdzony'), findsNothing);
+    });
+
+    testWidgets('limit czasu: niesprzeczny komunikat — rozkaz NIE jest potwierdzony, ponowienie bezpieczne',
+        (tester) async {
+      final id = await service.issue(testOrder());
+      await pumpList(tester);
+      await open(tester, 'Rozkaz S nr 7');
+      service.onAcknowledge = (_) async => throw TimeoutException('brak odpowiedzi');
+
+      await tester.tap(find.text(_matchesRadio));
+      await tester.pump();
+      await tester.tap(_filledButton(_confirmLabel));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Rozkaz NIE jest potwierdzony'), findsOneWidget);
+      expect(find.text(kSpecialOrderAckNoResponse), findsOneWidget);
+      expect(find.textContaining('sprawdź listę rozkazów'), findsNothing);
+      expect(find.text('Otrzymał: Kowalski — czeka na potwierdzenie'), findsOneWidget);
+      expect((await service.get(id))!.status, SpecialOrderStatus.issued);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Czekają na potwierdzenie (1)'), findsOneWidget, reason: 'lista mówi to samo co ekran');
+    });
+
+    testWidgets('zaległy: data wydania i ostrzeżenie nad treścią; potwierdzenie nadal możliwe', (tester) async {
+      final id =
+          await service.issue(testOrder(number: '3', orderDate: '2026-11-27', issuedAt: DateTime(2026, 11, 27, 22, 0)));
+      await pumpList(tester);
+      await open(tester, 'Rozkaz S nr 3');
+
+      expect(find.text('Wydany 27.11.2026, godz. 22:00'), findsOneWidget);
+      final warning = find.text('ROZKAZ ZALEGŁY — niepotwierdzony od ponad 12 godzin');
+      expect(warning, findsOneWidget);
+      expect(find.text('Wydany 27.11.2026, godz. 22:00. Zgłoś dyspozytorowi.'), findsOneWidget);
+      expect(_top(tester, warning), lessThan(_top(tester, find.byType(SpecialOrderDocument))));
+
+      await tester.ensureVisible(find.text(_matchesRadio));
+      await tester.tap(find.text(_matchesRadio));
+      await tester.pump();
+      await tester.ensureVisible(_filledButton(_confirmLabel));
+      await tester.tap(_filledButton(_confirmLabel));
+      await tester.pumpAndSettle();
+      expect((await service.get(id))!.status, SpecialOrderStatus.acknowledged);
+      expect(warning, findsNothing, reason: 'potwierdzony nie jest już zaległy');
     });
 
     testWidgets('potwierdzony: „Otrzymał …, godz. …", bez akcji', (tester) async {

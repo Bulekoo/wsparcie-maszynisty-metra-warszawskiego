@@ -14,6 +14,26 @@ String specialOrderShortTitle(SpecialOrder order) => 'Rozkaz ${order.kind.code} 
 String specialOrderClock(DateTime t) =>
     '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
+/// Data DD.MM.RRRR — do „Wydany …" w nagłówkach.
+String specialOrderDate(DateTime t) =>
+    '${t.day.toString().padLeft(2, '0')}.${t.month.toString().padLeft(2, '0')}.${t.year.toString().padLeft(4, '0')}';
+
+/// Data DD.MM — do wąskich pasków („rozkaz S nr 7 z 27.11").
+String specialOrderShortDate(DateTime t) =>
+    '${t.day.toString().padLeft(2, '0')}.${t.month.toString().padLeft(2, '0')}';
+
+/// „Wydany 29.11.2026, godz. 14:05" — na każdym pełnym ekranie rozkazu i w
+/// nagłówku ekranu rozkazu. Zawsze z DATĄ: sama godzina sprawia, że rozkaz
+/// z wczoraj wygląda jak podyktowany przed chwilą.
+String specialOrderIssuedLabel(SpecialOrder order) =>
+    'Wydany ${specialOrderDate(order.issuedAt)}, godz. ${specialOrderClock(order.issuedAt)}';
+
+/// „Odwołał: Nowak, godz. 15:00" — wspólne dla ekranu rozkazu i bramki.
+String specialOrderRevokedByLabel(SpecialOrder order) {
+  final at = order.revokedAt;
+  return 'Odwołał: ${order.revokedByName}${at == null ? '' : ', godz. ${specialOrderClock(at)}'}';
+}
+
 /// Provider podany parametrem (testy, bramka) albo ten z drzewa. Bez
 /// nasłuchu — ekrany przebudowują się przez ListenableBuilder, żeby działało
 /// to tak samo w obu przypadkach.
@@ -51,19 +71,58 @@ class SpecialOrderAcknowledgeScreen extends StatelessWidget {
                       ),
                     ),
                   )
-                : SingleChildScrollView(
-                    padding: const EdgeInsets.all(12),
-                    child: SpecialOrderAcknowledgePanel(
-                      order: order,
-                      provider: provider,
-                      // Rozkaz do potwierdzenia czyta się i porównuje z radiem
-                      // — większy; rozkaz do wglądu może być zwykły.
-                      textScale: order.awaitsAcknowledgement ? 1.25 : 1.1,
-                    ),
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _IssuedHeader(order),
+                      Expanded(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(12),
+                          child: SpecialOrderAcknowledgePanel(
+                            order: order,
+                            provider: provider,
+                            // Rozkaz do potwierdzenia czyta się i porównuje z
+                            // radiem — większy; rozkaz do wglądu może być
+                            // zwykły.
+                            textScale: order.awaitsAcknowledgement ? 1.25 : 1.1,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
           ),
         );
       },
+    );
+  }
+}
+
+/// Stały pasek pod tytułem ekranu: kiedy rozkaz wydano (data i godzina).
+class _IssuedHeader extends StatelessWidget {
+  final SpecialOrder order;
+
+  const _IssuedHeader(this.order);
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surfaceContainerHigh,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: Row(
+          children: [
+            Icon(Icons.event, size: 24, color: scheme.onSurface),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                specialOrderIssuedLabel(order),
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: scheme.onSurface),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -132,6 +191,17 @@ class _SpecialOrderAcknowledgePanelState extends State<SpecialOrderAcknowledgePa
           // przeczytać, że nie obowiązuje.
           if (order.status == SpecialOrderStatus.revoked) ...[
             _RevokedInfo(order),
+            const SizedBox(height: 8),
+          ],
+          // Zaległy: zanim maszynista przeczyta treść, ma wiedzieć, że to nie
+          // jest rozkaz podyktowany przed chwilą.
+          if (widget.provider.isStale(order)) ...[
+            _InfoBox(
+              color: Colors.deepOrange,
+              icon: Icons.history,
+              title: 'ROZKAZ ZALEGŁY — niepotwierdzony od ponad ${kSpecialOrderStaleAfter.inHours} godzin',
+              lines: ['${specialOrderIssuedLabel(order)}. Zgłoś dyspozytorowi.'],
+            ),
             const SizedBox(height: 8),
           ],
           SpecialOrderDocument(order, textScale: widget.textScale),
@@ -236,13 +306,12 @@ class _RevokedInfo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final at = order.revokedAt;
     return _InfoBox(
       color: Colors.redAccent,
       icon: Icons.block,
       title: 'ROZKAZ ODWOŁANY — nie obowiązuje',
       lines: [
-        'Odwołał: ${order.revokedByName}${at == null ? '' : ', godz. ${specialOrderClock(at)}'}',
+        specialOrderRevokedByLabel(order),
         if (order.revokeReason.isNotEmpty) 'Powód: ${order.revokeReason}',
       ],
     );

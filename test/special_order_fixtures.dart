@@ -38,20 +38,41 @@ SpecialOrder testOrder({
       recipientName: 'Kowalski',
     );
 
+/// Rozkaz taki, jakim oddałby go Firestore — z identyfikatorem dokumentu.
+/// Do migawek składanych w teście ręcznie ([serverSnapshot], [cacheSnapshot]).
+SpecialOrder storedOrder(String id, SpecialOrder order) => SpecialOrder.fromFirestore(id, order.toFirestore());
+
+/// Migawka potwierdzona przez serwer.
+SpecialOrdersSnapshot serverSnapshot(List<SpecialOrder> orders) => SpecialOrdersSnapshot(orders, fromCache: false);
+
+/// Migawka z pamięci urządzenia — tak Firestore odpowiada bez połączenia
+/// (i przez chwilę po starcie, zanim serwer odpowie).
+SpecialOrdersSnapshot cacheSnapshot(List<SpecialOrder> orders) => SpecialOrdersSnapshot(orders, fromCache: true);
+
 /// Serwis na FakeFirebaseFirestore, w którym test decyduje, co stanie się z
 /// potwierdzeniem (brak sieci, zapis „doszedł, ale bez odpowiedzi", zapis w
-/// toku) i ze strumieniem rozkazów (błąd nasłuchu).
+/// toku), z odczytem stanu rozkazu i ze strumieniem rozkazów (błąd nasłuchu,
+/// lista z pamięci urządzenia).
 class ScriptedSpecialOrderService extends SpecialOrderSyncService {
   ScriptedSpecialOrderService(FakeFirebaseFirestore firestore) : super(firestore: firestore);
 
   /// Gdy ustawione — zastępuje potwierdzenie; `real` wykonuje prawdziwy zapis.
   Future<void> Function(Future<void> Function() real)? onAcknowledge;
 
-  /// Gdy ustawione — zastępuje strumień rozkazów adresata.
-  Stream<List<SpecialOrder>> Function(String uid)? onWatch;
+  /// Gdy ustawione — zastępuje strumień rozkazów adresata. Atrapa Firestore
+  /// zawsze twierdzi, że migawka jest z serwera, więc „listę z pamięci
+  /// urządzenia" da się pokazać tylko tędy.
+  Stream<SpecialOrdersSnapshot> Function(String uid)? onWatch;
+
+  /// Gdy ustawione — zastępuje odczyt stanu rozkazu.
+  Future<SpecialOrder?> Function(String id)? onGet;
 
   int acknowledgeCalls = 0;
   int watchCalls = 0;
+
+  /// Parametr `fromServer` kolejnych odczytów stanu — testy sprawdzają, że
+  /// rozstrzyganie „co przyjął serwer" nie czyta pamięci urządzenia.
+  final List<bool> getFromServer = [];
 
   @override
   Future<void> acknowledge(String id, {required String receiverName, required DateTime at}) {
@@ -62,9 +83,17 @@ class ScriptedSpecialOrderService extends SpecialOrderSyncService {
   }
 
   @override
-  Stream<List<SpecialOrder>> watchForRecipient(String uid) {
+  Stream<SpecialOrdersSnapshot> watchSnapshotsForRecipient(String uid) {
     watchCalls++;
     final hook = onWatch;
-    return hook == null ? super.watchForRecipient(uid) : hook(uid);
+    return hook == null ? super.watchSnapshotsForRecipient(uid) : hook(uid);
+  }
+
+  @override
+  Future<SpecialOrder?> get(String id, {bool fromServer = false}) {
+    getFromServer.add(fromServer);
+    final hook = onGet;
+    // Atrapa Firestore nie rozróżnia źródeł — sam odczyt idzie bez opcji.
+    return hook == null ? super.get(id) : hook(id);
   }
 }
