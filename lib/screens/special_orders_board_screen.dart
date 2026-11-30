@@ -12,6 +12,7 @@ import '../providers/auth_provider.dart';
 import '../services/auth_service.dart';
 import '../services/special_order_sync_service.dart';
 import '../widgets/special_order_document.dart';
+import '../widgets/special_order_form/day_orders_watch.dart';
 import '../widgets/special_order_form/special_order_draft.dart';
 import 'special_order_issue_screen.dart';
 
@@ -19,6 +20,11 @@ import 'special_order_issue_screen.dart';
 /// Rozkaz jest dyktowany przez radio i maszynista potwierdza go od ręki —
 /// trzy minuty ciszy znaczą, że coś nie doszło i trzeba wrócić do radia.
 const kSpecialOrderAckOverdue = Duration(minutes: 3);
+
+/// Jak długo po północy potwierdzony rozkaz z poprzedniej doby zostaje na
+/// tablicy „dziś". Rozkaz typu „ruch dwukierunkowy do odwołania" obowiązuje
+/// przez noc, a po zmianie daty wydający nie może go zgubić z oczu.
+const kSpecialOrderCarryOver = Duration(hours: 12);
 
 /// Ile rozkaz czeka na potwierdzenie; `null`, gdy już nie czeka.
 Duration? specialOrderWaiting(SpecialOrder order, DateTime now) {
@@ -55,11 +61,29 @@ List<SpecialOrder> sortSpecialOrdersForBoard(Iterable<SpecialOrder> orders) {
   return [...waiting, ...rest];
 }
 
+/// Rozkazy z poprzedniej doby, które tablica „dziś" nadal pokazuje: czekające
+/// na potwierdzenie oraz potwierdzone i nieodwołane mniej niż
+/// [kSpecialOrderCarryOver] temu. Bez tego o północy z tablicy znikałyby
+/// rozkazy, które właśnie obowiązują albo na które nikt jeszcze nie
+/// odpowiedział.
+List<SpecialOrder> specialOrdersCarriedOver(Iterable<SpecialOrder> previousDay, DateTime now) => [
+      for (final o in previousDay)
+        if (o.awaitsAcknowledgement ||
+            (o.status == SpecialOrderStatus.acknowledged &&
+                now.difference(o.acknowledgedAt ?? o.issuedAt) < kSpecialOrderCarryOver))
+          o,
+    ];
+
+/// Jednoznaczne wskazanie rozkazu: numeracja jest osobna dla M1, M2 i STP,
+/// więc sam „S nr 7" nie mówi, o który rozkaz chodzi — „S nr 7 (M2, poc. 5/23)".
+String specialOrderLabel(SpecialOrder order) =>
+    '${order.kind.code} nr ${order.number} (${order.place.code}, poc. ${order.trainLabel})';
+
 /// Krótka informacja dla wydającego, że maszynista potwierdził rozkaz.
 String specialOrderAcknowledgedMessage(SpecialOrder order) {
   final at = order.acknowledgedAt;
   final who = order.acknowledgedByName.isEmpty ? order.recipientName : order.acknowledgedByName;
-  return 'Rozkaz ${order.kind.code} nr ${order.number} potwierdzony przez $who'
+  return 'Rozkaz ${specialOrderLabel(order)} potwierdzony przez $who'
       '${at == null ? '' : ' o ${formatOrderTime(at)}'}';
 }
 
@@ -105,6 +129,38 @@ class SpecialOrdersNoAccess extends StatelessWidget {
 
 DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
 
+/// Dzień wcześniej/później przez składniki daty, a nie odjęcie 24 h: w dniu
+/// zmiany czasu doba ma 23 albo 25 godzin i odejmowanie godzin trafiało w
+/// ten sam dzień albo przeskakiwało o dwa.
+DateTime _addDays(DateTime d, int days) => DateTime(d.year, d.month, d.day + days);
+
+/// Filtr tablicy. Numeracja jest osobna dla każdego miejsca, a na wspólnym
+/// stanowisku kilku wydających widzi nawzajem swoje rozkazy.
+enum SpecialOrdersBoardFilter { all, mine, m1, m2, stp }
+
+extension on SpecialOrdersBoardFilter {
+  String get label => switch (this) {
+        SpecialOrdersBoardFilter.all => 'Wszystkie',
+        SpecialOrdersBoardFilter.mine => 'Moje',
+        SpecialOrdersBoardFilter.m1 => 'M1',
+        SpecialOrdersBoardFilter.m2 => 'M2',
+        SpecialOrdersBoardFilter.stp => 'STP',
+      };
+
+  SpecialOrderPlace? get place => switch (this) {
+        SpecialOrdersBoardFilter.m1 => SpecialOrderPlace.m1,
+        SpecialOrdersBoardFilter.m2 => SpecialOrderPlace.m2,
+        SpecialOrdersBoardFilter.stp => SpecialOrderPlace.stp,
+        _ => null,
+      };
+
+  bool matches(SpecialOrder order, String issuerUid) => switch (this) {
+        SpecialOrdersBoardFilter.all => true,
+        SpecialOrdersBoardFilter.mine => order.issuedByUid == issuerUid,
+        _ => order.place == place,
+      };
+}
+
 /// Tablica wydającego: rozkazy „S" i „O" z wybranego dnia, na żywo.
 ///
 /// Wydający musi z niej wyczytać jedno: które rozkazy maszynista już
@@ -122,6 +178,9 @@ class SpecialOrdersBoardScreen extends StatefulWidget {
   /// Dzień pokazywany po otwarciu; domyślnie dziś.
   final DateTime? initialDate;
 
+  /// Źródło płachty drużyn przekazywane do formularza wydawania.
+  final CrewRosterWatch? rosterWatch;
+
   const SpecialOrdersBoardScreen({
     super.key,
     this.service,
@@ -129,6 +188,7 @@ class SpecialOrdersBoardScreen extends StatefulWidget {
     this.issuer,
     this.now,
     this.initialDate,
+    this.rosterWatch,
   });
 
   @override
@@ -139,71 +199,79 @@ class _SpecialOrdersBoardScreenState extends State<SpecialOrdersBoardScreen> {
   late final SpecialOrderSyncService _service = widget.service ?? SpecialOrderSyncService();
   late DateTime _date = _dateOnly(widget.initialDate ?? _now());
 
-  StreamSubscription<List<SpecialOrder>>? _sub;
-  List<SpecialOrder>? _orders;
-  Object? _error;
+  /// „Dziś" przy ostatnim spojrzeniu na zegar — po nim poznajemy północ.
+  late DateTime _today = _dateOnly(_now());
 
-  /// Pierwszy odczyt trwa podejrzanie długo (Firestore bez sieci nie zgłasza
-  /// błędu, tylko milczy) — mówimy to zamiast kręcić kółkiem bez końca.
-  bool _slow = false;
-  Timer? _slowTimer;
+  late final DayOrdersWatch _day = DayOrdersWatch(_service, _onOrders);
+
+  /// Poprzednia doba — słuchana tylko, gdy tablica pokazuje „dziś".
+  late final DayOrdersWatch _previous = DayOrdersWatch(_service, _onOrders);
+
+  SpecialOrdersBoardFilter _filter = SpecialOrdersBoardFilter.all;
+
+  /// Tablica sama przeszła przez północ na nową dobę — mówimy to wprost.
+  String? _rolloverNotice;
 
   /// Stany z poprzedniego odczytu — po nich poznajemy, że rozkaz właśnie
   /// przeszedł z „czeka" na „potwierdzony".
   Map<String, SpecialOrderStatus> _lastStatuses = {};
 
-  /// Odświeża czasy oczekiwania („czeka 4 min") bez nowych danych z bazy.
+  /// Odświeża czasy oczekiwania („czeka 4 min") bez nowych danych z bazy i
+  /// pilnuje północy.
   Timer? _ticker;
 
   DateTime _now() => (widget.now ?? DateTime.now)();
+
+  bool get _isToday => _date == _today;
 
   @override
   void initState() {
     super.initState();
     _subscribe();
-    _ticker = Timer.periodic(const Duration(seconds: 20), (_) {
-      if (mounted) setState(() {});
-    });
+    _ticker = Timer.periodic(const Duration(seconds: 20), (_) => _tick());
   }
 
   @override
   void dispose() {
-    _sub?.cancel();
-    _slowTimer?.cancel();
+    _day.dispose();
+    _previous.dispose();
     _ticker?.cancel();
     super.dispose();
   }
 
   void _subscribe() {
-    _sub?.cancel();
-    _slowTimer?.cancel();
-    _orders = null;
-    _error = null;
-    _slow = false;
-    // Inny dzień albo ponowienie = nowa lista; jej pierwszy odczyt niczego
-    // nie „potwierdza", więc nie ma czego ogłaszać.
-    _lastStatuses = {};
-    _slowTimer = Timer(const Duration(seconds: 10), () {
-      if (mounted && _orders == null && _error == null) setState(() => _slow = true);
-    });
-    _sub = _service.watchIssuedOn(SpecialOrder.dateKey(_date)).listen(
-      _onOrders,
-      onError: (Object e) {
-        if (!mounted) return;
-        // Po błędzie NIE zostawiamy starej listy: „czeka" albo „brak
-        // rozkazów" z nieaktualnych danych byłoby gorsze niż jawny błąd.
-        setState(() {
-          _error = e;
-          _orders = null;
-        });
-      },
-    );
+    _day.watch(SpecialOrder.dateKey(_date));
+    if (_isToday) {
+      _previous.watch(SpecialOrder.dateKey(_addDays(_date, -1)));
+    } else {
+      _previous.stop();
+    }
   }
 
-  void _onOrders(List<SpecialOrder> orders) {
+  void _tick() {
+    if (!mounted) return;
+    setState(() {
+      final today = _dateOnly(_now());
+      if (today == _today) return;
+      final wasToday = _isToday;
+      _today = today;
+      if (!wasToday) return;
+      // Północ przy otwartej tablicy „dziś": przechodzimy na nową dobę, a
+      // rozkazy, które z poprzedniej nadal wymagają uwagi, zostają niżej.
+      // Statusów nie zerujemy — potwierdzenie, które przyjdzie po północy
+      // dla wczorajszego rozkazu, też ma zostać ogłoszone.
+      _date = today;
+      _rolloverNotice = 'Minęła północ — tablica pokazuje teraz rozkazy z dnia ${formatOrderDate(today)}. '
+          'Rozkazy z poprzedniej doby, które nadal czekają albo obowiązują, są w sekcji „Z poprzedniej doby".';
+      _subscribe();
+    });
+  }
+
+  void _onOrders() {
     if (!mounted) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
-    for (final order in orders) {
+    final all = [...?_day.orders, if (_isToday) ...?_previous.orders];
+    for (final order in all) {
       if (_lastStatuses[order.id] == SpecialOrderStatus.issued && order.status == SpecialOrderStatus.acknowledged) {
         messenger?.showSnackBar(
           SnackBar(
@@ -219,12 +287,8 @@ class _SpecialOrdersBoardScreenState extends State<SpecialOrdersBoardScreen> {
         );
       }
     }
-    _lastStatuses = {for (final o in orders) o.id: o.status};
-    setState(() {
-      _orders = orders;
-      _error = null;
-      _slow = false;
-    });
+    _lastStatuses = {..._lastStatuses, for (final o in all) o.id: o.status};
+    setState(() {});
   }
 
   void _showDate(DateTime date) {
@@ -232,21 +296,34 @@ class _SpecialOrdersBoardScreenState extends State<SpecialOrdersBoardScreen> {
     if (day == _date) return;
     setState(() {
       _date = day;
+      _rolloverNotice = null;
+      // Inny dzień = nowa lista; jej pierwszy odczyt niczego nie
+      // „potwierdza", więc nie ma czego ogłaszać.
+      _lastStatuses = {};
       _subscribe();
     });
   }
 
+  /// Najstarszy dzień do przejrzenia — rok wstecz. Starsze rozkazy nie są
+  /// potrzebne przy pulpicie, a nieograniczony wybór kończył się na pustych
+  /// latach.
+  DateTime get _firstDate => DateTime(_today.year - 1, _today.month, _today.day);
+
   Future<void> _pickDate() async {
-    final today = _dateOnly(_now());
     final picked = await showDatePicker(
       context: context,
-      initialDate: _date.isAfter(today) ? today : _date,
-      firstDate: DateTime(2026),
-      lastDate: today,
+      initialDate: _date.isAfter(_today) ? _today : (_date.isBefore(_firstDate) ? _firstDate : _date),
+      firstDate: _firstDate,
+      lastDate: _today,
       helpText: 'Rozkazy z dnia',
     );
     if (picked != null && mounted) _showDate(picked);
   }
+
+  void _retry() => setState(() {
+        _day.retry();
+        if (_isToday) _previous.retry();
+      });
 
   void _openIssue(AppUser issuer) {
     Navigator.of(context).push(
@@ -256,6 +333,10 @@ class _SpecialOrdersBoardScreenState extends State<SpecialOrdersBoardScreen> {
           shiftRepository: widget.shiftRepository,
           issuer: issuer,
           now: widget.now,
+          rosterWatch: widget.rosterWatch,
+          // Tablica zawężona do jednego miejsca: wydający pracuje właśnie
+          // na nim. Bez filtra miejsca formularz każe wybrać je samemu.
+          initialPlace: _filter.place,
         ),
       ),
     );
@@ -263,16 +344,13 @@ class _SpecialOrdersBoardScreenState extends State<SpecialOrdersBoardScreen> {
 
   void _openDetail(SpecialOrder order, AppUser issuer) {
     Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => SpecialOrderDetailScreen(
-          orderId: order.id,
-          orderDate: order.orderDate,
-          initialOrder: order,
-          service: _service,
-          shiftRepository: widget.shiftRepository,
-          issuer: issuer,
-          now: widget.now,
-        ),
+      specialOrderDetailRoute(
+        order: order,
+        service: _service,
+        shiftRepository: widget.shiftRepository,
+        issuer: issuer,
+        now: widget.now,
+        rosterWatch: widget.rosterWatch,
       ),
     );
   }
@@ -296,6 +374,7 @@ class _SpecialOrdersBoardScreenState extends State<SpecialOrdersBoardScreen> {
           : Column(
               children: [
                 _dateBar(),
+                _filterBar(),
                 const Divider(height: 1),
                 Expanded(child: _content(issuer)),
               ],
@@ -304,8 +383,7 @@ class _SpecialOrdersBoardScreenState extends State<SpecialOrdersBoardScreen> {
   }
 
   Widget _dateBar() {
-    final today = _dateOnly(_now());
-    final isToday = _date == today;
+    final isToday = _isToday;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
       child: Row(
@@ -313,7 +391,7 @@ class _SpecialOrdersBoardScreenState extends State<SpecialOrdersBoardScreen> {
           IconButton(
             tooltip: 'Poprzedni dzień',
             icon: const Icon(Icons.chevron_left),
-            onPressed: () => _showDate(_date.subtract(const Duration(days: 1))),
+            onPressed: _date.isAfter(_firstDate) ? () => _showDate(_addDays(_date, -1)) : null,
           ),
           Expanded(
             child: TextButton.icon(
@@ -330,33 +408,53 @@ class _SpecialOrdersBoardScreenState extends State<SpecialOrdersBoardScreen> {
           if (!isToday)
             TextButton(
               style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-              onPressed: () => _showDate(today),
+              onPressed: () => _showDate(_today),
               child: const Text('Dziś', style: TextStyle(fontSize: 16)),
             ),
           IconButton(
             tooltip: 'Następny dzień',
             icon: const Icon(Icons.chevron_right),
             // Rozkazów z jutra nie ma — data rozkazu to zawsze dzień wydania.
-            onPressed: isToday || _date.isAfter(today) ? null : () => _showDate(DateTime(_date.year, _date.month, _date.day + 1)),
+            onPressed: isToday || _date.isAfter(_today) ? null : () => _showDate(_addDays(_date, 1)),
           ),
         ],
       ),
     );
   }
 
+  Widget _filterBar() => Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final f in SpecialOrdersBoardFilter.values)
+              ChoiceChip(
+                key: ValueKey('board-filter-${f.name}'),
+                label: Text(f.label, style: const TextStyle(fontSize: 16)),
+                selected: _filter == f,
+                // Ptaszek przy wybranym filtrze — nie sam kolor.
+                showCheckmark: true,
+                materialTapTargetSize: MaterialTapTargetSize.padded,
+                onSelected: (_) => setState(() => _filter = f),
+              ),
+          ],
+        ),
+      );
+
   Widget _content(AppUser issuer) {
-    final error = _error;
+    final error = _day.error;
     if (error != null) {
       return _CenteredState(
         icon: Icons.cloud_off,
         text: describeSpecialOrderLoadError(error),
         actionLabel: 'Ponów',
-        onAction: () => setState(_subscribe),
+        onAction: _retry,
         isError: true,
       );
     }
-    final orders = _orders;
-    if (orders == null) {
+    final dayOrders = _day.orders;
+    if (dayOrders == null) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -366,17 +464,17 @@ class _SpecialOrdersBoardScreenState extends State<SpecialOrdersBoardScreen> {
               const CircularProgressIndicator(),
               const SizedBox(height: 16),
               Text(
-                _slow
+                _day.slow
                     ? 'Serwer nie odpowiada (brak sieci?). Rozkazy jeszcze się nie wczytały.'
                     : 'Wczytuję rozkazy…',
                 textAlign: TextAlign.center,
                 style: const TextStyle(fontSize: 16),
               ),
-              if (_slow) ...[
+              if (_day.slow) ...[
                 const SizedBox(height: 12),
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
-                  onPressed: () => setState(_subscribe),
+                  onPressed: _retry,
                   icon: const Icon(Icons.refresh),
                   label: const Text('Ponów', style: TextStyle(fontSize: 16)),
                 ),
@@ -386,42 +484,153 @@ class _SpecialOrdersBoardScreenState extends State<SpecialOrdersBoardScreen> {
         ),
       );
     }
-    if (orders.isEmpty) {
-      return _CenteredState(
-        icon: Icons.inbox_outlined,
-        text: 'Brak rozkazów wydanych ${formatOrderDate(_date)}.',
-      );
-    }
 
     final now = _now();
-    final sorted = sortSpecialOrdersForBoard(orders);
+    bool keep(SpecialOrder o) => _filter.matches(o, issuer.uid);
+    final orders = [
+      for (final o in dayOrders)
+        if (keep(o)) o,
+    ];
+    final previousDay = _addDays(_date, -1);
+    final carried = _isToday
+        ? [
+            for (final o in specialOrdersCarriedOver(_previous.orders ?? const [], now))
+              if (keep(o)) o,
+          ]
+        : const <SpecialOrder>[];
+    final offline = _day.fromCache || (_isToday && _previous.fromCache);
     final waiting = orders.where((o) => o.awaitsAcknowledgement).length;
-    return ListView.builder(
+    final filtered = _filter != SpecialOrdersBoardFilter.all;
+
+    final items = <Widget>[
+      if (offline)
+        const Padding(
+          padding: EdgeInsets.only(bottom: 8),
+          child: _Banner(key: ValueKey('board-offline'), icon: Icons.cloud_off, color: Colors.orange, text: kSpecialOrdersOfflineNotice),
+        ),
+      if (_rolloverNotice != null)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: _Banner(
+            key: const ValueKey('board-rollover'),
+            icon: Icons.nightlight_round,
+            color: Colors.blue,
+            text: _rolloverNotice!,
+            actionLabel: 'Rozumiem',
+            actionIcon: Icons.check,
+            onAction: () => setState(() => _rolloverNotice = null),
+          ),
+        ),
+      if (orders.isEmpty)
+        _emptyDay(dayOrders.length)
+      else ...[
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+          child: Text(
+            '${waiting == 0 ? 'Wszystkie rozkazy przyjęte lub odwołane (${orders.length})' : 'Czeka na potwierdzenie: $waiting z ${orders.length}'}'
+            '${filtered ? ' — filtr „${_filter.label}"' : ''}',
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
+        ),
+        for (final order in sortSpecialOrdersForBoard(orders)) _row(order, now, issuer),
+      ],
+      if (_isToday) ..._previousSection(previousDay, carried, now, issuer),
+    ];
+
+    return ListView(
       // Dolny margines: ostatni wiersz nie może chować się pod przyciskiem
       // „Wydaj rozkaz".
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
-      itemCount: sorted.length + 1,
-      itemBuilder: (context, index) {
-        if (index == 0) {
-          return Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
-            child: Text(
-              waiting == 0
-                  ? 'Wszystkie rozkazy przyjęte lub odwołane (${orders.length})'
-                  : 'Czeka na potwierdzenie: $waiting z ${orders.length}',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-            ),
-          );
-        }
-        final order = sorted[index - 1];
-        return SpecialOrderBoardRow(
-          key: ValueKey('order-row-${order.id}'),
-          order: order,
-          now: now,
-          onTap: () => _openDetail(order, issuer),
-        );
-      },
+      children: items,
     );
+  }
+
+  Widget _row(SpecialOrder order, DateTime now, AppUser issuer) => SpecialOrderBoardRow(
+        key: ValueKey('order-row-${order.id}'),
+        order: order,
+        now: now,
+        onTap: () => _openDetail(order, issuer),
+      );
+
+  /// Pusty dzień. Lista z pamięci urządzenia nie mówi „brak rozkazów" —
+  /// mogły zostać wydane, gdy urządzenie nie widziało serwera.
+  Widget _emptyDay(int unfilteredCount) {
+    final String text;
+    final IconData icon;
+    var retry = false;
+    if (_day.fromCache) {
+      icon = Icons.cloud_off;
+      retry = true;
+      text = 'Nie udało się pobrać listy z serwera. W pamięci urządzenia nie ma rozkazów z dnia '
+          '${formatOrderDate(_date)} — to NIE znaczy, że ich nie wydano.';
+    } else if (unfilteredCount > 0) {
+      icon = Icons.filter_alt_off_outlined;
+      text = 'Brak rozkazów dla filtru „${_filter.label}" (wszystkich z tego dnia: $unfilteredCount).';
+    } else {
+      icon = Icons.inbox_outlined;
+      text = 'Brak rozkazów wydanych ${formatOrderDate(_date)}.';
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 24),
+      child: _CenteredState(
+        key: const ValueKey('board-empty'),
+        icon: icon,
+        text: text,
+        isError: _day.fromCache,
+        actionLabel: retry ? 'Ponów' : null,
+        onAction: retry ? _retry : null,
+      ),
+    );
+  }
+
+  List<Widget> _previousSection(DateTime previousDay, List<SpecialOrder> carried, DateTime now, AppUser issuer) {
+    final scheme = Theme.of(context).colorScheme;
+    final title = Padding(
+      padding: const EdgeInsets.only(left: 4, top: 20, bottom: 8),
+      child: Text(
+        'Z poprzedniej doby (${formatOrderDate(previousDay)})',
+        key: const ValueKey('board-previous-title'),
+        style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+      ),
+    );
+    final error = _previous.error;
+    if (error != null) {
+      return [
+        title,
+        _Banner(
+          key: const ValueKey('board-previous-error'),
+          icon: Icons.cloud_off,
+          color: scheme.error,
+          text: 'Nie udało się wczytać rozkazów z poprzedniej doby — mogą wśród nich być niepotwierdzone. '
+              '${describeSpecialOrderLoadError(error)}',
+          actionLabel: 'Ponów',
+          onAction: () => setState(_previous.retry),
+        ),
+      ];
+    }
+    if (_previous.orders == null) {
+      return [
+        title,
+        Text(
+          _previous.slow
+              ? 'Serwer nie odpowiada — rozkazy z poprzedniej doby jeszcze się nie wczytały.'
+              : 'Sprawdzam rozkazy z poprzedniej doby…',
+          style: const TextStyle(fontSize: 16),
+        ),
+      ];
+    }
+    if (carried.isEmpty) return const [];
+    return [
+      title,
+      const Padding(
+        padding: EdgeInsets.only(left: 4, bottom: 8),
+        child: Text(
+          'Czekające na potwierdzenie oraz potwierdzone w ciągu ostatnich 12 godzin.',
+          style: TextStyle(fontSize: 16),
+        ),
+      ),
+      for (final order in sortSpecialOrdersForBoard(carried)) _row(order, now, issuer),
+    ];
   }
 }
 
@@ -464,8 +673,10 @@ class SpecialOrderBoardRow extends StatelessWidget {
                   spacing: 8,
                   runSpacing: 6,
                   children: [
+                    // Miejsce w tytule: numeracja jest osobna dla M1, M2 i
+                    // STP, więc „S nr 7" bez niego bywa dwuznaczne.
                     Text(
-                      '${order.kind.code} nr ${order.number} · poc. ${order.trainLabel}',
+                      '${order.kind.code} nr ${order.number} (${order.place.code}) · poc. ${order.trainLabel}',
                       style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
                     ),
                     FittedBox(fit: BoxFit.scaleDown, child: SpecialOrderStatusChip(order.status)),
@@ -474,7 +685,7 @@ class SpecialOrderBoardRow extends StatelessWidget {
               ),
               const SizedBox(height: 6),
               Text(
-                'Adresat: ${order.recipientName} · ${order.place.code} · '
+                'Adresat: ${order.recipientName} · '
                 'wydał ${order.issuedByName}, godz. ${formatOrderTime(order.issuedAt)}',
                 style: const TextStyle(fontSize: 16),
               ),
@@ -529,7 +740,14 @@ class _CenteredState extends StatelessWidget {
   final VoidCallback? onAction;
   final bool isError;
 
-  const _CenteredState({required this.icon, required this.text, this.actionLabel, this.onAction, this.isError = false});
+  const _CenteredState({
+    super.key,
+    required this.icon,
+    required this.text,
+    this.actionLabel,
+    this.onAction,
+    this.isError = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -561,8 +779,10 @@ class _CenteredState extends StatelessWidget {
 
 /// Szczegóły wydanego rozkazu: pełny dokument (ten sam tekst, który widzi
 /// maszynista) i to, co wydający może z nim zrobić — odwołać albo wydać taki
-/// sam innemu pociągowi. Stan odświeża się na żywo, więc po wydaniu rozkazu
-/// można tu po prostu czekać na „Potwierdzony".
+/// sam innemu pociągowi. Stan odświeża się na żywo ze stanu SERWERA (zapisy
+/// idą transakcjami, więc nasłuch nie pokazuje niczego, czego serwer nie
+/// przyjął), a gdy połączenia nie ma — ekran mówi, że pokazuje pamięć
+/// urządzenia.
 class SpecialOrderDetailScreen extends StatefulWidget {
   final String orderId;
 
@@ -577,6 +797,9 @@ class SpecialOrderDetailScreen extends StatefulWidget {
   final AppUser? issuer;
   final DateTime Function()? now;
 
+  /// Źródło płachty drużyn dla „Wydaj taki sam innemu pociągowi".
+  final CrewRosterWatch? rosterWatch;
+
   const SpecialOrderDetailScreen({
     super.key,
     required this.orderId,
@@ -586,6 +809,7 @@ class SpecialOrderDetailScreen extends StatefulWidget {
     this.shiftRepository,
     this.issuer,
     this.now,
+    this.rosterWatch,
   });
 
   @override
@@ -595,19 +819,24 @@ class SpecialOrderDetailScreen extends StatefulWidget {
 class _SpecialOrderDetailScreenState extends State<SpecialOrderDetailScreen> {
   late final SpecialOrderSyncService _service = widget.service ?? SpecialOrderSyncService();
   late SpecialOrder? _order = widget.initialOrder;
+  late final DayOrdersWatch _watch = DayOrdersWatch(_service, _onOrders);
 
-  StreamSubscription<List<SpecialOrder>>? _sub;
-  Object? _loadError;
-
-  /// Odczyt się udał, ale rozkazu w nim nie ma (usunięty przez
-  /// administratora).
+  /// Serwer potwierdził listę dnia i tego rozkazu na niej nie ma (usunięty
+  /// przez administratora). Lista z pamięci urządzenia tego nie dowodzi.
   bool _gone = false;
 
-  /// Stan na ekranie pochodzi z bazy, a nie tylko z chwili otwarcia.
+  /// Stan na ekranie pochodzi z nasłuchu, a nie tylko z chwili otwarcia.
   bool _live = false;
 
+  /// Odwołanie w toku — do odpowiedzi serwera nie da się wyjść z ekranu, bo
+  /// jego wynik (także błąd po kilkunastu sekundach) przepadłby niewidziany.
   bool _revoking = false;
+
+  /// Pewny błąd odwołania (nic nie zapisano).
   String? _revokeError;
+
+  /// Odwołanie bez odpowiedzi serwera — nie wiadomo, czy doszło.
+  bool _revokeUnknown = false;
 
   /// Powód z nieudanej próby — „Ponów" nie każe wpisywać go drugi raz.
   String _pendingReason = '';
@@ -618,7 +847,7 @@ class _SpecialOrderDetailScreenState extends State<SpecialOrderDetailScreen> {
   @override
   void initState() {
     super.initState();
-    _subscribe();
+    _watch.watch(widget.orderDate);
     _ticker = Timer.periodic(const Duration(seconds: 20), (_) {
       if (mounted) setState(() {});
     });
@@ -626,53 +855,48 @@ class _SpecialOrderDetailScreenState extends State<SpecialOrderDetailScreen> {
 
   @override
   void dispose() {
-    _sub?.cancel();
+    _watch.dispose();
     _ticker?.cancel();
     super.dispose();
   }
 
-  void _subscribe() {
-    _sub?.cancel();
-    _loadError = null;
-    _sub = _service.watchIssuedOn(widget.orderDate).listen(
-      (orders) {
-        if (!mounted) return;
-        SpecialOrder? found;
-        for (final o in orders) {
-          if (o.id == widget.orderId) found = o;
+  void _onOrders() {
+    if (!mounted) return;
+    setState(() {
+      final orders = _watch.orders;
+      if (orders == null) return;
+      SpecialOrder? found;
+      for (final o in orders) {
+        if (o.id == widget.orderId) found = o;
+      }
+      _live = true;
+      _gone = found == null && _watch.serverOrders != null;
+      if (found != null) {
+        _order = found;
+        // Odwołanie jednak doszło (np. po przekroczeniu limitu czasu) —
+        // komunikat o nieznanym wyniku albo o błędzie przestał być prawdą.
+        if (found.status == SpecialOrderStatus.revoked) {
+          _revokeError = null;
+          _revokeUnknown = false;
         }
-        setState(() {
-          _loadError = null;
-          _live = true;
-          _gone = found == null;
-          if (found != null) {
-            _order = found;
-            // Odwołanie jednak doszło (np. po przekroczeniu limitu czasu) —
-            // komunikat o błędzie przestał być prawdą.
-            if (found.status == SpecialOrderStatus.revoked) _revokeError = null;
-          }
-        });
-      },
-      onError: (Object e) {
-        if (!mounted) return;
-        setState(() {
-          _loadError = e;
-          _live = false;
-        });
-      },
-    );
+      }
+    });
   }
 
   Future<void> _revoke(SpecialOrder order, AppUser issuer, {String? reason}) async {
     if (_revoking) return;
-    final chosen = reason ?? await showDialog<String>(context: context, builder: (_) => _RevokeDialog(order: order));
-    if (chosen == null || !mounted) return;
+    final chosen =
+        reason ?? await showDialog<String>(context: context, builder: (_) => _RevokeDialog(order: order, issuer: issuer));
+    if (chosen == null || !mounted || _revoking) return;
     setState(() {
       _revoking = true;
       _revokeError = null;
+      _revokeUnknown = false;
       _pendingReason = chosen;
     });
     try {
+      // Ponowienie po nieznanym wyniku jest bezpieczne: już odwołany rozkaz
+      // nie jest odwoływany drugi raz.
       await _service.revoke(
         order.id,
         // Reguły przyjmują odwołanie wyłącznie podpisane własnym uid.
@@ -684,13 +908,24 @@ class _SpecialOrderDetailScreenState extends State<SpecialOrderDetailScreen> {
       if (!mounted) return;
       setState(() => _revoking = false);
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(content: Text('Rozkaz ${order.kind.code} nr ${order.number} odwołany')),
+        SnackBar(
+          content: Text(
+            'Serwer przyjął odwołanie rozkazu ${specialOrderLabel(order)}',
+            style: const TextStyle(fontSize: 16),
+          ),
+        ),
       );
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _revoking = false;
-        _revokeError = describeSpecialOrderError(e);
+        // Nasłuch zdążył już pokazać „Odwołany" — stan serwera jest znany.
+        if (_order?.status == SpecialOrderStatus.revoked && _watch.serverOrders != null) return;
+        if (specialOrderWriteOutcomeUnknown(e)) {
+          _revokeUnknown = true;
+        } else {
+          _revokeError = describeSpecialOrderError(e);
+        }
       });
     }
   }
@@ -704,6 +939,8 @@ class _SpecialOrderDetailScreenState extends State<SpecialOrderDetailScreen> {
           issuer: issuer,
           now: widget.now,
           copyFrom: order,
+          initialPlace: order.place,
+          rosterWatch: widget.rosterWatch,
         ),
       ),
     );
@@ -714,33 +951,53 @@ class _SpecialOrderDetailScreenState extends State<SpecialOrderDetailScreen> {
     final issuer = resolveSpecialOrderIssuer(context, widget.issuer);
     final allowed = issuer != null && issuer.can(Capability.issueSpecialOrders);
     final order = _order;
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(order == null ? 'Rozkaz szczególny' : 'Rozkaz ${order.kind.code} nr ${order.number}'),
+    return PopScope(
+      canPop: !_revoking,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Trwa odwołanie rozkazu — poczekaj na odpowiedź serwera.',
+              style: TextStyle(fontSize: 16),
+            ),
+          ),
+        );
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(order == null ? 'Rozkaz szczególny' : 'Rozkaz ${specialOrderLabel(order)}'),
+        ),
+        body: !allowed ? const SpecialOrdersNoAccess() : _body(order, issuer),
       ),
-      body: !allowed ? const SpecialOrdersNoAccess() : _body(order, issuer),
     );
   }
 
   Widget _body(SpecialOrder? order, AppUser issuer) {
-    final loadError = _loadError;
+    final loadError = _watch.error;
     if (order == null || _gone) {
       if (loadError != null) {
         return _CenteredState(
+          key: const ValueKey('detail-load-error'),
           icon: Icons.cloud_off,
           text: describeSpecialOrderLoadError(loadError),
           actionLabel: 'Ponów',
-          onAction: () => setState(_subscribe),
+          onAction: () => setState(_watch.retry),
           isError: true,
         );
       }
       if (_gone) {
-        return const _CenteredState(icon: Icons.search_off, text: 'Tego rozkazu nie ma już w bazie.');
+        return const _CenteredState(
+          key: ValueKey('detail-gone'),
+          icon: Icons.search_off,
+          text: 'Tego rozkazu nie ma już w bazie.',
+        );
       }
       return const Center(child: CircularProgressIndicator());
     }
 
     final scheme = Theme.of(context).colorScheme;
+    final revoked = order.status == SpecialOrderStatus.revoked;
     return SingleChildScrollView(
       padding: const EdgeInsets.all(12),
       child: Center(
@@ -751,29 +1008,59 @@ class _SpecialOrderDetailScreenState extends State<SpecialOrderDetailScreen> {
             children: [
               if (loadError != null)
                 _Banner(
+                  key: const ValueKey('detail-refresh-error'),
                   icon: Icons.cloud_off,
                   color: scheme.error,
                   text: 'Nie udało się odświeżyć stanu rozkazu (brak sieci?). Stan poniżej może być nieaktualny.',
                   actionLabel: 'Ponów',
-                  onAction: () => setState(_subscribe),
+                  onAction: () => setState(_watch.retry),
                 )
-              else
+              else ...[
+                if (_watch.fromCache) ...[
+                  const _Banner(
+                    key: ValueKey('detail-offline'),
+                    icon: Icons.cloud_off,
+                    color: Colors.orange,
+                    text: kSpecialOrdersOfflineNotice,
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 _statusBanner(order, scheme),
+              ],
               const SizedBox(height: 8),
               SpecialOrderDocument(order),
               const SizedBox(height: 12),
-              if (_revokeError != null) ...[
+              if (_revoking) ...[
+                _Banner(
+                  key: const ValueKey('revoke-pending'),
+                  icon: Icons.hourglass_top,
+                  color: scheme.primary,
+                  busy: true,
+                  text: 'Odwołuję rozkaz… (czekam na potwierdzenie serwera)',
+                ),
+                const SizedBox(height: 12),
+              ] else if (_revokeUnknown && !revoked) ...[
+                _Banner(
+                  key: const ValueKey('revoke-unknown'),
+                  icon: Icons.help_outline,
+                  color: scheme.error,
+                  text: 'Nie wiadomo, czy rozkaz został odwołany — serwer nie odpowiedział w czasie (brak sieci?). '
+                      'Ponowienie jest bezpieczne: rozkaz nie zostanie odwołany drugi raz.',
+                  actionLabel: 'Sprawdź i ponów',
+                  onAction: () => _revoke(order, issuer, reason: _pendingReason),
+                ),
+                const SizedBox(height: 12),
+              ] else if (_revokeError != null && !revoked) ...[
                 _Banner(
                   key: const ValueKey('revoke-error'),
                   icon: Icons.error_outline,
                   color: scheme.error,
                   text: 'Rozkaz NIE został odwołany. ${_revokeError!}',
                   actionLabel: 'Ponów odwołanie',
-                  onAction: _revoking ? null : () => _revoke(order, issuer, reason: _pendingReason),
+                  onAction: () => _revoke(order, issuer, reason: _pendingReason),
                 ),
                 const SizedBox(height: 12),
-              ],
-              if (order.status != SpecialOrderStatus.revoked)
+              ] else if (!revoked)
                 OutlinedButton.icon(
                   key: const ValueKey('revoke-order'),
                   style: OutlinedButton.styleFrom(
@@ -781,17 +1068,15 @@ class _SpecialOrderDetailScreenState extends State<SpecialOrderDetailScreen> {
                     foregroundColor: scheme.error,
                     side: BorderSide(color: scheme.error),
                   ),
-                  onPressed: _revoking ? null : () => _revoke(order, issuer),
-                  icon: _revoking
-                      ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.block),
-                  label: Text(_revoking ? 'Odwołuję rozkaz…' : 'Odwołaj rozkaz', style: const TextStyle(fontSize: 16)),
+                  onPressed: () => _revoke(order, issuer),
+                  icon: const Icon(Icons.block),
+                  label: const Text('Odwołaj rozkaz', style: TextStyle(fontSize: 16)),
                 ),
               const SizedBox(height: 12),
               FilledButton.tonalIcon(
                 key: const ValueKey('issue-same'),
                 style: FilledButton.styleFrom(minimumSize: const Size(48, 56)),
-                onPressed: () => _issueSame(order, issuer),
+                onPressed: _revoking ? null : () => _issueSame(order, issuer),
                 icon: const Icon(Icons.copy_all),
                 label: const Text('Wydaj taki sam innemu pociągowi', style: TextStyle(fontSize: 16)),
               ),
@@ -844,9 +1129,22 @@ class _Banner extends StatelessWidget {
   final Color color;
   final String text;
   final String? actionLabel;
+  final IconData actionIcon;
   final VoidCallback? onAction;
 
-  const _Banner({super.key, required this.icon, required this.color, required this.text, this.actionLabel, this.onAction});
+  /// Zamiast ikony — kółko postępu (operacja w toku).
+  final bool busy;
+
+  const _Banner({
+    super.key,
+    required this.icon,
+    required this.color,
+    required this.text,
+    this.actionLabel,
+    this.actionIcon = Icons.refresh,
+    this.onAction,
+    this.busy = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -867,7 +1165,10 @@ class _Banner extends StatelessWidget {
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(icon, color: color, size: 28),
+                if (busy)
+                  const SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 3))
+                else
+                  Icon(icon, color: color, size: 28),
                 const SizedBox(width: 12),
                 Expanded(child: Text(text, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600))),
               ],
@@ -877,7 +1178,7 @@ class _Banner extends StatelessWidget {
               OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
                 onPressed: onAction,
-                icon: const Icon(Icons.refresh),
+                icon: Icon(actionIcon),
                 label: Text(actionLabel!, style: const TextStyle(fontSize: 16)),
               ),
             ],
@@ -890,10 +1191,15 @@ class _Banner extends StatelessWidget {
 
 /// Potwierdzenie odwołania z opcjonalnym powodem. Zwraca powód (może być
 /// pusty) albo `null`, gdy wydający się rozmyślił.
+///
+/// Pokazuje miejsce, pociąg, adresata i wydającego — numeracja jest osobna
+/// dla M1/M2/STP, więc sam numer nie wystarcza — i ostrzega, gdy odwołuje się
+/// cudzy albo już potwierdzony rozkaz.
 class _RevokeDialog extends StatefulWidget {
   final SpecialOrder order;
+  final AppUser issuer;
 
-  const _RevokeDialog({required this.order});
+  const _RevokeDialog({required this.order, required this.issuer});
 
   @override
   State<_RevokeDialog> createState() => _RevokeDialogState();
@@ -911,18 +1217,62 @@ class _RevokeDialogState extends State<_RevokeDialog> {
   @override
   Widget build(BuildContext context) {
     final order = widget.order;
+    final scheme = Theme.of(context).colorScheme;
+    Widget line(String label, String value) => Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: Text.rich(
+            TextSpan(
+              children: [
+                TextSpan(text: '$label: '),
+                TextSpan(text: value, style: const TextStyle(fontWeight: FontWeight.bold)),
+              ],
+            ),
+            style: const TextStyle(fontSize: 16),
+          ),
+        );
+    Widget warning(Key key, String text) => Padding(
+          key: key,
+          padding: const EdgeInsets.only(top: 8),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.warning_amber_rounded, color: scheme.error),
+              const SizedBox(width: 8),
+              Expanded(child: Text(text, style: TextStyle(fontSize: 16, color: scheme.error))),
+            ],
+          ),
+        );
+    final station = order.station.isEmpty ? '' : ', stacja ${order.station}';
+    final ackAt = order.acknowledgedAt;
     return AlertDialog(
-      title: Text('Odwołać rozkaz ${order.kind.code} nr ${order.number}?'),
+      title: Text('Odwołać rozkaz ${specialOrderLabel(order)}?'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'Pociąg ${order.trainLabel}, adresat: ${order.recipientName}.\n'
+            line('Miejsce', '${order.place.code}$station'),
+            line('Pociąg', order.trainLabel),
+            line('Adresat', order.recipientName),
+            line('Wydał', '${order.issuedByName}, godz. ${formatOrderTime(order.issuedAt)}'),
+            if (order.issuedByUid != widget.issuer.uid)
+              warning(
+                const ValueKey('revoke-warn-other-issuer'),
+                'Ten rozkaz wydał ${order.issuedByName}, nie Ty. Odwołanie podpiszesz swoim nazwiskiem '
+                '(${specialOrderIssuerName(widget.issuer)}) — upewnij się, że to uzgodnione.',
+              ),
+            if (order.status == SpecialOrderStatus.acknowledged)
+              warning(
+                const ValueKey('revoke-warn-acknowledged'),
+                'Maszynista ${order.acknowledgedByName} już potwierdził ten rozkaz'
+                '${ackAt == null ? '' : ' (godz. ${formatOrderTime(ackAt)})'} i może jechać według niego — '
+                'odwołanie przekaż mu także przez radio.',
+              ),
+            const SizedBox(height: 12),
+            const Text(
               'Maszynista zobaczy, że rozkaz jest odwołany. Odwołania nie da się cofnąć — '
               'treść zostaje do wglądu u obu stron.',
-              style: const TextStyle(fontSize: 16),
+              style: TextStyle(fontSize: 16),
             ),
             const SizedBox(height: 16),
             TextField(
@@ -930,6 +1280,7 @@ class _RevokeDialogState extends State<_RevokeDialog> {
               controller: _reason,
               textCapitalization: TextCapitalization.sentences,
               maxLength: 200,
+              style: const TextStyle(fontSize: 16),
               decoration: const InputDecoration(
                 labelText: 'Powód (opcjonalnie)',
                 border: OutlineInputBorder(),
@@ -955,15 +1306,16 @@ class _RevokeDialogState extends State<_RevokeDialog> {
   }
 }
 
-/// Przejście z ekranu wydawania na szczegóły świeżo wydanego rozkazu —
-/// w miejsce formularza, żeby „wstecz" nie wracało do wypełnionego druku,
-/// z którego dałoby się wydać ten sam rozkaz drugi raz.
+/// Przejście do szczegółów rozkazu — z tablicy albo z ekranu wydawania (tam
+/// w miejsce formularza, żeby „wstecz" nie wracało do wypełnionego druku, z
+/// którego dałoby się wydać ten sam rozkaz drugi raz).
 Route<void> specialOrderDetailRoute({
   required SpecialOrder order,
   required SpecialOrderSyncService service,
   ShiftRepository? shiftRepository,
   AppUser? issuer,
   DateTime Function()? now,
+  CrewRosterWatch? rosterWatch,
 }) =>
     MaterialPageRoute<void>(
       builder: (_) => SpecialOrderDetailScreen(
@@ -974,5 +1326,6 @@ Route<void> specialOrderDetailRoute({
         shiftRepository: shiftRepository,
         issuer: issuer,
         now: now,
+        rosterWatch: rosterWatch,
       ),
     );

@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maszynista_metra/data/repositories/shift_repository.dart';
 import 'package:maszynista_metra/models/capability.dart';
+import 'package:maszynista_metra/models/crew_roster.dart';
 import 'package:maszynista_metra/models/shift.dart';
 import 'package:maszynista_metra/models/special_order.dart';
 import 'package:maszynista_metra/models/special_order_template.dart';
@@ -43,6 +44,7 @@ Shift testShift(
   String line = 'M1',
   String? obieg,
   String? train,
+  String? serviceNumber,
   StaffPosition role = StaffPosition.maszynista,
 }) =>
     Shift(
@@ -54,29 +56,95 @@ Shift testShift(
       lineName: line,
       obiegNumber: obieg,
       trainNumber: train,
+      serviceNumber: serviceNumber,
       status: ShiftStatus.active,
       startedAt: DateTime(2026, 11, 29, 5, 40),
     );
 
-/// Aktywne służby bez Firestore: lista do podmiany w trakcie testu i
-/// przełącznik „odczyt się nie udaje".
+/// Aktywne służby bez Firestore: lista do podmiany w trakcie testu,
+/// przełącznik „odczyt się nie udaje" i bramka wstrzymująca odpowiedź.
 class FakeShiftRepository extends ShiftRepository {
   List<Shift> shifts;
   bool fail;
   int calls = 0;
 
+  /// Ile odczytów szło z pominięciem pamięci urządzenia (`fromServer`).
+  int fromServerCalls = 0;
+
+  /// Gdy ustawione, odczyt czeka na ten sygnał (np. lista odświeża się, gdy
+  /// wydający patrzy na podsumowanie).
+  Completer<void>? gate;
+
   FakeShiftRepository(this.shifts, {this.fail = false});
 
   @override
-  Future<List<Shift>> getAllActiveShifts() async {
+  Future<List<Shift>> getAllActiveShifts({bool fromServer = false}) async {
     calls++;
+    if (fromServer) fromServerCalls++;
+    final wait = gate;
+    if (wait != null) await wait.future;
     if (fail) throw StateError('permission-denied');
     return List.of(shifts);
   }
 }
 
-/// Serwis, któremu wydanie i odwołanie można na zawołanie zepsuć albo
-/// wstrzymać — reszta idzie do prawdziwej logiki na FakeFirebaseFirestore.
+/// Płachty drużyn bez Firebase: test podaje płachtę dla linii i dnia, a
+/// także zmienia ją w trakcie (instruktor zmienia numer pociągu).
+class FakeRosterSource {
+  final Map<String, StreamController<CrewRoster?>> _controllers = {};
+  final Map<String, CrewRoster?> _latest = {};
+  final List<String> requested = [];
+
+  static String _key(String line, String date) => '$line|$date';
+
+  Stream<CrewRoster?> watch({required String line, required String date}) {
+    final key = _key(line, date);
+    requested.add(key);
+    final controller = _controllers.putIfAbsent(key, () => StreamController<CrewRoster?>.broadcast());
+    // Jak Firestore: nowy nasłuch od razu dostaje bieżący stan.
+    return Stream<CrewRoster?>.multi((sink) {
+      if (_latest.containsKey(key)) sink.add(_latest[key]);
+      final sub = controller.stream.listen(sink.add, onError: sink.addError);
+      sink.onCancel = sub.cancel;
+    });
+  }
+
+  void put(CrewRoster? roster, {required String line, String date = kTestToday}) {
+    final key = _key(line, date);
+    _latest[key] = roster;
+    _controllers[key]?.add(roster);
+  }
+
+  Future<void> close() async {
+    for (final c in _controllers.values) {
+      await c.close();
+    }
+  }
+}
+
+/// Płachta z drużynami: numer służbowy maszynisty pierwszej zmiany → kod
+/// obieg+pociąg (np. `'05024'`).
+CrewRoster testRoster(Map<String, String> trainByServiceNumber, {String line = 'M1', String date = kTestToday}) =>
+    CrewRoster(
+      line: line,
+      date: date,
+      teams: [
+        for (final (i, e) in trainByServiceNumber.entries.indexed)
+          CrewTeam(
+            id: 'T$i',
+            obiegAndTrain: e.value,
+            shift1: ShiftAssignment(machinistName: 'x', machinistEvidenceNumber: e.key),
+          ),
+      ],
+    );
+
+/// Lista rozkazów „z serwera" i „z pamięci urządzenia".
+SpecialOrdersSnapshot serverSnapshot(List<SpecialOrder> orders) => SpecialOrdersSnapshot(orders, fromCache: false);
+SpecialOrdersSnapshot cacheSnapshot(List<SpecialOrder> orders) => SpecialOrdersSnapshot(orders, fromCache: true);
+
+/// Serwis, któremu wydanie, odwołanie, odczyt i nasłuch dnia można na
+/// zawołanie zepsuć, wstrzymać albo podmienić — reszta idzie do prawdziwej
+/// logiki na FakeFirebaseFirestore.
 class ControllableOrderService extends SpecialOrderSyncService {
   ControllableOrderService(FirebaseFirestore firestore) : super(firestore: firestore);
 
@@ -91,12 +159,27 @@ class ControllableOrderService extends SpecialOrderSyncService {
   Completer<void>? issueGate;
   int issueCalls = 0;
 
+  /// Identyfikatory, pod którymi kolejne wywołania `issue` próbowały wydać.
+  final List<String?> issueIds = [];
+
   final List<Object> revokeErrors = [];
+  bool revokeWritesBeforeFailing = false;
+  Completer<void>? revokeGate;
   int revokeCalls = 0;
+
+  /// Błędy kolejnych odczytów `get` (zdejmowane z przodu).
+  final List<Object> getErrors = [];
+  final List<bool> getFromServer = [];
+
+  /// Gdy zwraca strumień — zastępuje nasłuch dnia (`call` = numer wywołania
+  /// od zera); `null` = prawdziwy nasłuch na FakeFirebaseFirestore.
+  Stream<SpecialOrdersSnapshot>? Function(String date, int call)? dayStream;
+  final List<String> watchedDates = [];
 
   @override
   Future<String> issue(SpecialOrder order, {String? id}) async {
     issueCalls++;
+    issueIds.add(id);
     final gate = issueGate;
     if (gate != null) await gate.future;
     if (issueErrors.isNotEmpty) {
@@ -116,24 +199,41 @@ class ControllableOrderService extends SpecialOrderSyncService {
     String reason = '',
   }) async {
     revokeCalls++;
-    if (revokeErrors.isNotEmpty) throw revokeErrors.removeAt(0);
+    final gate = revokeGate;
+    if (gate != null) await gate.future;
+    if (revokeErrors.isNotEmpty) {
+      final error = revokeErrors.removeAt(0);
+      if (revokeWritesBeforeFailing) await super.revoke(id, byUid: byUid, byName: byName, at: at, reason: reason);
+      throw error;
+    }
     return super.revoke(id, byUid: byUid, byName: byName, at: at, reason: reason);
+  }
+
+  @override
+  Future<SpecialOrder?> get(String id, {bool fromServer = false}) async {
+    getFromServer.add(fromServer);
+    if (getErrors.isNotEmpty) throw getErrors.removeAt(0);
+    return super.get(id, fromServer: fromServer);
+  }
+
+  @override
+  Stream<SpecialOrdersSnapshot> watchSnapshotsIssuedOn(String orderDate) {
+    final call = watchedDates.length;
+    watchedDates.add(orderDate);
+    return dayStream?.call(orderDate, call) ?? super.watchSnapshotsIssuedOn(orderDate);
   }
 }
 
-/// Serwis, którego strumień tablicy kontroluje test: brak danych (wieczne
-/// ładowanie), błąd, a po ponowieniu — kolejny strumień z listy.
-class ScriptedStreamService extends SpecialOrderSyncService {
-  ScriptedStreamService(FirebaseFirestore firestore, this.streams) : super(firestore: firestore);
-
-  final List<Stream<List<SpecialOrder>>> streams;
-  int watchCalls = 0;
-
-  @override
-  Stream<List<SpecialOrder>> watchIssuedOn(String orderDate) {
-    final index = watchCalls++;
-    return index < streams.length ? streams[index] : super.watchIssuedOn(orderDate);
+/// Serwis, którego nasłuch dnia kontroluje test: kolejne wywołania dostają
+/// kolejne strumienie z listy, a po jej wyczerpaniu — prawdziwy nasłuch.
+class ScriptedStreamService extends ControllableOrderService {
+  ScriptedStreamService(super.firestore, this.streams) {
+    dayStream = (date, call) => call < streams.length ? streams[call] : null;
   }
+
+  final List<Stream<SpecialOrdersSnapshot>> streams;
+
+  int get watchCalls => watchedDates.length;
 }
 
 FirebaseException firestoreError(String code) => FirebaseException(plugin: 'cloud_firestore', code: code);

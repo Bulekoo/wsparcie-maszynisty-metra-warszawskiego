@@ -108,10 +108,15 @@ class ShiftRepository {
   /// Wszystkie aktualnie trwające służby (dowolnej linii/osoby) — używane do
   /// pokazania instruktorowi, kto jest teraz aktywny na zmianie (patrz
   /// AuthorizationsScreen).
-  Future<List<Shift>> getAllActiveShifts() async {
+  ///
+  /// Z [fromServer] odczyt pomija pamięć urządzenia i bez sieci kończy się
+  /// błędem — do miejsc, w których lista „z pamięci" byłaby gorsza niż jej
+  /// brak (adresat rozkazu szczególnego musi mieć służbę trwającą TERAZ, a
+  /// nie kwadrans temu, gdy urządzenie ostatnio widziało serwer).
+  Future<List<Shift>> getAllActiveShifts({bool fromServer = false}) async {
     final snap = await _collection
         .where('status', isEqualTo: ShiftStatus.active.code)
-        .get();
+        .get(fromServer ? const GetOptions(source: Source.server) : null);
     return snap.docs.map((d) => Shift.fromMap(d.id, d.data())).toList();
   }
 }

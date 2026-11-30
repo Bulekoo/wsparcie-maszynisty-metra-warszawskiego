@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maszynista_metra/models/crew_roster.dart';
 import 'package:maszynista_metra/models/shift.dart';
 import 'package:maszynista_metra/models/special_order.dart';
 import 'package:maszynista_metra/models/special_order_template.dart';
@@ -14,6 +15,7 @@ Shift _shift(
   String? train,
   String uid = 'u',
   String driver = 'Kowalski',
+  String? serviceNumber,
   StaffPosition role = StaffPosition.maszynista,
   ShiftStatus status = ShiftStatus.active,
 }) =>
@@ -26,12 +28,13 @@ Shift _shift(
       lineName: line,
       obiegNumber: obieg,
       trainNumber: train,
+      serviceNumber: serviceNumber,
       status: status,
       startedAt: DateTime(2026, 11, 29, 5, 40),
     );
 
 /// Kompletny rozkaz S: adresat, pociąg, numer i jeden punkt z polem.
-SpecialOrderDraft _completeS() => SpecialOrderDraft()
+SpecialOrderDraft _completeS() => SpecialOrderDraft(place: SpecialOrderPlace.m1)
   ..number = '7'
   ..trainLabel = '5/23'
   ..recipientUid = 'masz1'
@@ -87,6 +90,11 @@ void main() {
       }
     });
 
+    test('trzy cyfry bez separatora są niejednoznaczne (1:46 czy 14:06?) — odrzucone', () {
+      expect(parseOrderTime('146', DateTime(2026, 11, 29, 14, 5)), isNull);
+      expect(normalizeOrderTime('146'), isNull);
+    });
+
     test('tuż po północy godzina sprzed północy należy do wczoraj', () {
       expect(parseOrderTime('23:58', DateTime(2026, 11, 30, 0, 2)), DateTime(2026, 11, 29, 23, 58));
     });
@@ -120,14 +128,35 @@ void main() {
   });
 
   group('walidacja przed wydaniem', () {
-    test('pusty formularz: brak numeru, adresata, pociągu i treści', () {
+    test('pusty formularz: brak miejsca, numeru, adresata, pociągu i treści', () {
       final problems = SpecialOrderDraft().validate();
       expect(problems.isEmpty, isFalse);
+      expect(problems.place, isNotNull);
       expect(problems.number, isNotNull);
       expect(problems.recipient, isNotNull);
       expect(problems.trainLabel, isNotNull);
       expect(problems.content, 'Zaznacz co najmniej jeden punkt rozkazu');
-      expect(problems.summary, hasLength(4));
+      expect(problems.summary, hasLength(5));
+    });
+
+    test('nowy formularz NIE ma domyślnego miejsca: bez wyboru M1/M2/STP rozkaz nie przejdzie', () {
+      final draft = _completeS()..place = null;
+      expect(SpecialOrderDraft().place, isNull);
+      expect(draft.validate().place, 'Wybierz oznaczenie miejsca: M1, M2 albo STP');
+      expect(draft.validate().isEmpty, isFalse);
+      // Podgląd bez miejsca nie zgaduje nagłówka; wydanie bez niego jest błędem.
+      expect(draft.preview(issuedByName: 'A', now: _now), isNull);
+      expect(() => draft.build(issuedByUid: 'd', issuedByName: 'D', now: _now), throwsStateError);
+      draft.place = SpecialOrderPlace.m2;
+      expect(draft.validate().isEmpty, isTrue);
+      expect(draft.build(issuedByUid: 'd', issuedByName: 'D', now: _now).place, SpecialOrderPlace.m2);
+    });
+
+    test('adresat bez nazwiska maszynisty: błąd walidacji zamiast „Otrzymał:  —"', () {
+      final draft = _completeS()..setRecipient(_shift('bez', uid: 'masz7', driver: '  '));
+      final problems = draft.validate();
+      expect(problems.recipient, contains('nie ma nazwiska maszynisty'));
+      expect(problems.isEmpty, isFalse);
     });
 
     test('kompletny rozkaz nie ma uwag', () {
@@ -166,7 +195,7 @@ void main() {
     });
 
     test('punkt z tabelą: po zaznaczeniu ma pierwszy wiersz; pusty wiersz i brak wierszy blokują', () {
-      final draft = SpecialOrderDraft(kind: SpecialOrderKind.o)
+      final draft = SpecialOrderDraft(kind: SpecialOrderKind.o, place: SpecialOrderPlace.m1)
         ..number = '1'
         ..trainLabel = '5/23'
         ..recipientUid = 'masz1'
@@ -198,9 +227,89 @@ void main() {
     });
   });
 
+  group('godzina w treści rozkazu (pole typu godzina)', () {
+    SpecialOrderDraft withHour(String hour) => SpecialOrderDraft(kind: SpecialOrderKind.o, place: SpecialOrderPlace.m1)
+      ..number = '1'
+      ..trainLabel = '5/23'
+      ..recipientUid = 'masz1'
+      ..recipientName = 'Kowalski'
+      ..setSelected('o2a', true)
+      ..setValue('o2a', 'szlak', 'a7a8')
+      ..setValue('o2a', 'km', '5,1')
+      ..setValue('o2a', 'minuty', '5')
+      ..setValue('o2a', 'godzina', hour)
+      ..setValue('o2a', 'dalej', 'na widoczność');
+
+    test('ten sam parser co „Przekazał": wpisy niejednoznaczne i niepoprawne blokują wydanie', () {
+      for (final bad in ['25:99', '1', '14.6', '146', '24:00', 'za 5 min']) {
+        final problems = withHour(bad).validate();
+        expect(problems.invalidByClause['o2a'], ['Do godziny'], reason: bad);
+        expect(problems.summary.single, contains('godzina w formacie GG:MM: Do godziny'), reason: bad);
+      }
+    });
+
+    test('poprawna godzina trafia na rozkaz jako GG:MM, niezależnie od zapisu', () {
+      for (final good in ['14:06', '14.06', '1406', ' 9:05 ']) {
+        final draft = withHour(good);
+        expect(draft.validate().isEmpty, isTrue, reason: good);
+        final text = draft.build(issuedByUid: 'd', issuedByName: 'D', now: _now).clauses.single.text;
+        expect(text, contains('do godziny ${normalizeOrderTime(good)} '), reason: good);
+      }
+      expect(normalizeOrderTime(' 9:05 '), '09:05');
+      expect(normalizeOrderTime('1406'), '14:06');
+    });
+  });
+
+  group('bieżący numer pociągu i lista adresatów', () {
+    CrewRoster roster(Map<String, String> byServiceNumber) => CrewRoster(
+          line: 'M1',
+          date: '2026-11-29',
+          teams: [
+            for (final (i, e) in byServiceNumber.entries.indexed)
+              CrewTeam(
+                id: 'T$i',
+                obiegAndTrain: e.value,
+                shift1: ShiftAssignment(machinistName: 'x', machinistEvidenceNumber: e.key),
+              ),
+          ],
+        );
+
+    test('numer z żywej płachty po numerze służbowym, nie zamrożony przy rozpoczęciu służby', () {
+      final shift = _shift('a', obieg: '5', train: '23', serviceNumber: '1234');
+      // Instruktor przepisał drużynę na pociąg 024.
+      expect(resolveShiftTrain(shift, roster({'1234': '05024'})), (label: '05/024', fromRoster: true));
+      // Brak płachty albo brak dopasowania — numer z rozpoczęcia, oznaczony.
+      expect(resolveShiftTrain(shift, null), (label: '5/23', fromRoster: false));
+      expect(resolveShiftTrain(shift, roster({'9999': '07031'})), (label: '5/23', fromRoster: false));
+      expect(resolveShiftTrain(_shift('b', obieg: '5', train: '23'), roster({'1234': '05024'})).fromRoster, isFalse);
+      expect(shiftRosterDate(shift), '2026-11-29');
+    });
+
+    test('dwie służby z tą samą etykietą: obie wiedzą o sobie; służba bez nazwiska nie jest adresatem', () {
+      final shifts = [
+        _shift('a', uid: 'u1', driver: 'Kowalski', obieg: '5', train: '23', serviceNumber: '1'),
+        // Ta sama etykieta po zmianie na płachcie (stary numer z rozpoczęcia).
+        _shift('b', uid: 'u2', driver: 'Zielińska', obieg: '8', train: '31', serviceNumber: '2'),
+        _shift('c', uid: 'u3', driver: '', obieg: '9', train: '40'),
+      ];
+      final candidates = orderRecipientCandidates(
+        shifts,
+        SpecialOrderPlace.m1,
+        rosterOf: (_) => roster({'1': '05023', '2': '05023'}),
+      );
+      final byId = {for (final c in candidates) c.shift.id: c};
+      expect(byId['a']!.trainLabel, '05/023');
+      expect(byId['a']!.sameLabelDrivers, ['Zielińska']);
+      expect(byId['b']!.sameLabelDrivers, ['Kowalski']);
+      expect(byId['c']!.hasDuplicateLabel, isFalse);
+      expect(byId['c']!.trainFromRoster, isFalse);
+      expect(byId['c']!.hasDriverName, isFalse);
+    });
+  });
+
   group('rozkaz z formularza', () {
     test('punkty w kolejności wzoru, nie zaznaczania; wartości znormalizowane jak w jądrze', () {
-      final draft = SpecialOrderDraft()
+      final draft = SpecialOrderDraft(place: SpecialOrderPlace.m1)
         ..station = ' a7 '
         ..number = ' 7 '
         ..trainLabel = ' 5/23 '
@@ -245,8 +354,12 @@ void main() {
     test('każdy punkt obu wzorów da się złożyć z formularza i daje tekst jądra', () {
       for (final template in [kSpecialOrderTemplateS, kSpecialOrderTemplateO]) {
         for (final clause in template.allClauses) {
-          final draft = SpecialOrderDraft(kind: template.kind)..setSelected(clause.id, true);
-          final values = {for (final f in clause.fields) f.key: 'x${f.key}'};
+          final draft = SpecialOrderDraft(kind: template.kind, place: SpecialOrderPlace.m1)
+            ..setSelected(clause.id, true);
+          // Pole typu godzina musi być godziną — reszta dowolnym tekstem.
+          final values = {
+            for (final f in clause.fields) f.key: f.type == OrderFieldType.time ? '14:06' : 'x${f.key}',
+          };
           values.forEach((k, v) => draft.setValue(clause.id, k, v));
           final rows = <Map<String, String>>[];
           final table = clause.table;
@@ -266,14 +379,14 @@ void main() {
 
     test('podgląd kompletnego formularza ma tę samą treść, co wydany rozkaz', () {
       final draft = _completeS();
-      final preview = draft.preview(issuedByName: 'Anna Nowak', now: _now);
+      final preview = draft.preview(issuedByName: 'Anna Nowak', now: _now)!;
       final built = draft.build(issuedByUid: 'dysp1', issuedByName: 'Anna Nowak', now: _now);
       expect(specialOrderLines(preview), specialOrderLines(built));
     });
 
     test('podgląd niekompletnego formularza wykropkowuje puste miejsca zamiast je ukrywać', () {
-      final draft = SpecialOrderDraft()..setSelected('s3a', true);
-      final lines = specialOrderLines(draft.preview(issuedByName: 'Anna Nowak', now: _now));
+      final draft = SpecialOrderDraft(place: SpecialOrderPlace.m1)..setSelected('s3a', true);
+      final lines = specialOrderLines(draft.preview(issuedByName: 'Anna Nowak', now: _now)!);
       expect(lines.first, 'ROZKAZ SZCZEGÓLNY „S" nr …');
       expect(lines, contains('dla pociągu …, dnia 29.11.2026'));
       expect(lines, contains('  • zatrzymać się przed następnym w kierunku jazdy semaforem … na stacji …'));

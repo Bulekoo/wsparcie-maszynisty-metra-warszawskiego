@@ -74,6 +74,10 @@ class OrderFieldTextField extends StatelessWidget {
   final bool showMissing;
   final bool enabled;
 
+  /// Komunikat o niepoprawnym formacie wpisu (np. godzina „25:99") — podaje
+  /// formularz, bo to on wie, jak pole zostanie odczytane. `null` = poprawne.
+  final String? formatError;
+
   const OrderFieldTextField({
     super.key,
     required this.field,
@@ -81,6 +85,7 @@ class OrderFieldTextField extends StatelessWidget {
     required this.onChanged,
     this.showMissing = false,
     this.enabled = true,
+    this.formatError,
   });
 
   @override
@@ -118,7 +123,8 @@ class OrderFieldTextField extends StatelessWidget {
         labelText: labelInside ? field.label : null,
         hintText: field.hint.isEmpty ? null : field.hint,
         border: const OutlineInputBorder(),
-        errorText: showMissing && value.trim().isEmpty ? 'Uzupełnij' : null,
+        errorText: !showMissing ? null : (value.trim().isEmpty ? 'Uzupełnij' : formatError),
+        errorMaxLines: 2,
       ),
     );
   }

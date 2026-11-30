@@ -58,6 +58,7 @@ class OrderClauseEditor extends StatelessWidget {
     final selected = draft.isSelected(clause.id);
     final scheme = Theme.of(context).colorScheme;
     final missing = selected && showErrors ? draft.missingIn(clause) : const <String>[];
+    final invalid = selected && showErrors ? draft.invalidIn(clause) : const <String>[];
     final hasInputs = clause.fields.isNotEmpty || clause.table != null;
 
     return Card(
@@ -67,7 +68,9 @@ class OrderClauseEditor extends StatelessWidget {
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
         side: BorderSide(
-          color: missing.isNotEmpty ? scheme.error : (selected ? scheme.primary : Colors.transparent),
+          color: missing.isNotEmpty || invalid.isNotEmpty
+              ? scheme.error
+              : (selected ? scheme.primary : Colors.transparent),
           width: 2,
         ),
       ),
@@ -110,6 +113,23 @@ class OrderClauseEditor extends StatelessWidget {
                         ],
                       ),
                     ),
+                  if (invalid.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(Icons.error_outline, size: 20, color: scheme.error),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Godzina w formacie GG:MM: ${invalid.join(', ')}',
+                              style: TextStyle(fontSize: 16, color: scheme.error),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -117,6 +137,13 @@ class OrderClauseEditor extends StatelessWidget {
       ),
     );
   }
+
+  /// Godzina, której nie da się odczytać jako GG:MM — tym samym parserem,
+  /// którym formularz ją potem zapisze (patrz SpecialOrderDraft.invalidIn).
+  static String? _formatError(OrderField field, String value) =>
+      field.type == OrderFieldType.time && value.trim().isNotEmpty && normalizeOrderTime(value) == null
+          ? 'Godzina w formacie GG:MM'
+          : null;
 
   /// Pola punktu obok siebie, gdy się mieszczą; dłuższy tekst własnymi
   /// słowami zajmuje całą szerokość.
@@ -132,6 +159,7 @@ class OrderClauseEditor extends StatelessWidget {
                 field: field,
                 value: draft.valueOf(clause.id, field.key),
                 showMissing: showErrors,
+                formatError: _formatError(field, draft.valueOf(clause.id, field.key)),
                 enabled: enabled,
                 onChanged: (value) {
                   draft.setValue(clause.id, field.key, value);
@@ -195,6 +223,7 @@ class OrderClauseEditor extends StatelessWidget {
                             field: column,
                             value: row.values[column.key] ?? '',
                             showMissing: showErrors,
+                            formatError: _formatError(column, row.values[column.key] ?? ''),
                             enabled: enabled,
                             onChanged: (value) {
                               draft.setCell(clause.id, row.id, column.key, value);

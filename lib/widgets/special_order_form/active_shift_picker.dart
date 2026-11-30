@@ -5,6 +5,9 @@ import 'special_order_draft.dart';
 
 Key activeShiftTileKey(String shiftId) => ValueKey('shift-$shiftId');
 
+/// Dopisek przy numerze pociągu, którego nie udało się wziąć z żywej płachty.
+const kShiftTrainFromStartNote = 'wg rozpoczęcia służby — sprawdź';
+
 /// „Służba od …" — sama godzina, gdy zaczęła się dziś; z datą, gdy wcześniej
 /// (nocna zmiana), żeby „od 22:10" nie wyglądało na dzisiejszy wieczór.
 String shiftSinceLabel(Shift shift, DateTime now) {
@@ -24,12 +27,20 @@ String shiftSinceLabel(Shift shift, DateTime now) {
 /// nikt nie jeździ), widget mówi to wprost i daje ponowić; nie ma tu drogi,
 /// którą dałoby się wydać rozkaz „do nikogo".
 class ActiveShiftPicker extends StatefulWidget {
-  /// Służby do wyboru (już zawężone do miejsca rozkazu). `null` = jeszcze
-  /// się wczytują albo wczytanie się nie udało (patrz [error]).
-  final List<Shift>? shifts;
+  /// Służby do wyboru (już zawężone do miejsca rozkazu, z bieżącym numerem
+  /// pociągu). `null` = jeszcze się wczytują albo wczytanie się nie udało
+  /// (patrz [error]).
+  final List<OrderRecipientCandidate>? candidates;
   final String? error;
-  final Shift? selected;
-  final ValueChanged<Shift> onPick;
+  final OrderRecipientCandidate? selected;
+
+  /// Trwa (ponowne) wczytywanie listy z serwera.
+  final bool loading;
+
+  /// Kiedy serwer ostatnio podał listę — wydający ma widzieć, jak stara jest
+  /// lista, z której wskazuje adresata.
+  final DateTime? loadedAt;
+  final ValueChanged<OrderRecipientCandidate> onPick;
   final VoidCallback onClear;
   final VoidCallback onReload;
   final DateTime now;
@@ -40,7 +51,7 @@ class ActiveShiftPicker extends StatefulWidget {
 
   const ActiveShiftPicker({
     super.key,
-    required this.shifts,
+    required this.candidates,
     required this.error,
     required this.selected,
     required this.onPick,
@@ -48,6 +59,8 @@ class ActiveShiftPicker extends StatefulWidget {
     required this.onReload,
     required this.now,
     required this.placeLabel,
+    this.loading = false,
+    this.loadedAt,
     this.enabled = true,
   });
 
@@ -56,7 +69,49 @@ class ActiveShiftPicker extends StatefulWidget {
 }
 
 class _ActiveShiftPickerState extends State<ActiveShiftPicker> {
-  String _query = '';
+  // Pole „Szukaj" znika z drzewa po wyborze służby i przy krótkiej liście, a
+  // potem wraca. Bez kontrolera wracało PUSTE, podczas gdy zapamiętany filtr
+  // działał dalej — dyspozytor widział jedną służbę i puste pole szukania, a
+  // szukanego pociągu „nie było". Tekst filtra żyje więc w kontrolerze (pole
+  // zawsze pokazuje to, co filtruje) i jest zerowany przy wyborze służby i
+  // przy zmianie listy.
+  final _search = TextEditingController();
+
+  /// Pole szukania jest potrzebne dopiero przy dłuższej liście.
+  static bool _searchable(List<OrderRecipientCandidate>? candidates) => (candidates?.length ?? 0) > 6;
+
+  static List<String> _ids(List<OrderRecipientCandidate>? candidates) => [
+        for (final c in candidates ?? const <OrderRecipientCandidate>[]) c.shift.id,
+      ];
+
+  @override
+  void didUpdateWidget(ActiveShiftPicker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final selectionChanged = oldWidget.selected?.shift.id != widget.selected?.shift.id;
+    final before = _ids(oldWidget.candidates);
+    final after = _ids(widget.candidates);
+    final listChanged = before.length != after.length || !before.toSet().containsAll(after);
+    if ((selectionChanged || listChanged) && _search.text.isNotEmpty) _search.clear();
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  Widget _loadedAt() {
+    final at = widget.loadedAt;
+    if (at == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Text(
+        'Lista służb z serwera, godz. ${formatOrderTime(at)}',
+        key: const ValueKey('shifts-loaded-at'),
+        style: const TextStyle(fontSize: 16),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -70,8 +125,46 @@ class _ActiveShiftPickerState extends State<ActiveShiftPicker> {
         isError: true,
       );
     }
-    final shifts = widget.shifts;
-    if (shifts == null) {
+
+    final selected = widget.selected;
+    if (selected != null) {
+      // Po wyborze lista się zwija: przy czterdziestu pociągach na linii
+      // reszta formularza nie może być schowana pod długą listą.
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _ShiftTile(candidate: selected, now: widget.now, selected: true, onTap: null),
+          Wrap(
+            spacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              TextButton.icon(
+                style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                onPressed: widget.enabled ? widget.onClear : null,
+                icon: const Icon(Icons.swap_horiz),
+                label: const Text('Zmień pociąg', style: TextStyle(fontSize: 16)),
+              ),
+              TextButton.icon(
+                key: const ValueKey('shifts-refresh-selected'),
+                style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                onPressed: widget.enabled && !widget.loading ? widget.onReload : null,
+                icon: widget.loading
+                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.refresh),
+                label: Text(
+                  widget.loading ? 'Sprawdzam służby…' : 'Sprawdź służby',
+                  style: const TextStyle(fontSize: 16),
+                ),
+              ),
+            ],
+          ),
+          _loadedAt(),
+        ],
+      );
+    }
+
+    final candidates = widget.candidates;
+    if (candidates == null || widget.loading) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 16),
         child: Row(
@@ -84,43 +177,31 @@ class _ActiveShiftPickerState extends State<ActiveShiftPicker> {
       );
     }
 
-    final selected = widget.selected;
-    if (selected != null) {
-      // Po wyborze lista się zwija: przy czterdziestu pociągach na linii
-      // reszta formularza nie może być schowana pod długą listą.
+    if (candidates.isEmpty) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _ShiftTile(shift: selected, now: widget.now, selected: true, onTap: null),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-              onPressed: widget.enabled ? widget.onClear : null,
-              icon: const Icon(Icons.swap_horiz),
-              label: const Text('Zmień pociąg', style: TextStyle(fontSize: 16)),
-            ),
+          _Notice(
+            icon: Icons.person_off_outlined,
+            text: 'Brak aktywnych służb maszynistów na ${widget.placeLabel}. Rozkaz w aplikacji można wydać '
+                'tylko maszyniście, który rozpoczął służbę.',
+            actionLabel: 'Odśwież',
+            onAction: widget.enabled ? widget.onReload : null,
           ),
+          _loadedAt(),
         ],
       );
     }
 
-    if (shifts.isEmpty) {
-      return _Notice(
-        icon: Icons.person_off_outlined,
-        text: 'Brak aktywnych służb maszynistów na ${widget.placeLabel}. Rozkaz w aplikacji można wydać '
-            'tylko maszyniście, który rozpoczął służbę.',
-        actionLabel: 'Odśwież',
-        onAction: widget.enabled ? widget.onReload : null,
-      );
-    }
-
-    final query = _query.trim().toLowerCase();
+    // Filtr działa wyłącznie wtedy, gdy pole szukania jest na ekranie —
+    // niewidoczny filtr chowałby jeżdżący pociąg bez żadnego śladu.
+    final searchable = _searchable(candidates);
+    final query = searchable ? _search.text.trim().toLowerCase() : '';
     final visible = query.isEmpty
-        ? shifts
+        ? candidates
         : [
-            for (final s in shifts)
-              if (shiftTrainLabel(s).toLowerCase().contains(query) || s.driverName.toLowerCase().contains(query)) s,
+            for (final c in candidates)
+              if (c.trainLabel.toLowerCase().contains(query) || c.shift.driverName.toLowerCase().contains(query)) c,
           ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -128,16 +209,26 @@ class _ActiveShiftPickerState extends State<ActiveShiftPicker> {
         Row(
           children: [
             Expanded(
-              child: shifts.length > 6
+              child: searchable
                   ? TextField(
-                      decoration: const InputDecoration(
+                      key: const ValueKey('shift-search'),
+                      controller: _search,
+                      style: const TextStyle(fontSize: 18),
+                      decoration: InputDecoration(
                         labelText: 'Szukaj: obieg, pociąg lub nazwisko',
-                        prefixIcon: Icon(Icons.search),
-                        border: OutlineInputBorder(),
+                        prefixIcon: const Icon(Icons.search),
+                        border: const OutlineInputBorder(),
+                        suffixIcon: query.isEmpty
+                            ? null
+                            : IconButton(
+                                tooltip: 'Wyczyść szukanie',
+                                icon: const Icon(Icons.clear),
+                                onPressed: () => setState(_search.clear),
+                              ),
                       ),
-                      onChanged: (v) => setState(() => _query = v),
+                      onChanged: (_) => setState(() {}),
                     )
-                  : Text('Aktywne służby: ${shifts.length}', style: const TextStyle(fontSize: 16)),
+                  : Text('Aktywne służby: ${candidates.length}', style: const TextStyle(fontSize: 16)),
             ),
             IconButton(
               tooltip: 'Odśwież listę służb',
@@ -146,19 +237,30 @@ class _ActiveShiftPickerState extends State<ActiveShiftPicker> {
             ),
           ],
         ),
+        _loadedAt(),
         const SizedBox(height: 8),
+        if (query.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: Text(
+              'Szukanie „${_search.text.trim()}": pokazano ${visible.length} z ${candidates.length} służb.',
+              style: const TextStyle(fontSize: 16),
+            ),
+          ),
         if (visible.isEmpty)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 12),
             child: Text('Żadna aktywna służba nie pasuje do wyszukiwania.', style: TextStyle(fontSize: 16)),
           ),
-        for (final shift in visible)
+        for (final candidate in visible)
           _ShiftTile(
-            key: activeShiftTileKey(shift.id),
-            shift: shift,
+            key: activeShiftTileKey(candidate.shift.id),
+            candidate: candidate,
             now: widget.now,
             selected: false,
-            onTap: widget.enabled ? () => widget.onPick(shift) : null,
+            // Służby bez nazwiska nie da się wskazać — rozkaz musi mieć
+            // adresata z nazwiska (kafel mówi, dlaczego jest nieaktywny).
+            onTap: widget.enabled && candidate.hasDriverName ? () => widget.onPick(candidate) : null,
           ),
       ],
     );
@@ -166,37 +268,94 @@ class _ActiveShiftPickerState extends State<ActiveShiftPicker> {
 }
 
 class _ShiftTile extends StatelessWidget {
-  final Shift shift;
+  final OrderRecipientCandidate candidate;
   final DateTime now;
   final bool selected;
   final VoidCallback? onTap;
 
-  const _ShiftTile({super.key, required this.shift, required this.now, required this.selected, required this.onTap});
+  const _ShiftTile({super.key, required this.candidate, required this.now, required this.selected, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final label = shiftTrainLabel(shift);
+    final shift = candidate.shift;
+    final label = candidate.trainLabel;
+    Widget note(IconData icon, String text, {Color? color}) => Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(icon, size: 20, color: color),
+              const SizedBox(width: 6),
+              Expanded(child: Text(text, style: TextStyle(fontSize: 16, color: color))),
+            ],
+          ),
+        );
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 4),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
         side: BorderSide(color: selected ? scheme.primary : scheme.outlineVariant, width: selected ? 2 : 1),
       ),
-      child: ListTile(
-        minTileHeight: 64,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
         onTap: onTap,
-        leading: Icon(selected ? Icons.check_circle : Icons.directions_subway, color: selected ? scheme.primary : null),
-        title: Text(
-          label.isEmpty ? 'bez numeru pociągu' : label,
-          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 64),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 2, right: 12),
+                  child: Icon(
+                    selected ? Icons.check_circle : Icons.directions_subway,
+                    color: selected ? scheme.primary : null,
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        label.isEmpty ? 'bez numeru pociągu' : label,
+                        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                      ),
+                      // Nazwisko zawsze osobno i wyraźnie: to ono, a nie
+                      // numer pociągu, mówi, kto dostanie rozkaz.
+                      Text(
+                        candidate.hasDriverName ? shift.driverName.trim() : 'maszynista bez nazwiska',
+                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+                      ),
+                      Text('${shift.lineName} · ${shiftSinceLabel(shift, now)}', style: const TextStyle(fontSize: 16)),
+                      if (!candidate.trainFromRoster && label.isNotEmpty)
+                        note(Icons.help_outline, 'Numer pociągu $kShiftTrainFromStartNote'),
+                      if (candidate.hasDuplicateLabel)
+                        note(
+                          Icons.warning_amber_rounded,
+                          'Tę samą etykietę $label ma też: ${candidate.sameLabelDrivers.join(', ')}. '
+                          'Sprawdź nazwisko maszynisty.',
+                          color: scheme.error,
+                        ),
+                      if (!candidate.hasDriverName)
+                        note(
+                          Icons.block,
+                          'Służba bez nazwiska maszynisty — nie może być adresatem rozkazu.',
+                          color: scheme.error,
+                        ),
+                    ],
+                  ),
+                ),
+                if (selected)
+                  const Padding(
+                    padding: EdgeInsets.only(left: 8),
+                    child: Text('Adresat', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                  ),
+              ],
+            ),
+          ),
         ),
-        subtitle: Text(
-          '${shift.driverName.isEmpty ? 'maszynista bez nazwiska' : shift.driverName} · '
-          '${shift.lineName} · ${shiftSinceLabel(shift, now)}',
-          style: const TextStyle(fontSize: 16),
-        ),
-        trailing: selected ? const Text('Adresat', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)) : null,
       ),
     );
   }

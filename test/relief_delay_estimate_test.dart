@@ -9,7 +9,7 @@ import 'package:maszynista_metra/services/relief_delay_estimate.dart';
 /// (permission-denied), albo przy braku sieci.
 class _ThrowingShiftRepository extends ShiftRepository {
   @override
-  Future<List<Shift>> getAllActiveShifts() async => throw StateError('permission-denied');
+  Future<List<Shift>> getAllActiveShifts({bool fromServer = false}) async => throw StateError('permission-denied');
 }
 
 class _FixedShiftRepository extends ShiftRepository {
@@ -17,7 +17,7 @@ class _FixedShiftRepository extends ShiftRepository {
   _FixedShiftRepository(this.shifts);
 
   @override
-  Future<List<Shift>> getAllActiveShifts() async => shifts;
+  Future<List<Shift>> getAllActiveShifts({bool fromServer = false}) async => shifts;
 }
 
 Shift _shift(String line, List<int> deltas) => Shift(

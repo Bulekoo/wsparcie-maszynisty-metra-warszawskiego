@@ -11,9 +11,12 @@
 /// samo dla podglądu, jak dla wydanego rozkazu.
 library;
 
+import '../../models/crew_roster.dart';
 import '../../models/shift.dart';
 import '../../models/special_order.dart';
 import '../../models/special_order_template.dart';
+import '../../utils/crew_roster_matching.dart';
+import '../../utils/roster_codes.dart';
 
 /// Co widać w podglądzie w miejscu pola, którego wydający jeszcze nie
 /// uzupełnił. Tylko podgląd: rozkazu z pustym polem nie da się wydać (patrz
@@ -28,29 +31,79 @@ String formatOrderTime(DateTime t) =>
 String formatOrderDate(DateTime d) =>
     '${d.day.toString().padLeft(2, '0')}.${d.month.toString().padLeft(2, '0')}.${d.year.toString().padLeft(4, '0')}';
 
-/// Godzina wpisana ręcznie („Przekazał … godz.") jako chwila w dniu [day].
-/// Przyjmuje `14:06`, `14.06` i `1406`; cokolwiek innego to `null` — lepiej
-/// zatrzymać wydanie niż zapisać na rozkazie godzinę, której nikt nie podał.
-DateTime? parseOrderTime(String raw, DateTime day) {
-  final match = RegExp(r'^(\d{1,2})[:.]?(\d{2})$').firstMatch(raw.trim());
+/// Godzina i minuta z ręcznego wpisu. Przyjmuje `14:06`, `9:05`, `14.06` i
+/// `1406`; cokolwiek innego to `null`. Bez separatora wymagane są cztery
+/// cyfry: `146` mogłoby znaczyć 1:46 albo 14:06, a na rozkazie nie wolno
+/// zgadywać — lepiej zatrzymać wydanie niż zapisać godzinę, której nikt nie
+/// podał.
+({int hour, int minute})? _parseHourMinute(String raw) {
+  final text = raw.trim();
+  final match = RegExp(r'^(\d{1,2})[:.](\d{2})$').firstMatch(text) ?? RegExp(r'^(\d{2})(\d{2})$').firstMatch(text);
   if (match == null) return null;
   final h = int.parse(match.group(1)!);
   final m = int.parse(match.group(2)!);
   if (h > 23 || m > 59) return null;
-  final at = DateTime(day.year, day.month, day.day, h, m);
+  return (hour: h, minute: m);
+}
+
+/// Godzina w postaci zapisywanej na rozkazie (GG:MM) albo `null`, gdy wpisu
+/// nie da się jednoznacznie odczytać. Jeden parser dla „Przekazał … godz." i
+/// dla pól typu godzina w treści rozkazu — żeby `14.06` nie było raz godziną,
+/// a raz dowolnym tekstem.
+String? normalizeOrderTime(String raw) {
+  final parsed = _parseHourMinute(raw);
+  if (parsed == null) return null;
+  return '${parsed.hour.toString().padLeft(2, '0')}:${parsed.minute.toString().padLeft(2, '0')}';
+}
+
+/// Godzina wpisana ręcznie („Przekazał … godz.") jako chwila w dniu [day];
+/// `null`, gdy wpisu nie da się odczytać (patrz [normalizeOrderTime]).
+DateTime? parseOrderTime(String raw, DateTime day) {
+  final parsed = _parseHourMinute(raw);
+  if (parsed == null) return null;
+  final at = DateTime(day.year, day.month, day.day, parsed.hour, parsed.minute);
   // Rozkaz wydawany tuż po północy, przekazany tuż przed nią: godzina
   // „23:58" należy do wczoraj, a nie do końca dzisiejszej doby.
   return at.difference(day).inHours >= 12 ? at.subtract(const Duration(days: 1)) : at;
 }
 
-/// „dla pociągu …" w formacie płachty: obieg/pociąg. Gdy służba ma tylko
-/// jedno z nich — samo to; gdy żadnego — pusto (wydający wpisze ręcznie).
-String shiftTrainLabel(Shift shift) {
-  final obieg = (shift.obiegNumber ?? '').trim();
-  final train = (shift.trainNumber ?? '').trim();
-  if (obieg.isEmpty) return train;
-  if (train.isEmpty) return obieg;
-  return '$obieg/$train';
+String _joinObiegTrain(String obieg, String train) {
+  final o = obieg.trim();
+  final t = train.trim();
+  if (o.isEmpty) return t;
+  if (t.isEmpty) return o;
+  return '$o/$t';
+}
+
+/// „dla pociągu …" w formacie płachty: obieg/pociąg — z numerów ZAPISANYCH
+/// PRZY ROZPOCZĘCIU SŁUŻBY. Gdy służba ma tylko jedno z nich — samo to; gdy
+/// żadnego — pusto (wydający wpisze ręcznie). Bieżący numer z płachty daje
+/// [resolveShiftTrain].
+String shiftTrainLabel(Shift shift) => _joinObiegTrain(shift.obiegNumber ?? '', shift.trainNumber ?? '');
+
+/// Dzień płachty, na której szukamy drużyny danej służby — dzień jej
+/// rozpoczęcia, tak samo jak u maszynisty (ShiftProvider._watchRoster).
+String shiftRosterDate(Shift shift) => SpecialOrder.dateKey(shift.startedAt);
+
+/// Bieżący obieg/pociąg służby.
+///
+/// Numery na dokumencie służby są zamrożone przy jej rozpoczęciu; gdy
+/// instruktor zmieni w ciągu dnia numer pociągu na płachcie, maszynista widzi
+/// już nowy (ShiftProvider.currentTrainNumber), a dyspozytor — patrząc na
+/// stary — mógłby wskazać nie tego maszynistę. Dlatego bierzemy numer z
+/// żywej płachty [roster], dopasowując drużynę po numerze służbowym, tak
+/// samo jak reszta aplikacji. Gdy płachty nie ma albo służby nie da się na
+/// niej znaleźć, zostaje numer z rozpoczęcia służby i `fromRoster == false`
+/// — ekran MUSI to wtedy napisać („wg rozpoczęcia służby — sprawdź").
+({String label, bool fromRoster}) resolveShiftTrain(Shift shift, CrewRoster? roster) {
+  final serviceNumber = (shift.serviceNumber ?? '').trim();
+  if (roster != null && serviceNumber.isNotEmpty) {
+    final code = (findTeamForServiceNumber(roster, serviceNumber)?.obiegAndTrain ?? '').trim();
+    if (code.isNotEmpty) {
+      return (label: _joinObiegTrain(obiegPart(code), trainPart(code)), fromRoster: true);
+    }
+  }
+  return (label: shiftTrainLabel(shift), fromRoster: false);
 }
 
 /// Aktywne służby, którym można wydać rozkaz z miejsca [place].
@@ -84,6 +137,73 @@ List<Shift> shiftsForOrderPlace(Iterable<Shift> shifts, SpecialOrderPlace place)
   return result;
 }
 
+/// Aktywna służba jako możliwy adresat rozkazu — z bieżącym numerem pociągu
+/// i z tym, co wydający musi o nim wiedzieć, zanim go wskaże.
+class OrderRecipientCandidate {
+  final Shift shift;
+
+  /// Obieg/pociąg pokazywany na kaflu i podpowiadany w „dla pociągu".
+  final String trainLabel;
+
+  /// Numer pochodzi z żywej płachty. `false` = z rozpoczęcia służby (płachty
+  /// nie ma albo służby nie dało się na niej dopasować) — do sprawdzenia.
+  final bool trainFromRoster;
+
+  /// Nazwiska maszynistów INNYCH aktywnych służb z tą samą etykietą
+  /// obieg/pociąg. Niepuste = sam numer pociągu nie wskazuje jednoznacznie
+  /// adresata i trzeba patrzeć na nazwisko.
+  final List<String> sameLabelDrivers;
+
+  const OrderRecipientCandidate({
+    required this.shift,
+    required this.trainLabel,
+    required this.trainFromRoster,
+    this.sameLabelDrivers = const [],
+  });
+
+  /// Służba bez nazwiska maszynisty nie może być adresatem: rozkaz miałby
+  /// „Otrzymał:  —" i nikt nie umiałby powiedzieć, kto go potwierdził.
+  bool get hasDriverName => shift.driverName.trim().isNotEmpty;
+
+  bool get hasDuplicateLabel => sameLabelDrivers.isNotEmpty;
+}
+
+/// Adresaci do wyboru dla miejsca [place]: służby z [shiftsForOrderPlace] z
+/// bieżącym numerem pociągu ([rosterOf] podaje płachtę dnia dla służby albo
+/// `null`), posortowane po obiegu, z oznaczeniem powtórzonych etykiet.
+List<OrderRecipientCandidate> orderRecipientCandidates(
+  Iterable<Shift> shifts,
+  SpecialOrderPlace place, {
+  CrewRoster? Function(Shift shift)? rosterOf,
+}) {
+  final resolved = [
+    for (final s in shiftsForOrderPlace(shifts, place)) (shift: s, train: resolveShiftTrain(s, rosterOf?.call(s))),
+  ];
+  String nameOf(Shift s) => s.driverName.trim().isEmpty ? 'maszynista bez nazwiska' : s.driverName.trim();
+  final result = [
+    for (final r in resolved)
+      OrderRecipientCandidate(
+        shift: r.shift,
+        trainLabel: r.train.label,
+        trainFromRoster: r.train.fromRoster,
+        sameLabelDrivers: r.train.label.isEmpty
+            ? const []
+            : [
+                for (final other in resolved)
+                  if (!identical(other.shift, r.shift) && other.train.label == r.train.label) nameOf(other.shift),
+              ],
+      ),
+  ];
+  int obiegOf(OrderRecipientCandidate c) => int.tryParse(c.trainLabel.split('/').first.trim()) ?? 1 << 30;
+  result.sort((a, b) {
+    final byObieg = obiegOf(a).compareTo(obiegOf(b));
+    if (byObieg != 0) return byObieg;
+    final byLabel = a.trainLabel.compareTo(b.trainLabel);
+    return byLabel != 0 ? byLabel : a.shift.driverName.compareTo(b.shift.driverName);
+  });
+  return result;
+}
+
 /// Punkt wzoru tak, jak pokazuje go formularz: brzmienie z wykropkowanymi
 /// miejscami na wartości (jak na papierowym druku).
 String orderClauseFormLabel(OrderClauseTemplate clause) =>
@@ -108,6 +228,8 @@ class OrderDraftRow {
 
 /// Wynik sprawdzenia formularza. Pusty = rozkaz można wydać.
 class SpecialOrderDraftProblems {
+  /// Nie wybrano oznaczenia miejsca (M1/M2/STP).
+  final String? place;
   final String? number;
   final String? trainLabel;
   final String? recipient;
@@ -120,16 +242,22 @@ class SpecialOrderDraftProblems {
   /// [missingOrderClauseFields]).
   final Map<String, List<String>> missingByClause;
 
+  /// Identyfikator punktu → etykiety pól typu godzina z wpisem, którego nie
+  /// da się odczytać jako GG:MM.
+  final Map<String, List<String>> invalidByClause;
+
   /// Wszystko razem, zdaniami — do zbiorczej listy nad przyciskiem.
   final List<String> summary;
 
   const SpecialOrderDraftProblems({
+    this.place,
     this.number,
     this.trainLabel,
     this.recipient,
     this.relayed,
     this.content,
     this.missingByClause = const {},
+    this.invalidByClause = const {},
     this.summary = const [],
   });
 
@@ -138,7 +266,12 @@ class SpecialOrderDraftProblems {
 
 class SpecialOrderDraft {
   SpecialOrderKind kind;
-  SpecialOrderPlace place;
+
+  /// Oznaczenie miejsca. `null` = jeszcze nie wybrano. Celowo BEZ wartości
+  /// domyślnej: numeracja i lista służb zależą od miejsca, więc „M1" wpisane
+  /// z automatu dawałoby dyspozytorowi M2 cudzy numer i cudzą listę pociągów,
+  /// zanim cokolwiek zauważy.
+  SpecialOrderPlace? place;
 
   /// Stacja — tylko gdy rozkaz wydaje dyżurny stacji.
   String station = '';
@@ -166,7 +299,7 @@ class SpecialOrderDraft {
   final Map<String, List<OrderDraftRow>> _rows = {};
   int _nextRowId = 0;
 
-  SpecialOrderDraft({this.kind = SpecialOrderKind.s, this.place = SpecialOrderPlace.m1});
+  SpecialOrderDraft({this.kind = SpecialOrderKind.s, this.place});
 
   /// „Wydaj taki sam innemu pociągowi": ta sama treść i nagłówek miejsca,
   /// ale BEZ numeru, pociągu, adresata i „Przekazał" — to inny rozkaz, dla
@@ -247,8 +380,15 @@ class SpecialOrderDraft {
     recipientName = '';
   }
 
+  /// Wartość pola w postaci, w jakiej trafi do rozkazu. Godzina dostaje
+  /// zapis GG:MM (jądro jej nie formatuje — `14.06` i `1406` zostałyby na
+  /// rozkazie tak, jak je wpisano); wpis nieczytelny zostaje bez zmian i
+  /// zatrzymuje wydanie w [validate].
+  static String _stored(OrderField field, String raw) =>
+      field.type == OrderFieldType.time ? (normalizeOrderTime(raw) ?? raw) : raw;
+
   Map<String, String> _valuesFor(OrderClauseTemplate clause) => {
-        for (final f in clause.fields) f.key: valueOf(clause.id, f.key),
+        for (final f in clause.fields) f.key: _stored(f, valueOf(clause.id, f.key)),
       };
 
   List<Map<String, String>> _rowsFor(OrderClauseTemplate clause) {
@@ -256,7 +396,7 @@ class SpecialOrderDraft {
     if (table == null) return const [];
     return [
       for (final row in _rows[clause.id] ?? const <OrderDraftRow>[])
-        {for (final c in table.columns) c.key: row.values[c.key] ?? ''},
+        {for (final c in table.columns) c.key: _stored(c, row.values[c.key] ?? '')},
     ];
   }
 
@@ -264,10 +404,34 @@ class SpecialOrderDraft {
   List<String> missingIn(OrderClauseTemplate clause) =>
       missingOrderClauseFields(clause, _valuesFor(clause), rows: _rowsFor(clause));
 
+  /// Pola typu godzina z wpisem, którego nie da się odczytać jako GG:MM
+  /// („25:99", „1", „14.6") — etykiety pól. Puste pola zgłasza [missingIn].
+  List<String> invalidIn(OrderClauseTemplate clause) {
+    bool bad(OrderField f, String raw) =>
+        f.type == OrderFieldType.time && raw.trim().isNotEmpty && normalizeOrderTime(raw) == null;
+    final invalid = <String>[
+      for (final f in clause.fields)
+        if (bad(f, valueOf(clause.id, f.key))) f.label,
+    ];
+    final table = clause.table;
+    if (table != null) {
+      for (final (i, row) in (_rows[clause.id] ?? const <OrderDraftRow>[]).indexed) {
+        for (final c in table.columns) {
+          if (bad(c, row.values[c.key] ?? '')) invalid.add('${c.label} (wiersz ${i + 1})');
+        }
+      }
+    }
+    return invalid;
+  }
+
   SpecialOrderDraftProblems validate() {
     final summary = <String>[];
-    String? numberProblem, trainProblem, recipientProblem, relayedProblem, contentProblem;
+    String? placeProblem, numberProblem, trainProblem, recipientProblem, relayedProblem, contentProblem;
 
+    if (place == null) {
+      placeProblem = 'Wybierz oznaczenie miejsca: M1, M2 albo STP';
+      summary.add('Nie wybrano oznaczenia miejsca (M1, M2 albo STP).');
+    }
     if (number.trim().isEmpty) {
       numberProblem = 'Wpisz numer rozkazu';
       summary.add('Brak numeru rozkazu.');
@@ -275,6 +439,11 @@ class SpecialOrderDraft {
     if (recipientUid.isEmpty) {
       recipientProblem = 'Wybierz pociąg z listy aktywnych służb — rozkaz musi mieć adresata';
       summary.add('Nie wybrano adresata (pociągu z listy aktywnych służb).');
+    } else if (recipientName.trim().isEmpty) {
+      // Rozkaz bez nazwiska adresata miałby „Otrzymał:  —": nie byłoby
+      // wiadomo, komu go wydano, ani kogo pytać o potwierdzenie.
+      recipientProblem = 'Wybrana służba nie ma nazwiska maszynisty — taka służba nie może być adresatem rozkazu';
+      summary.add('Wybrana służba nie ma nazwiska maszynisty — nie może być adresatem.');
     }
     if (trainLabel.trim().isEmpty) {
       trainProblem = 'Wpisz oznaczenie pociągu (obieg/pociąg)';
@@ -282,6 +451,7 @@ class SpecialOrderDraft {
     }
 
     final missingByClause = <String, List<String>>{};
+    final invalidByClause = <String, List<String>>{};
     final selected = selectedClauses;
     if (selected.isEmpty) {
       contentProblem = 'Zaznacz co najmniej jeden punkt rozkazu';
@@ -289,9 +459,15 @@ class SpecialOrderDraft {
     }
     for (final clause in selected) {
       final missing = missingIn(clause);
-      if (missing.isEmpty) continue;
-      missingByClause[clause.id] = missing;
-      summary.add('${orderClauseShortLabel(template, clause)} — brakuje: ${missing.join(', ')}.');
+      if (missing.isNotEmpty) {
+        missingByClause[clause.id] = missing;
+        summary.add('${orderClauseShortLabel(template, clause)} — brakuje: ${missing.join(', ')}.');
+      }
+      final invalid = invalidIn(clause);
+      if (invalid.isNotEmpty) {
+        invalidByClause[clause.id] = invalid;
+        summary.add('${orderClauseShortLabel(template, clause)} — godzina w formacie GG:MM: ${invalid.join(', ')}.');
+      }
     }
 
     final relayedName = relayedByName.trim();
@@ -300,23 +476,26 @@ class SpecialOrderDraft {
       // Sama godzina nie pojawiłaby się na rozkazie (linia „Przekazał"
       // zaczyna się od nazwiska) — nie gubimy jej po cichu.
       relayedProblem = 'Podaj nazwisko przekazującego albo usuń godzinę';
-    } else if (relayedAt.isNotEmpty && parseOrderTime(relayedAt, DateTime(2000)) == null) {
+    } else if (relayedAt.isNotEmpty && normalizeOrderTime(relayedAt) == null) {
       relayedProblem = 'Godzina przekazania w formacie GG:MM';
     }
     if (relayedProblem != null) summary.add('„Przekazał": $relayedProblem.');
 
     return SpecialOrderDraftProblems(
+      place: placeProblem,
       number: numberProblem,
       trainLabel: trainProblem,
       recipient: recipientProblem,
       relayed: relayedProblem,
       content: contentProblem,
       missingByClause: missingByClause,
+      invalidByClause: invalidByClause,
       summary: summary,
     );
   }
 
   SpecialOrder _compose({
+    required SpecialOrderPlace place,
     required String issuedByUid,
     required String issuedByName,
     required DateTime now,
@@ -355,13 +534,28 @@ class SpecialOrderDraft {
     );
   }
 
-  /// Rozkaz do wydania. Wołać dopiero, gdy [validate] nic nie zgłasza.
-  SpecialOrder build({required String issuedByUid, required String issuedByName, required DateTime now}) =>
-      _compose(issuedByUid: issuedByUid, issuedByName: issuedByName, now: now, placeholder: '');
+  /// Rozkaz do wydania. Wołać dopiero, gdy [validate] nic nie zgłasza —
+  /// bez wybranego miejsca rzuca [StateError] (rozkazu „znikąd" nie ma).
+  SpecialOrder build({required String issuedByUid, required String issuedByName, required DateTime now}) {
+    final place = this.place;
+    if (place == null) throw StateError('Rozkaz bez oznaczenia miejsca — najpierw validate()');
+    return _compose(place: place, issuedByUid: issuedByUid, issuedByName: issuedByName, now: now, placeholder: '');
+  }
 
   /// Rozkaz do PODGLĄDU: ta sama droga co [build], tylko puste jeszcze pola
   /// są wykropkowane. Gdy formularz jest kompletny, podgląd i wydany rozkaz
-  /// mają identyczną treść — bo powstają tą samą funkcją.
-  SpecialOrder preview({required String issuedByName, required DateTime now}) =>
-      _compose(issuedByUid: '', issuedByName: issuedByName, now: now, placeholder: kOrderPreviewPlaceholder);
+  /// mają identyczną treść — bo powstają tą samą funkcją. `null`, dopóki nie
+  /// wybrano miejsca: dokument nie ma jak pokazać nagłówka bez M1/M2/STP, a
+  /// zgadywanie go w podglądzie byłoby dokładnie tym, czego tu unikamy.
+  SpecialOrder? preview({required String issuedByName, required DateTime now}) {
+    final place = this.place;
+    if (place == null) return null;
+    return _compose(
+      place: place,
+      issuedByUid: '',
+      issuedByName: issuedByName,
+      now: now,
+      placeholder: kOrderPreviewPlaceholder,
+    );
+  }
 }

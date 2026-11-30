@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:cloud_firestore/cloud_firestore.dart' show FirebaseException;
 import 'package:flutter/material.dart';
 
 import '../data/repositories/shift_repository.dart';
@@ -8,17 +9,25 @@ import '../models/shift.dart';
 import '../models/special_order.dart';
 import '../models/special_order_template.dart';
 import '../services/auth_service.dart';
+import '../services/crew_roster_sync_service.dart';
 import '../services/special_order_sync_service.dart';
 import '../widgets/special_order_document.dart';
 import '../widgets/special_order_form/active_shift_picker.dart';
+import '../widgets/special_order_form/day_orders_watch.dart';
 import '../widgets/special_order_form/order_clause_editor.dart';
 import '../widgets/special_order_form/order_field_input.dart';
 import '../widgets/special_order_form/special_order_draft.dart';
 import 'special_orders_board_screen.dart';
 
-/// Ile czekamy na listę aktywnych służb. Odczyt bez sieci potrafi milczeć —
-/// po tym czasie mówimy, że listy nie ma, i dajemy ponowić.
-const _shiftsTimeout = Duration(seconds: 12);
+/// Ile czekamy na listę aktywnych służb i na odczyt „czy rozkaz jest na
+/// serwerze". Odczyt bez sieci potrafi milczeć — po tym czasie mówimy, że
+/// odpowiedzi nie ma, i dajemy ponowić.
+const _readTimeout = Duration(seconds: 12);
+
+/// Co ile formularz patrzy na zegar: data rozkazu, podpowiedź numeru i
+/// ostrzeżenie o zajętym numerze dotyczą dnia z CHWILI WYDANIA, a formularz
+/// bywa otwarty przez północ.
+const _clockCheck = Duration(seconds: 20);
 
 /// Wydawanie rozkazu szczególnego „S" albo „O".
 ///
@@ -41,6 +50,15 @@ class SpecialOrderIssueScreen extends StatefulWidget {
   /// numer z podpowiedzi, adresat do wybrania.
   final SpecialOrder? copyFrom;
 
+  /// Oznaczenie miejsca wybrane z góry (np. tablica przefiltrowana do M2).
+  /// Bez niego — i bez [copyFrom] — wydający MUSI wybrać miejsce sam: nie
+  /// ma wartości domyślnej, bo od miejsca zależą numeracja i lista pociągów.
+  final SpecialOrderPlace? initialPlace;
+
+  /// Skąd żywa płachta drużyn (bieżący numer pociągu adresata); domyślnie
+  /// CrewRosterSyncService.watch.
+  final CrewRosterWatch? rosterWatch;
+
   const SpecialOrderIssueScreen({
     super.key,
     this.service,
@@ -48,6 +66,8 @@ class SpecialOrderIssueScreen extends StatefulWidget {
     this.issuer,
     this.now,
     this.copyFrom,
+    this.initialPlace,
+    this.rosterWatch,
   });
 
   @override
@@ -58,150 +78,252 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
   late final SpecialOrderSyncService _service = widget.service ?? SpecialOrderSyncService();
   late final ShiftRepository _shiftRepository = widget.shiftRepository ?? ShiftRepository();
   late final SpecialOrderDraft _draft;
+  late final DayOrdersWatch _day = DayOrdersWatch(_service, _onDayOrders);
+  late final LiveShiftRosters _rosters =
+      LiveShiftRosters(widget.rosterWatch ?? CrewRosterSyncService().watch, _onRosters);
 
   final _numberController = TextEditingController();
   final _trainController = TextEditingController();
   final _scrollController = ScrollController();
   final _problemsKey = GlobalKey();
+  Timer? _clock;
 
   /// Wydający sam wpisał numer — podpowiedź już go nie nadpisuje.
   bool _numberTouched = false;
 
+  /// Numer zatrzymany na czas podsumowania i zapisu: wydający zatwierdza
+  /// numer, który widzi, więc podpowiedź nie może go wtedy podmienić (np.
+  /// gdy inny dyspozytor wyda w tej chwili swój rozkaz). Po „Wróć do
+  /// formularza" albo po pewnym błędzie numer niewpisany ręcznie znów idzie
+  /// za podpowiedzią.
+  bool _numberFrozen = false;
+
+  /// Wydający poprawił „dla pociągu" — numer z płachty już go nie nadpisuje.
+  bool _trainTouched = false;
+
   List<Shift>? _shifts;
   String? _shiftsError;
-  Shift? _selectedShift;
+  bool _shiftsLoading = false;
+  DateTime? _shiftsLoadedAt;
   int _shiftsRequest = 0;
-
-  /// Dzisiejsze rozkazy: podpowiedź numeru i ochrona przed wydaniem tego
-  /// samego rozkazu drugi raz. `null` = jeszcze nie wiadomo.
-  List<SpecialOrder>? _todayOrders;
-  bool _todayOrdersFailed = false;
-  StreamSubscription<List<SpecialOrder>>? _ordersSub;
+  String? _selectedShiftId;
+  String? _selectedUid;
 
   bool _showErrors = false;
+
+  /// Trwa zapis albo sprawdzanie jego wyniku — formularz zablokowany.
   bool _busy = false;
+  String _busyLabel = 'Wydaję rozkaz…';
+
+  /// Blokady wielokrotnego wywołania (podwójne dotknięcie „Wydaj" albo
+  /// „Ponów" w chwili, gdy poprzednie wywołanie jeszcze nie ustawiło [_busy]).
+  bool _submitting = false;
+  bool _issuing = false;
+
+  /// Komunikat po nieudanej próbie wydania.
   String? _issueError;
 
-  /// Identyczny rozkaz znaleziony na dzisiejszej liście (patrz [_issue]).
-  SpecialOrder? _alreadyIssued;
+  /// Ostatnia próba skończyła się tak, że NIE WIADOMO, czy rozkaz jest na
+  /// serwerze (przekroczony limit czasu). Dopóki tak jest, treść, adresat i
+  /// numer są zablokowane: ponowienie pod tym samym [_attemptId] jest
+  /// bezpieczne tylko dla tej samej treści.
+  bool _outcomeUnknown = false;
+
+  /// Stałe id rozkazu dla bieżącej treści ([_attemptFingerprint]). Ponowne
+  /// wydanie pod tym id nie utworzy drugiego egzemplarza (patrz
+  /// SpecialOrderSyncService.issue); inna treść dostaje nowe id.
+  String? _attemptId;
+  String? _attemptFingerprint;
+  SpecialOrder? _attemptOrder;
+
+  /// Po nieznanym wyniku serwer jednak pokazał rozkaz o [_attemptId].
+  SpecialOrder? _confirmedIssued;
 
   DateTime _now() => (widget.now ?? DateTime.now)();
+  String get _todayKey => SpecialOrder.dateKey(_now());
+
+  /// Treść, adresat i numer są nie do ruszenia.
+  bool get _locked => _busy || _outcomeUnknown || _confirmedIssued != null;
 
   @override
   void initState() {
     super.initState();
     final source = widget.copyFrom;
     _draft = source != null ? SpecialOrderDraft.copyOf(source) : SpecialOrderDraft();
-    _watchTodayOrders();
+    final initialPlace = widget.initialPlace;
+    if (initialPlace != null) _draft.place = initialPlace;
+    _day.watch(_todayKey);
+    _shiftsLoading = true;
     _loadShifts();
+    _clock = Timer.periodic(_clockCheck, (_) => _onClock());
   }
 
   @override
   void dispose() {
-    _ordersSub?.cancel();
+    _clock?.cancel();
+    _day.dispose();
+    _rosters.dispose();
     _numberController.dispose();
     _trainController.dispose();
     _scrollController.dispose();
     super.dispose();
   }
 
-  void _watchTodayOrders() {
-    _ordersSub?.cancel();
-    _todayOrdersFailed = false;
-    _ordersSub = _service.watchIssuedOn(SpecialOrder.dateKey(_now())).listen(
-      (orders) {
-        if (!mounted) return;
-        setState(() {
-          _todayOrders = orders;
-          _todayOrdersFailed = false;
-          _applyNumberSuggestion();
-        });
-      },
-      onError: (Object _) {
-        if (!mounted) return;
-        // Bez listy nie zgadujemy numeru: „1" podpowiedziane na ślepo
-        // wyglądałoby jak prawdziwa podpowiedź.
-        setState(() {
-          _todayOrders = null;
-          _todayOrdersFailed = true;
-        });
-      },
-    );
+  // ---------------------------------------------------------------- dane
+
+  void _onDayOrders() {
+    if (!mounted) return;
+    setState(() {
+      // Rozkaz o id nieudanej (bez odpowiedzi) próby pojawił się w stanie
+      // serwera — zapis jednak doszedł. Komunikat „nie wiadomo" przestał być
+      // prawdą. Lista z pamięci urządzenia nie jest tu dowodem.
+      final id = _attemptId;
+      final server = _day.serverOrders;
+      if (_outcomeUnknown && !_busy && id != null && server != null) {
+        for (final o in server) {
+          if (o.id == id) {
+            _confirmedIssued = o;
+            _outcomeUnknown = false;
+            _issueError = null;
+          }
+        }
+      }
+      _applyNumberSuggestion();
+    });
   }
 
-  /// Podpowiada kolejny numer, dopóki wydający nie wpisał własnego. To tylko
-  /// podpowiedź — numer prowadzi wydający (książka rozkazów).
+  void _onRosters() {
+    if (!mounted) return;
+    setState(_followTrainSuggestion);
+  }
+
+  void _onClock() {
+    if (!mounted) return;
+    setState(() {
+      // Nowa doba: podpowiedź numeru i ostrzeżenie o zajętym numerze muszą
+      // patrzeć na rozkazy z dnia, którego datę dostanie rozkaz. Nie w
+      // trakcie zapisu ani przy nieznanym wyniku — wtedy słuchamy dnia, w
+      // którym mógł zostać wydany.
+      final today = _todayKey;
+      if (today != _day.date && !_locked) {
+        _day.watch(today);
+        _applyNumberSuggestion();
+      }
+    });
+  }
+
+  /// Kolejny numer z listy dnia potwierdzonej przez serwer; `null`, gdy jej
+  /// nie ma (brak miejsca, brak połączenia, błąd, inny dzień). Z pamięci
+  /// urządzenia nie liczymy: mogło już być wydanych więcej rozkazów.
+  String? get _suggestedNumber {
+    final place = _draft.place;
+    final orders = _day.serverOrders;
+    if (place == null || orders == null || _day.date != _todayKey) return null;
+    return suggestNextOrderNumber(orders, kind: _draft.kind, place: place);
+  }
+
+  /// Podpowiada numer, dopóki wydający nie wpisał własnego. Bez podpowiedzi
+  /// pole zostaje PUSTE — „1" na ślepo wyglądałoby jak prawdziwa podpowiedź.
   void _applyNumberSuggestion() {
-    final orders = _todayOrders;
-    if (_numberTouched || orders == null) return;
-    final suggestion = suggestNextOrderNumber(orders, kind: _draft.kind, place: _draft.place);
+    if (_numberTouched || _numberFrozen || _locked) return;
+    final suggestion = _suggestedNumber ?? '';
     if (_numberController.text != suggestion) _numberController.text = suggestion;
     _draft.number = suggestion;
   }
 
   Future<void> _loadShifts() async {
     final request = ++_shiftsRequest;
-    // Pierwsze wywołanie idzie z initState — tam stan ustawia się wprost,
-    // bez setState.
-    if (_shifts != null || _shiftsError != null) {
+    if (!_shiftsLoading) {
       setState(() {
-        _shifts = null;
+        _shiftsLoading = true;
         _shiftsError = null;
       });
     }
     try {
-      final shifts = await _shiftRepository.getAllActiveShifts().timeout(_shiftsTimeout);
+      // Z serwera: lista „z pamięci" mogłaby pokazać maszynistę, który
+      // skończył służbę kwadrans temu, jako adresata.
+      final shifts = await _shiftRepository.getAllActiveShifts(fromServer: true).timeout(_readTimeout);
       if (!mounted || request != _shiftsRequest) return;
       setState(() {
         _shifts = shifts;
+        _shiftsError = null;
+        _shiftsLoading = false;
+        _shiftsLoadedAt = _now();
+        _rosters.track(shifts);
         _keepSelectionIfStillValid();
       });
     } catch (_) {
       if (!mounted || request != _shiftsRequest) return;
       setState(() {
-        _shiftsError = 'Nie udało się wczytać aktywnych służb (brak sieci albo uprawnień). '
+        _shifts = null;
+        _shiftsLoading = false;
+        _shiftsError = 'Nie udało się wczytać aktywnych służb z serwera (brak sieci albo uprawnień). '
             'Bez tej listy nie można wskazać adresata, więc rozkazu nie da się wydać.';
-        _clearRecipient();
+        if (!_locked) _clearRecipient();
       });
     }
   }
 
-  List<Shift> get _shiftsForPlace => shiftsForOrderPlace(_shifts ?? const [], _draft.place);
+  List<OrderRecipientCandidate>? get _candidates {
+    final shifts = _shifts;
+    final place = _draft.place;
+    if (shifts == null || place == null) return null;
+    return orderRecipientCandidates(shifts, place, rosterOf: _rosters.rosterOf);
+  }
+
+  OrderRecipientCandidate? get _selectedCandidate {
+    final id = _selectedShiftId;
+    if (id == null) return null;
+    for (final c in _candidates ?? const <OrderRecipientCandidate>[]) {
+      if (c.shift.id == id && c.shift.uid == _selectedUid) return c;
+    }
+    return null;
+  }
 
   /// Adresat zostaje tylko wtedy, gdy jego służba nadal jest na liście dla
   /// wybranego miejsca — po zmianie linii albo odświeżeniu nie może wisieć
   /// maszynista, którego już tam nie ma.
   void _keepSelectionIfStillValid() {
-    final selected = _selectedShift;
-    if (selected == null) return;
-    final still = _shiftsForPlace.where((s) => s.id == selected.id && s.uid == selected.uid);
-    if (still.isEmpty) {
+    if (_selectedShiftId == null) return;
+    final candidate = _selectedCandidate;
+    if (candidate == null) {
       _clearRecipient();
     } else {
-      _selectedShift = still.first;
+      _draft.setRecipient(candidate.shift);
+      _followTrainSuggestion();
     }
   }
 
   void _clearRecipient() {
-    _selectedShift = null;
+    _selectedShiftId = null;
+    _selectedUid = null;
     _draft.clearRecipient();
   }
 
-  void _pickShift(Shift shift) {
+  /// „Dla pociągu" idzie za bieżącym numerem z płachty, dopóki wydający go
+  /// nie poprawił — instruktor mógł właśnie zmienić numer pociągu.
+  void _followTrainSuggestion() {
+    final candidate = _selectedCandidate;
+    if (candidate == null || _trainTouched || _locked) return;
+    if (_draft.trainLabel == candidate.trainLabel) return;
+    _trainController.text = candidate.trainLabel;
+    _draft.trainLabel = candidate.trainLabel;
+  }
+
+  void _pickShift(OrderRecipientCandidate candidate) {
+    if (_locked) return;
     setState(() {
-      _selectedShift = shift;
-      _draft.setRecipient(shift);
-      // Pociąg podpowiadamy ze służby (obieg/pociąg jak na płachcie); pole
-      // zostaje edytowalne, bo numer pociągu mógł się zmienić w trakcie dnia.
-      final label = shiftTrainLabel(shift);
-      _trainController.text = label;
-      _draft.trainLabel = label;
-      _alreadyIssued = null;
+      _selectedShiftId = candidate.shift.id;
+      _selectedUid = candidate.shift.uid;
+      _draft.setRecipient(candidate.shift);
+      _trainTouched = false;
+      _trainController.text = candidate.trainLabel;
+      _draft.trainLabel = candidate.trainLabel;
     });
   }
 
   void _setKind(SpecialOrderKind kind) {
-    if (kind == _draft.kind) return;
+    if (kind == _draft.kind || _locked) return;
     setState(() {
       _draft.kind = kind;
       _applyNumberSuggestion();
@@ -209,7 +331,7 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
   }
 
   void _setPlace(SpecialOrderPlace place) {
-    if (place == _draft.place) return;
+    if (place == _draft.place || _locked) return;
     setState(() {
       _draft.place = place;
       _keepSelectionIfStillValid();
@@ -219,36 +341,21 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
 
   /// Numer wpisany w formularzu jest już dziś zajęty przez rozkaz tego
   /// samego rodzaju i miejsca — ostrzeżenie, nie blokada (numerację prowadzi
-  /// wydający).
+  /// wydający). Lista z pamięci urządzenia też się liczy: rozkaz, który tam
+  /// jest, na pewno był wydany.
   bool get _numberAlreadyUsed {
     final number = _draft.number.trim();
-    if (number.isEmpty) return false;
-    return (_todayOrders ?? const <SpecialOrder>[])
-        .any((o) => o.kind == _draft.kind && o.place == _draft.place && o.number.trim() == number);
+    final place = _draft.place;
+    if (number.isEmpty || place == null || _day.date != _todayKey) return false;
+    return (_day.orders ?? const <SpecialOrder>[]).any(
+      (o) => o.id != _attemptId && o.kind == _draft.kind && o.place == place && o.number.trim() == number,
+    );
   }
 
-  /// Ten sam rozkaz (wydający, rodzaj, miejsce, numer, adresat, treść) jest
-  /// już na dzisiejszej liście i nie jest odwołany. Zdarza się po zapisie,
-  /// który przekroczył limit czasu, a jednak doszedł — wtedy „Ponów" nie może
-  /// wydać drugiego egzemplarza.
-  SpecialOrder? _findAlreadyIssued(SpecialOrder order) {
-    String text(SpecialOrder o) => o.clauses.map((c) => c.text).join('\n');
-    for (final o in _todayOrders ?? const <SpecialOrder>[]) {
-      if (o.status != SpecialOrderStatus.revoked &&
-          o.issuedByUid == order.issuedByUid &&
-          o.kind == order.kind &&
-          o.place == order.place &&
-          o.number == order.number &&
-          o.recipientUid == order.recipientUid &&
-          text(o) == text(order)) {
-        return o;
-      }
-    }
-    return null;
-  }
+  // ---------------------------------------------------------------- wydanie
 
   Future<void> _submit(AppUser issuer) async {
-    if (_busy) return;
+    if (_submitting || _locked) return;
     final problems = _draft.validate();
     if (!problems.isEmpty) {
       setState(() {
@@ -265,84 +372,212 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
       });
       return;
     }
-    // Od tej chwili numer jest tym, który wydający zobaczy w podsumowaniu i
-    // zatwierdzi — podpowiedź nie może go już podmienić (np. gdy w trakcie
-    // potwierdzania inny dyspozytor wyda swój rozkaz albo gdy na liście
-    // pojawi się nasz własny zapis po przekroczonym limicie czasu).
-    _numberTouched = true;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (_) => _ConfirmIssueDialog(draft: _draft, numberAlreadyUsed: _numberAlreadyUsed),
-    );
-    if (confirmed != true || !mounted) return;
-    await _issue(issuer);
-  }
-
-  Future<void> _issue(AppUser issuer) async {
-    final selectedShift = _selectedShift;
-    if (selectedShift == null) return;
-    // Godzina wydania i data z zegara w chwili wydania, nie otwarcia ekranu.
-    final order = _draft.build(
-      issuedByUid: issuer.uid,
-      issuedByName: specialOrderIssuerName(issuer),
-      now: _now(),
-    );
-    final existing = _findAlreadyIssued(order);
-    if (existing != null) {
+    _submitting = true;
+    final summaryDate = _todayKey;
+    setState(() => _numberFrozen = true);
+    final bool? confirmed;
+    try {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (_) => _ConfirmIssueDialog(
+          draft: _draft,
+          candidate: _selectedCandidate,
+          numberAlreadyUsed: _numberAlreadyUsed,
+          date: _now(),
+        ),
+      );
+    } finally {
+      _submitting = false;
+    }
+    if (!mounted) return;
+    if (confirmed != true) {
       setState(() {
-        _alreadyIssued = existing;
-        _issueError = null;
+        _numberFrozen = false;
+        _applyNumberSuggestion();
       });
       return;
     }
+    await _issue(issuer, summaryDate: summaryDate);
+  }
+
+  /// [summaryDate] — dzień, na który wydający zatwierdził podsumowanie;
+  /// [retry] — ponowienie po nieznanym wyniku (serwer potwierdził już, że
+  /// rozkazu o [_attemptId] nie ma).
+  Future<void> _issue(AppUser issuer, {String? summaryDate, bool retry = false}) async {
+    if (_issuing) return;
+    _issuing = true;
+    try {
+      await _issueOnce(issuer, summaryDate: summaryDate, retry: retry);
+    } finally {
+      _issuing = false;
+    }
+  }
+
+  /// Błąd, po którym NA PEWNO nic nie zostało zapisane: formularz wraca do
+  /// edycji, numer niewpisany ręcznie znów idzie za podpowiedzią.
+  void _failCertain(String message, {bool showErrors = false}) {
+    setState(() {
+      _busy = false;
+      _outcomeUnknown = false;
+      _numberFrozen = false;
+      _issueError = message;
+      if (showErrors) _showErrors = true;
+      _applyNumberSuggestion();
+    });
+  }
+
+  Future<void> _issueOnce(AppUser issuer, {String? summaryDate, required bool retry}) async {
+    final candidate = _selectedCandidate;
+    if (candidate == null) {
+      // Lista służb odświeżyła się w trakcie podsumowania i adresata na niej
+      // już nie ma. Nie wychodzimy po cichu — wydający musi wiedzieć, że
+      // rozkaz nie poszedł.
+      _failCertain(
+        'Rozkaz NIE został wydany: wybrany pociąg zniknął z listy aktywnych służb (lista się odświeżyła). '
+        'Wybierz pociąg ponownie.',
+        showErrors: true,
+      );
+      return;
+    }
+
+    // Godzina wydania i data z zegara w chwili wydania, nie otwarcia ekranu.
+    final order = _draft.build(issuedByUid: issuer.uid, issuedByName: specialOrderIssuerName(issuer), now: _now());
+    final previous = _attemptOrder;
+    final dayChanged = (summaryDate != null && order.orderDate != summaryDate) ||
+        (retry && previous != null && order.orderDate != previous.orderDate);
+    if (dayChanged) {
+      // Numer i ostrzeżenia dotyczyły poprzedniej doby; rozkaz z nową datą
+      // to inny dokument — wydający musi go zatwierdzić od nowa.
+      _day.watch(order.orderDate);
+      _failCertain(
+        'Rozkaz NIE został wydany${retry ? ' (serwer go nie ma)' : ''}: minęła północ, a numer i data dotyczyły '
+        'poprzedniej doby. Sprawdź numer i wydaj ponownie.',
+      );
+      return;
+    }
+
+    final fingerprint = _fingerprint(order);
+    if (_attemptId == null || fingerprint != _attemptFingerprint) {
+      _attemptId = _service.newOrderId();
+      _attemptFingerprint = fingerprint;
+    }
+    final id = _attemptId!;
+    _attemptOrder = order;
 
     setState(() {
       _busy = true;
+      _busyLabel = 'Sprawdzam służbę adresata…';
       _issueError = null;
-      _alreadyIssued = null;
     });
 
     // Lista służb mogła się zestarzeć, gdy wydający wypełniał formularz:
     // maszynista, który skończył służbę, rozkazu już nie zobaczy. Sprawdzamy
-    // tuż przed zapisem, a gdy się nie da sprawdzić — nie wydajemy na ślepo.
+    // z serwera tuż przed zapisem, a gdy się nie da — nie wydajemy na ślepo.
     final List<Shift> active;
     try {
-      active = await _shiftRepository.getAllActiveShifts().timeout(_shiftsTimeout);
+      active = await _shiftRepository.getAllActiveShifts(fromServer: true).timeout(_readTimeout);
+    } catch (_) {
+      if (!mounted) return;
+      _failCertain(
+        'Rozkaz NIE został wydany: nie udało się sprawdzić z serwerem, czy służba adresata nadal trwa '
+        '(brak sieci?).',
+      );
+      return;
+    }
+    if (!mounted) return;
+    final shift = candidate.shift;
+    if (!active.any((s) => s.id == shift.id && s.uid == shift.uid)) {
+      setState(() {
+        _shifts = active;
+        _shiftsLoadedAt = _now();
+        _rosters.track(active);
+        _clearRecipient();
+      });
+      _failCertain(
+        'Rozkaz NIE został wydany: ${shift.driverName} zakończył służbę. Wybierz pociąg ponownie.',
+        showErrors: true,
+      );
+      return;
+    }
+
+    setState(() => _busyLabel = 'Wydaję rozkaz…');
+    try {
+      final issuedId = await _service.issue(order, id: id);
+      if (!mounted) return;
+      _openIssued(SpecialOrder.fromFirestore(issuedId, order.toFirestore()), issuer);
+    } catch (e) {
+      if (!mounted) return;
+      if (!specialOrderWriteOutcomeUnknown(e)) {
+        _failCertain('Rozkaz NIE został wydany. ${describeSpecialOrderError(e)}');
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _outcomeUnknown = true;
+        _issueError = _unknownDetail(e);
+      });
+      // Serwer mógł już pokazać rozkaz w nasłuchu dnia, zanim przyszedł błąd.
+      _onDayOrders();
+    }
+  }
+
+  /// Czym różni się ta treść od poprzedniej próby. Bez godziny wydania —
+  /// ponowienie tej samej treści chwilę później to nadal ten sam rozkaz.
+  static String _fingerprint(SpecialOrder order) => (order.toFirestore()..remove('issuedAt')).toString();
+
+  static String _unknownDetail(Object error) {
+    final timeout = error is TimeoutException || (error is FirebaseException && error.code == 'deadline-exceeded');
+    if (timeout) {
+      return 'Serwer nie odpowiedział w wyznaczonym czasie (brak sieci?) — zapis mógł dojść albo nie.';
+    }
+    final what = error is FirebaseException ? error.code : '$error';
+    return 'Nieoczekiwany błąd zapisu ($what) — zapis mógł dojść albo nie.';
+  }
+
+  /// „Sprawdź i ponów" po nieznanym wyniku: najpierw stan z serwera (z
+  /// pominięciem pamięci urządzenia), dopiero gdy rozkazu tam nie ma —
+  /// wydanie pod TYM SAMYM id.
+  Future<void> _checkAndRetry(AppUser issuer) async {
+    final id = _attemptId;
+    if (_busy || !_outcomeUnknown || id == null) return;
+    setState(() {
+      _busy = true;
+      _busyLabel = 'Sprawdzam na serwerze…';
+    });
+    final SpecialOrder? found;
+    try {
+      found = await _service.get(id, fromServer: true).timeout(_readTimeout);
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _issueError = 'Rozkaz NIE został wydany: nie udało się sprawdzić, czy służba adresata nadal trwa '
-            '(brak sieci?).';
+        _issueError = 'Nie udało się sprawdzić na serwerze (brak sieci?). Nadal nie wiadomo, czy rozkaz dotarł — '
+            'spróbuj ponownie albo sprawdź tablicę rozkazów.';
       });
       return;
     }
     if (!mounted) return;
-    if (!active.any((s) => s.id == selectedShift.id && s.uid == selectedShift.uid)) {
-      setState(() {
-        _busy = false;
-        _shifts = active;
-        _clearRecipient();
-        _showErrors = true;
-        _issueError = 'Rozkaz NIE został wydany: ${selectedShift.driverName} zakończył służbę. '
-            'Wybierz pociąg ponownie.';
-      });
+    if (found != null) {
+      _openIssued(found, issuer, announce: true);
       return;
     }
+    await _issue(issuer, retry: true);
+  }
 
-    try {
-      final id = await _service.issue(order);
-      if (!mounted) return;
-      final issued = SpecialOrder.fromFirestore(id, order.toFirestore());
-      // Zamiast formularza — szczegóły wydanego rozkazu („Czeka na
-      // potwierdzenie"), na żywo.
-      Navigator.of(context).pushReplacement(_detailRoute(issued, issuer));
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _issueError = 'Rozkaz NIE został wydany. ${describeSpecialOrderError(e)}';
-      });
+  void _openIssued(SpecialOrder order, AppUser issuer, {bool announce = false}) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    // Zamiast formularza — szczegóły wydanego rozkazu („Czeka na
+    // potwierdzenie"), na żywo ze stanu serwera.
+    Navigator.of(context).pushReplacement(_detailRoute(order, issuer));
+    if (announce) {
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(
+            'Rozkaz ${specialOrderLabel(order)} został wydany — serwer go ma.',
+            style: const TextStyle(fontSize: 16),
+          ),
+        ),
+      );
     }
   }
 
@@ -352,32 +587,36 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
         shiftRepository: widget.shiftRepository,
         issuer: issuer,
         now: widget.now,
+        rosterWatch: widget.rosterWatch,
       );
+
+  // ---------------------------------------------------------------- wyjście
 
   Future<bool> _confirmDiscard() async {
     final discard = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Porzucić niewydany rozkaz?'),
-        content: const Text(
-          'Zaznaczone punkty i wpisane pola przepadną. Rozkaz nie został wydany.',
-          style: TextStyle(fontSize: 16),
-        ),
-        actions: [
-          TextButton(
-            style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Zostań', style: TextStyle(fontSize: 16)),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Porzuć', style: TextStyle(fontSize: 16)),
-          ),
-        ],
+      builder: (context) => _ExitDialog(
+        title: 'Porzucić niewydany rozkaz?',
+        text: 'Zaznaczone punkty i wpisane pola przepadną. Rozkaz nie został wydany.',
+        leaveLabel: 'Porzuć',
       ),
     );
     return discard == true;
+  }
+
+  Future<bool> _confirmLeaveUnknown() async {
+    final attempt = _attemptOrder;
+    final leave = await showDialog<bool>(
+      context: context,
+      builder: (context) => _ExitDialog(
+        title: 'Rozkaz mógł zostać wydany',
+        text: 'Nie wiadomo, czy rozkaz${attempt == null ? '' : ' ${specialOrderLabel(attempt)}'} został wydany — '
+            'zapis mógł dojść do serwera. Po wyjściu sprawdź tablicę rozkazów, zanim wydasz go ponownie, '
+            'żeby maszynista nie dostał dwóch egzemplarzy.',
+        leaveLabel: 'Wyjdź mimo to',
+      ),
+    );
+    return leave == true;
   }
 
   @override
@@ -385,13 +624,23 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
     final issuer = resolveSpecialOrderIssuer(context, widget.issuer);
     final allowed = issuer != null && issuer.can(Capability.issueSpecialOrders);
     return PopScope(
-      // Przypadkowe „wstecz" w połowie dyktowania nie może skasować treści,
-      // a w trakcie zapisu nie wolno wyjść, nie znając jego wyniku.
-      canPop: !_busy && !_draft.hasContent,
+      // Przypadkowe „wstecz" w połowie dyktowania nie może skasować treści;
+      // w trakcie zapisu nie wolno wyjść, nie znając jego wyniku; przy
+      // wyniku nieznanym wyjście ostrzega, że rozkaz mógł zostać wydany.
+      canPop: !_busy && !_outcomeUnknown && (_confirmedIssued != null || !_draft.hasContent),
       onPopInvokedWithResult: (didPop, _) async {
-        if (didPop || _busy) return;
+        if (didPop) return;
+        if (_busy) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            const SnackBar(
+              content: Text('Trwa zapis rozkazu — poczekaj na odpowiedź serwera.', style: TextStyle(fontSize: 16)),
+            ),
+          );
+          return;
+        }
         final navigator = Navigator.of(context);
-        if (await _confirmDiscard() && mounted) navigator.pop();
+        final leave = _outcomeUnknown ? await _confirmLeaveUnknown() : await _confirmDiscard();
+        if (leave && mounted) navigator.pop();
       },
       child: Scaffold(
         appBar: AppBar(title: const Text('Wydaj rozkaz szczególny')),
@@ -403,6 +652,15 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
   Widget _form(AppUser issuer) {
     final problems = _showErrors ? _draft.validate() : const SpecialOrderDraftProblems();
     final formSections = <Widget>[
+      if (_day.fromCache) ...[
+        const _Notice(
+          key: ValueKey('issue-offline'),
+          icon: Icons.cloud_off,
+          color: Colors.orange,
+          lines: [kSpecialOrdersOfflineNotice],
+        ),
+        const SizedBox(height: 16),
+      ],
       if (widget.copyFrom != null) _copyNotice(),
       _section('Rodzaj rozkazu', _kindChoice()),
       _section('Nagłówek', _header(problems)),
@@ -410,8 +668,6 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
       _section('Treść rozkazu', _content(problems)),
       _section('Przekazał (opcjonalnie)', _relayed(problems)),
     ];
-    final preview = _section('Podgląd — to zobaczy maszynista', _preview(issuer));
-    final submit = _submitArea(issuer, problems);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -419,6 +675,8 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
         // formularza. Wąski: podgląd pod treścią, przed przyciskiem — żeby
         // nie dało się wydać rozkazu, nie przewinąwszy przez jego treść.
         final wide = constraints.maxWidth >= 1000;
+        final preview = _section('Podgląd — to zobaczy maszynista', _preview(issuer));
+        final submit = _submitArea(issuer, problems);
         if (!wide) {
           return SingleChildScrollView(
             controller: _scrollController,
@@ -444,7 +702,16 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
             ),
             SizedBox(
               width: 460,
-              child: SingleChildScrollView(padding: const EdgeInsets.all(12), child: preview),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  // Wynik nieudanego wydania także nad podglądem: na
+                  // szerokim ekranie wzrok jest tutaj, a przycisk z błędem
+                  // mógł zostać daleko w dole formularza.
+                  children: [..._outcomeNotices(issuer, keySuffix: '-preview'), preview],
+                ),
+              ),
             ),
           ],
         );
@@ -473,8 +740,7 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
         icon: Icons.copy_all,
         color: scheme.primary,
         lines: [
-          'Treść przeniesiona z rozkazu ${source.kind.code} nr ${source.number} (pociąg ${source.trainLabel}). '
-              'Wybierz pociąg i sprawdź numer.',
+          'Treść przeniesiona z rozkazu ${specialOrderLabel(source)}. Wybierz pociąg i sprawdź numer.',
           if (_draft.templateChangedSinceSource)
             'Wzór rozkazu zmienił się od tamtego wydania — przeczytaj treść w podglądzie.',
           for (final text in _draft.notCopied) 'Nie przeniesiono punktu, którego nie ma już we wzorze: „$text".',
@@ -486,7 +752,7 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
   Widget _kindChoice() => _ChoiceRow<SpecialOrderKind>(
         values: SpecialOrderKind.values,
         selected: _draft.kind,
-        enabled: !_busy,
+        enabled: !_locked,
         keyFor: (k) => ValueKey('order-kind-${k.code}'),
         titleFor: (k) => k.code,
         subtitleFor: (k) => k.label,
@@ -495,7 +761,8 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
       );
 
   Widget _header(SpecialOrderDraftProblems problems) {
-    final today = _now();
+    final scheme = Theme.of(context).colorScheme;
+    final place = _draft.place;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -503,17 +770,35 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
         const SizedBox(height: 6),
         _ChoiceRow<SpecialOrderPlace>(
           values: SpecialOrderPlace.values,
-          selected: _draft.place,
-          enabled: !_busy,
+          selected: place,
+          enabled: !_locked,
           keyFor: (p) => ValueKey('order-place-${p.code}'),
           titleFor: (p) => p.code,
           onSelected: _setPlace,
         ),
+        if (place == null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.touch_app_outlined, color: problems.place != null ? scheme.error : null),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    problems.place ?? 'Wybierz M1, M2 albo STP — od tego zależą numeracja i lista pociągów.',
+                    key: const ValueKey('order-place-hint'),
+                    style: TextStyle(fontSize: 16, color: problems.place != null ? scheme.error : null),
+                  ),
+                ),
+              ],
+            ),
+          ),
         const SizedBox(height: 16),
         TextFormField(
           key: const ValueKey('order-station'),
           initialValue: _draft.station,
-          enabled: !_busy,
+          enabled: !_locked,
           textCapitalization: TextCapitalization.characters,
           inputFormatters: const [UpperCaseTextFormatter()],
           style: const TextStyle(fontSize: 18),
@@ -529,21 +814,37 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
         TextField(
           key: const ValueKey('order-number'),
           controller: _numberController,
-          enabled: !_busy,
+          enabled: !_locked,
           style: const TextStyle(fontSize: 18),
           decoration: InputDecoration(
             labelText: 'Numer rozkazu',
             border: const OutlineInputBorder(),
             errorText: problems.number,
-            helperMaxLines: 3,
+            helperMaxLines: 4,
             helperText: _numberHelper(),
           ),
           onChanged: (v) => setState(() {
             _numberTouched = true;
             _draft.number = v;
-            _alreadyIssued = null;
           }),
         ),
+        if (_day.error != null || (_day.slow && _day.orders == null))
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: OutlinedButton.icon(
+                key: const ValueKey('day-orders-retry'),
+                style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
+                onPressed: () => setState(() {
+                  _day.retry();
+                  _applyNumberSuggestion();
+                }),
+                icon: const Icon(Icons.refresh),
+                label: const Text('Ponów wczytanie dzisiejszych rozkazów', style: TextStyle(fontSize: 16)),
+              ),
+            ),
+          ),
         if (_numberAlreadyUsed)
           // Ostrzeżenie, nie blokada: numerację prowadzi wydający (książka
           // rozkazów) i to on wie, czy powtórka jest zamierzona.
@@ -552,12 +853,12 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.warning_amber_rounded, color: Theme.of(context).colorScheme.error),
+                Icon(Icons.warning_amber_rounded, color: scheme.error),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     'Numer ${_draft.number.trim()} jest już dziś użyty dla rozkazu '
-                    '${_draft.kind.code} (${_draft.place.code}).',
+                    '${_draft.kind.code} (${place!.code}).',
                     style: const TextStyle(fontSize: 16),
                   ),
                 ),
@@ -565,48 +866,86 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
             ),
           ),
         const SizedBox(height: 16),
-        // Data rozkazu to zawsze dzień wydania — pokazana, nie do zmiany.
+        // Data rozkazu to zawsze dzień wydania — pokazana, nie do zmiany;
+        // odświeżana zegarem, bo formularz bywa otwarty przez północ.
         InputDecorator(
           decoration: const InputDecoration(
             labelText: 'Dnia',
             border: OutlineInputBorder(),
             helperText: 'Data wydania — ustawiana automatycznie.',
           ),
-          child: Text(formatOrderDate(today), key: const ValueKey('order-date'), style: const TextStyle(fontSize: 18)),
+          child: Text(formatOrderDate(_now()), key: const ValueKey('order-date'), style: const TextStyle(fontSize: 18)),
         ),
       ],
     );
   }
 
   String _numberHelper() {
-    if (_todayOrdersFailed) {
+    final place = _draft.place;
+    if (place == null) return 'Najpierw wybierz oznaczenie miejsca — numeracja jest osobna dla M1, M2 i STP.';
+    if (_outcomeUnknown || _confirmedIssued != null) return 'Numer zablokowany do czasu sprawdzenia wyniku wydania.';
+    final suggestion = _suggestedNumber;
+    if (_numberTouched) {
+      // Nie nazywamy „podpowiedzią" numeru, który wpisał człowiek.
+      final next = suggestion != null && suggestion != _draft.number.trim()
+          ? ' Kolejny wolny wg dzisiejszej listy ${_draft.kind.code} (${place.code}): $suggestion.'
+          : '';
+      return 'Numer wpisany ręcznie.$next';
+    }
+    if (_day.error != null) {
       return 'Nie udało się wczytać dzisiejszych rozkazów — brak podpowiedzi, wpisz numer z książki rozkazów.';
     }
-    if (_todayOrders == null) return 'Wczytuję dzisiejsze rozkazy, żeby podpowiedzieć numer…';
-    return 'Podpowiedź: kolejny numer wśród dzisiejszych rozkazów ${_draft.kind.code} (${_draft.place.code}). '
+    if (_day.fromCache) {
+      return 'Brak połączenia z serwerem — brak podpowiedzi (lista w pamięci urządzenia może być niepełna). '
+          'Wpisz numer z książki rozkazów.';
+    }
+    if (_day.orders == null) {
+      return _day.slow
+          ? 'Serwer nie odpowiada — brak podpowiedzi, wpisz numer z książki rozkazów.'
+          : 'Wczytuję dzisiejsze rozkazy, żeby podpowiedzieć numer…';
+    }
+    return 'Podpowiedź: kolejny numer wśród dzisiejszych rozkazów ${_draft.kind.code} (${place.code}). '
         'Można zmienić.';
   }
 
   Widget _recipient(SpecialOrderDraftProblems problems) {
     final scheme = Theme.of(context).colorScheme;
-    final placeLabel = switch (_draft.place) {
+    final place = _draft.place;
+    if (place == null) {
+      // Lista pociągów zależy od miejsca — bez niego nie pokazujemy żadnej,
+      // żeby wydający nie wskazał maszynisty z nie tej linii.
+      return Text(
+        'Najpierw wybierz oznaczenie miejsca (M1, M2 albo STP) — od niego zależy lista pociągów.',
+        key: const ValueKey('recipient-needs-place'),
+        style: TextStyle(fontSize: 16, color: problems.recipient != null ? scheme.error : null),
+      );
+    }
+    final placeLabel = switch (place) {
       SpecialOrderPlace.m1 => 'linii M1',
       SpecialOrderPlace.m2 => 'linii M2',
       SpecialOrderPlace.stp => 'żadnej linii',
     };
+    final candidate = _selectedCandidate;
+    final trainHelper = candidate == null
+        ? 'Podpowiadane z wybranej służby.'
+        : candidate.trainFromRoster
+            ? 'Bieżący numer z płachty dnia — popraw, jeśli się zmienił.'
+            : 'Numer $kShiftTrainFromStartNote z maszynistą.';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         ActiveShiftPicker(
-          shifts: _shifts == null ? null : _shiftsForPlace,
+          candidates: _candidates,
           error: _shiftsError,
-          selected: _selectedShift,
+          selected: candidate,
+          loading: _shiftsLoading,
+          loadedAt: _shiftsLoadedAt,
           onPick: _pickShift,
           onClear: () => setState(_clearRecipient),
           onReload: _loadShifts,
           now: _now(),
           placeLabel: placeLabel,
-          enabled: !_busy,
+          enabled: !_locked,
         ),
         if (problems.recipient != null)
           Padding(
@@ -617,18 +956,18 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
         TextField(
           key: const ValueKey('order-train'),
           controller: _trainController,
-          enabled: !_busy,
+          enabled: !_locked,
           style: const TextStyle(fontSize: 18),
           decoration: InputDecoration(
             labelText: 'Dla pociągu (obieg/pociąg)',
-            helperText: 'Podpowiadane z wybranej służby — popraw, jeśli numer pociągu się zmienił.',
+            helperText: trainHelper,
             helperMaxLines: 2,
             border: const OutlineInputBorder(),
             errorText: problems.trainLabel,
           ),
           onChanged: (v) => setState(() {
+            _trainTouched = true;
             _draft.trainLabel = v;
-            _alreadyIssued = null;
           }),
         ),
       ],
@@ -648,8 +987,8 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
           key: ValueKey('clauses-${_draft.kind.code}'),
           draft: _draft,
           showErrors: _showErrors,
-          enabled: !_busy,
-          onChanged: () => setState(() => _alreadyIssued = null),
+          enabled: !_locked,
+          onChanged: () => setState(() {}),
         ),
       ],
     );
@@ -672,7 +1011,7 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
                 child: TextFormField(
                   key: const ValueKey('order-relayed-name'),
                   initialValue: _draft.relayedByName,
-                  enabled: !_busy,
+                  enabled: !_locked,
                   textCapitalization: TextCapitalization.words,
                   style: const TextStyle(fontSize: 18),
                   decoration: const InputDecoration(labelText: 'Nazwisko', border: OutlineInputBorder()),
@@ -684,7 +1023,7 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
                 child: TextFormField(
                   key: const ValueKey('order-relayed-time'),
                   initialValue: _draft.relayedTime,
-                  enabled: !_busy,
+                  enabled: !_locked,
                   keyboardType: TextInputType.datetime,
                   style: const TextStyle(fontSize: 18),
                   decoration: InputDecoration(
@@ -702,24 +1041,88 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
         ],
       );
 
-  Widget _preview(AppUser issuer) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SpecialOrderDocument(
-            _draft.preview(issuedByName: specialOrderIssuerName(issuer), now: _now()),
-            key: const ValueKey('order-preview'),
+  Widget _preview(AppUser issuer) {
+    final order = _draft.preview(issuedByName: specialOrderIssuerName(issuer), now: _now());
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (order == null)
+          const Text(
+            'Podgląd pojawi się po wybraniu oznaczenia miejsca (M1, M2 albo STP).',
+            key: ValueKey('order-preview-missing'),
+            style: TextStyle(fontSize: 16),
+          )
+        else
+          // draft: znacznik „Podgląd — niewydany" zamiast stanu — rozkaz,
+          // którego maszynista jeszcze nie ma, nie może wyglądać na wydany.
+          SpecialOrderDocument(order, key: const ValueKey('order-preview'), draft: true),
+        if (!_draft.hasContent)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Text('Nie zaznaczono jeszcze żadnego punktu.', style: TextStyle(fontSize: 16)),
           ),
-          if (!_draft.hasContent)
-            const Padding(
-              padding: EdgeInsets.only(top: 8),
-              child: Text('Nie zaznaczono jeszcze żadnego punktu.', style: TextStyle(fontSize: 16)),
-            ),
-        ],
-      );
+      ],
+    );
+  }
+
+  /// Wynik ostatniej próby wydania: pewny błąd, wynik nieznany albo „rozkaz
+  /// jednak wydany". [keySuffix] odróżnia kopię nad podglądem (szeroki ekran).
+  List<Widget> _outcomeNotices(AppUser issuer, {String keySuffix = ''}) {
+    final scheme = Theme.of(context).colorScheme;
+    final confirmed = _confirmedIssued;
+    if (confirmed != null) {
+      return [
+        _Notice(
+          key: ValueKey('issue-confirmed$keySuffix'),
+          icon: Icons.check_circle,
+          color: Colors.green,
+          title: 'Rozkaz jednak został wydany',
+          lines: [
+            'Serwer ma rozkaz ${specialOrderLabel(confirmed)} — zapis doszedł mimo braku odpowiedzi. '
+                'Nie wydawaj go ponownie.',
+          ],
+          actionLabel: 'Pokaż wydany rozkaz',
+          actionIcon: Icons.open_in_new,
+          onAction: () => _openIssued(confirmed, issuer),
+        ),
+        const SizedBox(height: 12),
+      ];
+    }
+    final error = _issueError;
+    if (error == null) return const [];
+    if (_outcomeUnknown) {
+      return [
+        _Notice(
+          key: ValueKey('issue-unknown$keySuffix'),
+          icon: Icons.help_outline,
+          color: scheme.error,
+          title: 'Nie wiadomo, czy rozkaz został wydany',
+          lines: [
+            error,
+            'Treść, adresat i numer są zablokowane, dopóki nie sprawdzisz wyniku. Ponowienie nie wyda drugiego '
+                'egzemplarza.',
+          ],
+          actionLabel: 'Sprawdź i ponów',
+          onAction: _busy ? null : () => _checkAndRetry(issuer),
+        ),
+        const SizedBox(height: 12),
+      ];
+    }
+    return [
+      _Notice(
+        key: ValueKey('issue-error$keySuffix'),
+        icon: Icons.cloud_off,
+        color: scheme.error,
+        lines: [error],
+        actionLabel: 'Ponów',
+        onAction: _busy ? null : () => _submit(issuer),
+      ),
+      const SizedBox(height: 12),
+    ];
+  }
 
   Widget _submitArea(AppUser issuer, SpecialOrderDraftProblems problems) {
     final scheme = Theme.of(context).colorScheme;
-    final existing = _alreadyIssued;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -733,40 +1136,15 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
           ),
           const SizedBox(height: 12),
         ],
-        if (_issueError != null) ...[
-          _Notice(
-            key: const ValueKey('issue-error'),
-            icon: Icons.cloud_off,
-            color: scheme.error,
-            lines: [_issueError!],
-            actionLabel: 'Ponów',
-            onAction: _busy ? null : () => _submit(issuer),
-          ),
-          const SizedBox(height: 12),
-        ],
-        if (existing != null) ...[
-          _Notice(
-            key: const ValueKey('already-issued'),
-            icon: Icons.info_outline,
-            color: scheme.primary,
-            lines: [
-              'Taki sam rozkaz (${existing.kind.code} nr ${existing.number}, pociąg ${existing.trainLabel}, '
-                  'ten sam adresat i treść) jest już na liście wydanych — nie wydano go drugi raz.',
-            ],
-            actionLabel: 'Pokaż wydany rozkaz',
-            actionIcon: Icons.open_in_new,
-            onAction: () => Navigator.of(context).pushReplacement(_detailRoute(existing, issuer)),
-          ),
-          const SizedBox(height: 12),
-        ],
+        ..._outcomeNotices(issuer),
         FilledButton.icon(
           key: const ValueKey('issue-submit'),
           style: FilledButton.styleFrom(minimumSize: const Size(48, 64)),
-          onPressed: _busy ? null : () => _submit(issuer),
+          onPressed: _locked ? null : () => _submit(issuer),
           icon: _busy
               ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 3))
               : const Icon(Icons.send),
-          label: Text(_busy ? 'Wydaję rozkaz…' : 'Wydaj rozkaz', style: const TextStyle(fontSize: 20)),
+          label: Text(_busy ? _busyLabel : 'Wydaj rozkaz', style: const TextStyle(fontSize: 20)),
         ),
         const SizedBox(height: 24),
       ],
@@ -776,17 +1154,27 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
 
 /// Podsumowanie przed wydaniem. Po „Wydaj rozkaz" treści nie da się już
 /// zmienić (reguły bazy), więc to ostatnie miejsce na wyłapanie pomyłki w
-/// rodzaju, numerze, pociągu albo adresacie.
+/// rodzaju, miejscu, numerze, pociągu albo adresacie.
 class _ConfirmIssueDialog extends StatelessWidget {
   final SpecialOrderDraft draft;
+  final OrderRecipientCandidate? candidate;
   final bool numberAlreadyUsed;
+  final DateTime date;
 
-  const _ConfirmIssueDialog({required this.draft, required this.numberAlreadyUsed});
+  const _ConfirmIssueDialog({
+    required this.draft,
+    required this.candidate,
+    required this.numberAlreadyUsed,
+    required this.date,
+  });
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final station = normalizeOrderFieldValue(OrderFieldType.station, draft.station);
+    final place = draft.place!.code;
+    final train = draft.trainLabel.trim();
+    final candidate = this.candidate;
     Widget line(String label, String value) => Padding(
           padding: const EdgeInsets.only(bottom: 6),
           child: Text.rich(
@@ -799,6 +1187,25 @@ class _ConfirmIssueDialog extends StatelessWidget {
             style: const TextStyle(fontSize: 18),
           ),
         );
+    Widget warning(String text, {Key? key}) => Padding(
+          key: key,
+          padding: const EdgeInsets.only(top: 6, bottom: 6),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.warning_amber_rounded, color: scheme.error),
+              const SizedBox(width: 8),
+              Expanded(child: Text(text, style: TextStyle(fontSize: 16, color: scheme.error))),
+            ],
+          ),
+        );
+    final trainNote = candidate == null
+        ? null
+        : train != candidate.trainLabel
+            ? 'Pociąg wpisany ręcznie — na liście służb: ${candidate.trainLabel.isEmpty ? 'bez numeru' : candidate.trainLabel}.'
+            : !candidate.trainFromRoster
+                ? 'Numer pociągu $kShiftTrainFromStartNote z maszynistą.'
+                : null;
     return AlertDialog(
       title: const Text('Wydać rozkaz?'),
       content: SingleChildScrollView(
@@ -808,28 +1215,20 @@ class _ConfirmIssueDialog extends StatelessWidget {
           children: [
             line('Rodzaj', draft.kind.label),
             line('Numer', draft.number.trim()),
-            line('Miejsce', station.isEmpty ? draft.place.code : '${draft.place.code}, stacja $station'),
-            line('Pociąg', draft.trainLabel.trim()),
-            line('Adresat', draft.recipientName),
+            line('Miejsce', station.isEmpty ? place : '$place, stacja $station'),
+            line('Dnia', formatOrderDate(date)),
+            line('Pociąg', train),
+            if (trainNote != null) warning(trainNote, key: const ValueKey('confirm-train-note')),
+            line('Adresat', draft.recipientName.trim()),
+            if (candidate != null && candidate.hasDuplicateLabel)
+              warning(
+                'Tę samą etykietę ${candidate.trainLabel} ma też: ${candidate.sameLabelDrivers.join(', ')}. '
+                'Sprawdź, czy adresatem ma być ${draft.recipientName.trim()}.',
+                key: const ValueKey('confirm-duplicate-label'),
+              ),
             line('Punktów', '${draft.selectedClauses.length}'),
             if (numberAlreadyUsed)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(Icons.warning_amber_rounded, color: scheme.error),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Numer ${draft.number.trim()} jest już dziś użyty dla rozkazu '
-                        '${draft.kind.code} (${draft.place.code}).',
-                        style: TextStyle(fontSize: 16, color: scheme.error),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+              warning('Numer ${draft.number.trim()} jest już dziś użyty dla rozkazu ${draft.kind.code} ($place).'),
             const SizedBox(height: 8),
             const Text(
               'Po wydaniu treści nie można zmienić — pomyłkę poprawia się odwołaniem i wydaniem nowego rozkazu.',
@@ -855,11 +1254,38 @@ class _ConfirmIssueDialog extends StatelessWidget {
   }
 }
 
+class _ExitDialog extends StatelessWidget {
+  final String title;
+  final String text;
+  final String leaveLabel;
+
+  const _ExitDialog({required this.title, required this.text, required this.leaveLabel});
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: Text(title),
+        content: Text(text, style: const TextStyle(fontSize: 16)),
+        actions: [
+          TextButton(
+            style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Zostań', style: TextStyle(fontSize: 16)),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(leaveLabel, style: const TextStyle(fontSize: 16)),
+          ),
+        ],
+      );
+}
+
 /// Wybór jednej z kilku opcji dużymi polami. Zaznaczenie widać po ptaszku i
 /// grubej ramce (nie po samym kolorze), a pole ma co najmniej 56 px.
+/// [selected] `null` = nic jeszcze nie wybrano (żadne pole nie ma ptaszka).
 class _ChoiceRow<T> extends StatelessWidget {
   final List<T> values;
-  final T selected;
+  final T? selected;
   final bool enabled;
   final Key Function(T) keyFor;
   final String Function(T) titleFor;
@@ -964,45 +1390,53 @@ class _Notice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.10),
-        border: Border.all(color: color, width: 2),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, color: color),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (title != null)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: Text(title!, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                  ),
-                for (final line in lines)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: Text(lines.length > 1 || title != null ? '• $line' : line, style: const TextStyle(fontSize: 16)),
-                  ),
-                if (actionLabel != null) ...[
-                  const SizedBox(height: 6),
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
-                    onPressed: onAction,
-                    icon: Icon(actionIcon),
-                    label: Text(actionLabel!, style: const TextStyle(fontSize: 16)),
-                  ),
+    return Semantics(
+      // Wynik wydania (np. „nie wiadomo, czy wydany") ma być odczytany przez
+      // czytnik ekranu bez przenoszenia fokusu.
+      liveRegion: true,
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.10),
+          border: Border.all(color: color, width: 2),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, color: color),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (title != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(title!, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                    ),
+                  for (final line in lines)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text(
+                        lines.length > 1 || title != null ? '• $line' : line,
+                        style: const TextStyle(fontSize: 16),
+                      ),
+                    ),
+                  if (actionLabel != null) ...[
+                    const SizedBox(height: 6),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
+                      onPressed: onAction,
+                      icon: Icon(actionIcon),
+                      label: Text(actionLabel!, style: const TextStyle(fontSize: 16)),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
