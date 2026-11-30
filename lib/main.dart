@@ -21,6 +21,7 @@ import 'screens/auth_gate.dart';
 import 'services/app_notification_service.dart';
 import 'services/sync_outbox_service.dart';
 import 'widgets/incoming_special_order_gate.dart';
+import 'widgets/root_back_guard.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -36,15 +37,19 @@ Future<void> main() async {
     // pokazał, zamiast tylko funkcji zależnych od rozkładu.
     await SeedData.seedIfEmpty().timeout(const Duration(seconds: 12));
   } catch (e, st) {
-    debugPrint('SeedData.seedIfEmpty nie powiodło się (albo przekroczyło czas): $e\n$st');
+    debugPrint(
+      'SeedData.seedIfEmpty nie powiodło się (albo przekroczyło czas): $e\n$st',
+    );
   }
   unawaited(WakelockPlus.enable());
   // Błąd inicjalizacji wtyczki ma zostać w logu, a nie zniknąć jako
   // nieobsłużony wyjątek strefy; sama inicjalizacja zostanie ponowiona przy
   // pierwszym powiadomieniu (patrz app_notification_service_stub.dart).
-  unawaited(AppNotificationService.init().onError((e, st) {
-    debugPrint('Inicjalizacja powiadomień nie powiodła się: $e\n$st');
-  }));
+  unawaited(
+    AppNotificationService.init().onError((e, st) {
+      debugPrint('Inicjalizacja powiadomień nie powiodła się: $e\n$st');
+    }),
+  );
   runApp(const MaszynistaApp());
 }
 
@@ -55,7 +60,8 @@ class MaszynistaApp extends StatefulWidget {
   State<MaszynistaApp> createState() => _MaszynistaAppState();
 }
 
-class _MaszynistaAppState extends State<MaszynistaApp> with WidgetsBindingObserver {
+class _MaszynistaAppState extends State<MaszynistaApp>
+    with WidgetsBindingObserver {
   final _outbox = SyncOutboxService();
   // Trzymany tu (a nie tworzony w `create:`), żeby powrót na pierwszy plan i
   // bezpiecznik okresowy mogły ponowić wypchnięcie zgłoszeń zapisanych
@@ -64,8 +70,8 @@ class _MaszynistaAppState extends State<MaszynistaApp> with WidgetsBindingObserv
   Timer? _flushTimer;
 
   // true, gdy pełnoekranowy rozkaz szczególny (albo informacja o jego
-  // odwołaniu) przykrywa aplikację — ustawia to IncomingSpecialOrderGate.
-  // Patrz [didPopRoute].
+  // odwołaniu) przykrywa aplikację — ustawia to IncomingSpecialOrderGate,
+  // a RootBackGuard połyka wtedy systemowe „wstecz".
   final _specialOrderCovering = ValueNotifier<bool>(false);
 
   @override
@@ -89,17 +95,6 @@ class _MaszynistaAppState extends State<MaszynistaApp> with WidgetsBindingObserv
       unawaited(_incidents.retryPending());
     }
   }
-
-  /// Systemowe „wstecz" (Android, przycisk wstecz przeglądarki) przy
-  /// pełnoekranowym rozkazie szczególnym cofałoby ekran POD rozkazem —
-  /// maszynista, chcąc odruchowo zamknąć rozkaz, po cichu zamknąłby zegar
-  /// punktualności, którego w tej chwili nawet nie widzi. Rozkaz leży nad
-  /// nawigatorem, więc sam tego nie przechwyci; ten obserwator jest
-  /// zarejestrowany w initState, czyli PRZED obserwatorem nawigatora, i
-  /// dostaje „wstecz" jako pierwszy. Zwrócenie true = obsłużone (połknięte);
-  /// rozkaz zamyka się wyłącznie własnymi przyciskami.
-  @override
-  Future<bool> didPopRoute() async => _specialOrderCovering.value;
 
   @override
   void dispose() {
@@ -135,21 +130,27 @@ class _MaszynistaAppState extends State<MaszynistaApp> with WidgetsBindingObserv
           update: (_, auth, orders) => orders!..bindUser(auth.appUser),
         ),
       ],
-      child: MaterialApp(
-        title: 'Maszynista Metra',
-        debugShowCheckedModeBanner: false,
-        theme: ThemeData(
-          colorSchemeSeed: const Color(0xFF00539F),
-          brightness: Brightness.dark,
-          useMaterial3: true,
+      // Nad MaterialApp, żeby dostawać „wstecz" przed nawigatorem — patrz
+      // RootBackGuard.
+      child: RootBackGuard(
+        swallow: _specialOrderCovering,
+        child: MaterialApp(
+          title: 'Maszynista Metra',
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData(
+            colorSchemeSeed: const Color(0xFF00539F),
+            brightness: Brightness.dark,
+            useMaterial3: true,
+          ),
+          // Nad nawigatorem: przychodzący rozkaz szczególny ma przykryć KAŻDY
+          // ekran (także zegar punktualności i okna dialogowe), a pasek
+          // odłożonego rozkazu ma być widoczny wszędzie.
+          builder: (context, child) => IncomingSpecialOrderGate(
+            covering: _specialOrderCovering,
+            child: child ?? const SizedBox.shrink(),
+          ),
+          home: const AuthGate(),
         ),
-        // Nad nawigatorem: przychodzący rozkaz szczególny ma przykryć KAŻDY
-        // ekran (także zegar punktualności i okna dialogowe), a pasek
-        // odłożonego rozkazu ma być widoczny wszędzie.
-        builder: (context, child) => IncomingSpecialOrderGate(
-          child: child ?? const SizedBox.shrink(),
-        ),
-        home: const AuthGate(),
       ),
     );
   }

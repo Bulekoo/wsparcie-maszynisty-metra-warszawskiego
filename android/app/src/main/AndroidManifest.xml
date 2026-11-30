@@ -15,10 +15,17 @@
          patrz app_notification_service_stub.dart / flutter_local_notifications.
          Wymagane od Androida 13 (API 33) jako uprawnienie w czasie działania. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- enableOnBackInvokedCallback="false": aplikacja celuje w API 36, a
+         Android 16 włącza wtedy domyślnie „przewidujący" gest wstecz, który
+         omija zwykłą ścieżkę „wstecz" i od razu zamyka bieżący ekran. Przy
+         pełnoekranowym rozkazie szczególnym zamknąłby po cichu ekran POD
+         rozkazem (np. zegar punktualności) — patrz RootBackGuard. Starsze
+         wersje Androida ten atrybut ignorują. -->
     <application
         android:label="maszynista_metra"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:enableOnBackInvokedCallback="false">
         <activity
             android:name=".MainActivity"
             android:exported="true"
