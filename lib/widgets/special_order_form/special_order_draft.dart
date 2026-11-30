@@ -95,16 +95,33 @@ String shiftRosterDate(Shift shift) => SpecialOrder.dateKey(shift.startedAt);
 /// samo jak reszta aplikacji. Gdy płachty nie ma albo służby nie da się na
 /// niej znaleźć, zostaje numer z rozpoczęcia służby i `fromRoster == false`
 /// — ekran MUSI to wtedy napisać („wg rozpoczęcia służby — sprawdź").
+///
+/// Za dopasowanie uznajemy tylko pełny kod: z numerem pociągu i z
+/// prawdziwym obiegiem. Maszynista (ShiftProvider.currentTrainNumber) przy
+/// kodzie bez części pociągu widzi numer z rozpoczęcia służby — gdyby
+/// dyspozytor widział wtedy „05" albo „XX/023" jako „bieżący numer z
+/// płachty", obaj patrzyliby na różne numery, a żaden nie dostałby
+/// ostrzeżenia. Obieg-zaślepka [kObiegPlaceholder] znaczy „do uzupełnienia".
 ({String label, bool fromRoster}) resolveShiftTrain(Shift shift, CrewRoster? roster) {
   final serviceNumber = (shift.serviceNumber ?? '').trim();
   if (roster != null && serviceNumber.isNotEmpty) {
     final code = (findTeamForServiceNumber(roster, serviceNumber)?.obiegAndTrain ?? '').trim();
-    if (code.isNotEmpty) {
-      return (label: _joinObiegTrain(obiegPart(code), trainPart(code)), fromRoster: true);
+    final obieg = obiegPart(code).trim();
+    final train = trainPart(code).trim();
+    if (obieg.isNotEmpty && train.isNotEmpty && obieg.toUpperCase() != kObiegPlaceholder) {
+      return (label: _joinObiegTrain(obieg, train), fromRoster: true);
     }
   }
   return (label: shiftTrainLabel(shift), fromRoster: false);
 }
+
+/// Klucz porównania etykiet obieg/pociąg: liczby bez zer wiodących. Płachta
+/// pisze „05/023", dokument służby „5/23" — to ten sam pociąg, a porównanie
+/// tekstu przepuściłoby powtórzoną etykietę bez ostrzeżenia.
+String _trainLabelKey(String label) => [
+      for (final part in label.split('/'))
+        int.tryParse(part.trim())?.toString() ?? part.trim().toUpperCase(),
+    ].join('/');
 
 /// Aktywne służby, którym można wydać rozkaz z miejsca [place].
 ///
@@ -186,11 +203,13 @@ List<OrderRecipientCandidate> orderRecipientCandidates(
         shift: r.shift,
         trainLabel: r.train.label,
         trainFromRoster: r.train.fromRoster,
-        sameLabelDrivers: r.train.label.isEmpty
+        sameLabelDrivers: r.train.label.trim().isEmpty
             ? const []
             : [
                 for (final other in resolved)
-                  if (!identical(other.shift, r.shift) && other.train.label == r.train.label) nameOf(other.shift),
+                  if (!identical(other.shift, r.shift) &&
+                      _trainLabelKey(other.train.label) == _trainLabelKey(r.train.label))
+                    nameOf(other.shift),
               ],
       ),
   ];

@@ -29,6 +29,10 @@ const _readTimeout = Duration(seconds: 12);
 /// bywa otwarty przez północ.
 const _clockCheck = Duration(seconds: 20);
 
+/// Co wydający zatwierdził w podsumowaniu: dzień, odcisk treści (bez godziny
+/// wydania) i służba adresata.
+typedef _Reviewed = ({String date, String fingerprint, String? shiftId});
+
 /// Wydawanie rozkazu szczególnego „S" albo „O".
 ///
 /// Dyspozytor (albo dyżurny stacji) dyktuje rozkaz przez radio i składa go
@@ -91,12 +95,14 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
   /// Wydający sam wpisał numer — podpowiedź już go nie nadpisuje.
   bool _numberTouched = false;
 
-  /// Numer zatrzymany na czas podsumowania i zapisu: wydający zatwierdza
-  /// numer, który widzi, więc podpowiedź nie może go wtedy podmienić (np.
-  /// gdy inny dyspozytor wyda w tej chwili swój rozkaz). Po „Wróć do
-  /// formularza" albo po pewnym błędzie numer niewpisany ręcznie znów idzie
-  /// za podpowiedzią.
-  bool _numberFrozen = false;
+  /// Podsumowanie „Wydać rozkaz?" jest otwarte albo trwa zapis: CAŁA treść
+  /// jest zamrożona — numer, pociąg i adresat. Wydający zatwierdza to, co
+  /// widzi w oknie, a okno to osobna trasa, która się nie przebudowuje; gdyby
+  /// w tym czasie podpowiedź numeru, zmiana płachty albo odświeżenie listy
+  /// służb podmieniły „dla pociągu", maszynista dostałby inny rozkaz niż ten,
+  /// który zatwierdzono. Po „Wróć do formularza" albo po pewnym błędzie
+  /// formularz znów idzie za podpowiedziami.
+  bool _reviewing = false;
 
   /// Wydający poprawił „dla pociągu" — numer z płachty już go nie nadpisuje.
   bool _trainTouched = false;
@@ -136,7 +142,14 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
   String? _attemptFingerprint;
   SpecialOrder? _attemptOrder;
 
-  /// Po nieznanym wyniku serwer jednak pokazał rozkaz o [_attemptId].
+  /// Wszystkie id, pod którymi ten ekran próbował wydać rozkaz. Limit czasu
+  /// po stronie aplikacji nie przerywa transakcji (na webie ponawia się ona
+  /// dalej i może dojść po minutach), a błąd uznany za pewny bywa po
+  /// zatwierdzonym zapisie — dlatego do wyjścia z ekranu pilnujemy w stanie
+  /// serwera KAŻDEJ wcześniejszej próby, nie tylko tej z nieznanym wynikiem.
+  final Set<String> _attemptIds = {};
+
+  /// Serwer pokazał rozkaz o id jednej z prób ([_attemptIds]).
   SpecialOrder? _confirmedIssued;
 
   DateTime _now() => (widget.now ?? DateTime.now)();
@@ -144,6 +157,10 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
 
   /// Treść, adresat i numer są nie do ruszenia.
   bool get _locked => _busy || _outcomeUnknown || _confirmedIssued != null;
+
+  /// Nic nie może podmienić treści: zablokowana ([_locked]) albo właśnie
+  /// zatwierdzana ([_reviewing]).
+  bool get _frozen => _locked || _reviewing;
 
   @override
   void initState() {
@@ -174,17 +191,19 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
   void _onDayOrders() {
     if (!mounted) return;
     setState(() {
-      // Rozkaz o id nieudanej (bez odpowiedzi) próby pojawił się w stanie
-      // serwera — zapis jednak doszedł. Komunikat „nie wiadomo" przestał być
-      // prawdą. Lista z pamięci urządzenia nie jest tu dowodem.
-      final id = _attemptId;
+      // Rozkaz o id którejś z prób pojawił się w stanie serwera — zapis
+      // jednak doszedł (po limicie czasu, a nawet po błędzie uznanym za
+      // pewny). „Nie wiadomo" ani „NIE został wydany" nie są już prawdą.
+      // Lista z pamięci urządzenia nie jest tu dowodem. W trakcie zapisu
+      // czekamy na jego wynik — dopiero on mówi, co pokazać.
       final server = _day.serverOrders;
-      if (_outcomeUnknown && !_busy && id != null && server != null) {
+      if (!_busy && _confirmedIssued == null && server != null && _attemptIds.isNotEmpty) {
         for (final o in server) {
-          if (o.id == id) {
+          if (_attemptIds.contains(o.id)) {
             _confirmedIssued = o;
             _outcomeUnknown = false;
             _issueError = null;
+            break;
           }
         }
       }
@@ -199,17 +218,19 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
 
   void _onClock() {
     if (!mounted) return;
-    setState(() {
-      // Nowa doba: podpowiedź numeru i ostrzeżenie o zajętym numerze muszą
-      // patrzeć na rozkazy z dnia, którego datę dostanie rozkaz. Nie w
-      // trakcie zapisu ani przy nieznanym wyniku — wtedy słuchamy dnia, w
-      // którym mógł zostać wydany.
-      final today = _todayKey;
-      if (today != _day.date && !_locked) {
-        _day.watch(today);
-        _applyNumberSuggestion();
-      }
-    });
+    setState(_followDay);
+  }
+
+  /// Nowa doba: podpowiedź numeru i ostrzeżenie o zajętym numerze muszą
+  /// patrzeć na rozkazy z dnia, którego datę dostanie rozkaz. Nie w trakcie
+  /// podsumowania, zapisu ani przy nieznanym wyniku — wtedy słuchamy dnia, w
+  /// którym rozkaz mógł zostać wydany. Zwraca `true`, gdy przepięło nasłuch.
+  bool _followDay() {
+    final today = _todayKey;
+    if (today == _day.date || _frozen) return false;
+    _day.watch(today);
+    _applyNumberSuggestion();
+    return true;
   }
 
   /// Kolejny numer z listy dnia potwierdzonej przez serwer; `null`, gdy jej
@@ -225,7 +246,7 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
   /// Podpowiada numer, dopóki wydający nie wpisał własnego. Bez podpowiedzi
   /// pole zostaje PUSTE — „1" na ślepo wyglądałoby jak prawdziwa podpowiedź.
   void _applyNumberSuggestion() {
-    if (_numberTouched || _numberFrozen || _locked) return;
+    if (_numberTouched || _frozen) return;
     final suggestion = _suggestedNumber ?? '';
     if (_numberController.text != suggestion) _numberController.text = suggestion;
     _draft.number = suggestion;
@@ -259,7 +280,9 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
         _shiftsLoading = false;
         _shiftsError = 'Nie udało się wczytać aktywnych służb z serwera (brak sieci albo uprawnień). '
             'Bez tej listy nie można wskazać adresata, więc rozkazu nie da się wydać.';
-        if (!_locked) _clearRecipient();
+        // W trakcie podsumowania adresata nie zdejmujemy po cichu — zapis i
+        // tak sprawdzi jego służbę z serwerem i bez odpowiedzi nie wyjdzie.
+        if (!_frozen) _clearRecipient();
       });
     }
   }
@@ -282,9 +305,10 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
 
   /// Adresat zostaje tylko wtedy, gdy jego służba nadal jest na liście dla
   /// wybranego miejsca — po zmianie linii albo odświeżeniu nie może wisieć
-  /// maszynista, którego już tam nie ma.
+  /// maszynista, którego już tam nie ma. W trakcie podsumowania nic nie
+  /// zmienia (patrz [_reviewing]); zniknięcie adresata wychwyci wtedy zapis.
   void _keepSelectionIfStillValid() {
-    if (_selectedShiftId == null) return;
+    if (_selectedShiftId == null || _frozen) return;
     final candidate = _selectedCandidate;
     if (candidate == null) {
       _clearRecipient();
@@ -304,14 +328,23 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
   /// nie poprawił — instruktor mógł właśnie zmienić numer pociągu.
   void _followTrainSuggestion() {
     final candidate = _selectedCandidate;
-    if (candidate == null || _trainTouched || _locked) return;
+    if (candidate == null || _trainTouched || _frozen) return;
     if (_draft.trainLabel == candidate.trainLabel) return;
     _trainController.text = candidate.trainLabel;
     _draft.trainLabel = candidate.trainLabel;
   }
 
+  /// Po „Wróć do formularza" albo pewnym błędzie: to, co przyszło w czasie
+  /// zamrożenia (nowa płachta, odświeżona lista służb, nowy dzień, nowy
+  /// numer), trafia teraz do formularza — na oczach wydającego.
+  void _catchUpAfterReview() {
+    _followDay();
+    _keepSelectionIfStillValid();
+    _applyNumberSuggestion();
+  }
+
   void _pickShift(OrderRecipientCandidate candidate) {
-    if (_locked) return;
+    if (_frozen) return;
     setState(() {
       _selectedShiftId = candidate.shift.id;
       _selectedUid = candidate.shift.uid;
@@ -323,7 +356,7 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
   }
 
   void _setKind(SpecialOrderKind kind) {
-    if (kind == _draft.kind || _locked) return;
+    if (kind == _draft.kind || _frozen) return;
     setState(() {
       _draft.kind = kind;
       _applyNumberSuggestion();
@@ -331,7 +364,7 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
   }
 
   void _setPlace(SpecialOrderPlace place) {
-    if (place == _draft.place || _locked) return;
+    if (place == _draft.place || _frozen) return;
     setState(() {
       _draft.place = place;
       _keepSelectionIfStillValid();
@@ -355,7 +388,19 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
   // ---------------------------------------------------------------- wydanie
 
   Future<void> _submit(AppUser issuer) async {
-    if (_submitting || _locked) return;
+    if (_submitting || _frozen) return;
+    // Północ mogła minąć przed najbliższym spojrzeniem na zegar: formularz
+    // słucha jeszcze wczorajszych rozkazów, a numer w polu pochodzi z
+    // wczorajszej listy. Rozkaz dostałby dzisiejszą datę z cudzym numerem,
+    // a ostrzeżenie o zajętym numerze by milczało — więc zatrzymujemy.
+    if (_day.date != _todayKey) {
+      setState(() {
+        _followDay();
+        _issueError = 'Rozkaz NIE został wydany: minęła północ, a numer i lista rozkazów dotyczyły poprzedniej '
+            'doby. Sprawdź numer i wydaj ponownie.';
+      });
+      return;
+    }
     final problems = _draft.validate();
     if (!problems.isEmpty) {
       setState(() {
@@ -372,42 +417,55 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
       });
       return;
     }
+    final candidate = _selectedCandidate;
+    final now = _now();
+    // Odcisk tego, co wydający zobaczy w podsumowaniu. Zapis porównuje z nim
+    // rozkaz, który faktycznie wysyła — rozjazd znaczy, że zatwierdzono coś
+    // innego, i rozkaz nie wychodzi.
+    final reviewed = (
+      date: SpecialOrder.dateKey(now),
+      fingerprint: _fingerprint(
+        _draft.build(issuedByUid: issuer.uid, issuedByName: specialOrderIssuerName(issuer), now: now),
+      ),
+      shiftId: candidate?.shift.id,
+    );
     _submitting = true;
-    final summaryDate = _todayKey;
-    setState(() => _numberFrozen = true);
+    setState(() => _reviewing = true);
     final bool? confirmed;
     try {
       confirmed = await showDialog<bool>(
         context: context,
         builder: (_) => _ConfirmIssueDialog(
           draft: _draft,
-          candidate: _selectedCandidate,
+          candidate: candidate,
           numberAlreadyUsed: _numberAlreadyUsed,
-          date: _now(),
+          date: now,
         ),
       );
     } finally {
       _submitting = false;
     }
     if (!mounted) return;
-    if (confirmed != true) {
+    if (confirmed != true || _confirmedIssued != null) {
+      // „Wróć do formularza" albo w tym czasie serwer pokazał rozkaz z
+      // wcześniejszej próby (wtedy formularz i tak jest zablokowany).
       setState(() {
-        _numberFrozen = false;
-        _applyNumberSuggestion();
+        _reviewing = false;
+        _catchUpAfterReview();
       });
       return;
     }
-    await _issue(issuer, summaryDate: summaryDate);
+    await _issue(issuer, reviewed: reviewed);
   }
 
-  /// [summaryDate] — dzień, na który wydający zatwierdził podsumowanie;
-  /// [retry] — ponowienie po nieznanym wyniku (serwer potwierdził już, że
-  /// rozkazu o [_attemptId] nie ma).
-  Future<void> _issue(AppUser issuer, {String? summaryDate, bool retry = false}) async {
+  /// [reviewed] — co wydający zatwierdził w podsumowaniu (dzień, odcisk
+  /// treści, służba adresata); [retry] — ponowienie po nieznanym wyniku
+  /// (serwer potwierdził już, że rozkazu o [_attemptId] nie ma).
+  Future<void> _issue(AppUser issuer, {_Reviewed? reviewed, bool retry = false}) async {
     if (_issuing) return;
     _issuing = true;
     try {
-      await _issueOnce(issuer, summaryDate: summaryDate, retry: retry);
+      await _issueOnce(issuer, reviewed: reviewed, retry: retry);
     } finally {
       _issuing = false;
     }
@@ -419,22 +477,46 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
     setState(() {
       _busy = false;
       _outcomeUnknown = false;
-      _numberFrozen = false;
+      _reviewing = false;
       _issueError = message;
       if (showErrors) _showErrors = true;
-      _applyNumberSuggestion();
+      _catchUpAfterReview();
     });
+    // „Pewny" błąd zapisu bywa po zatwierdzonym commicie — jeśli serwer już
+    // pokazał rozkaz o id tej próby, formularz od razu to powie.
+    _onDayOrders();
   }
 
-  Future<void> _issueOnce(AppUser issuer, {String? summaryDate, required bool retry}) async {
+  /// Ponowienie po nieznanym wyniku nie poszło. Wynik PIERWSZEJ próby jest
+  /// nadal nieznany — transakcja mogła jeszcze dojść (patrz [_attemptIds]),
+  /// więc formularz zostaje zablokowany i nie mówi „NIE został wydany".
+  void _stillUnknown(String why) {
+    setState(() {
+      _busy = false;
+      _outcomeUnknown = true;
+      _issueError = 'Ponowienie nie zostało wysłane: $why Pierwsza próba mogła jeszcze dotrzeć do serwera — '
+          'nadal nie wiadomo, czy rozkaz został wydany. Sprawdź ponownie albo sprawdź tablicę rozkazów.';
+    });
+    _onDayOrders();
+  }
+
+  Future<void> _issueOnce(AppUser issuer, {_Reviewed? reviewed, required bool retry}) async {
     final candidate = _selectedCandidate;
     if (candidate == null) {
       // Lista służb odświeżyła się w trakcie podsumowania i adresata na niej
       // już nie ma. Nie wychodzimy po cichu — wydający musi wiedzieć, że
       // rozkaz nie poszedł.
+      if (retry) {
+        _stillUnknown('adresata nie ma już na liście aktywnych służb.');
+        return;
+      }
+      _clearRecipient();
       _failCertain(
-        'Rozkaz NIE został wydany: wybrany pociąg zniknął z listy aktywnych służb (lista się odświeżyła). '
-        'Wybierz pociąg ponownie.',
+        _shifts == null
+            ? 'Rozkaz NIE został wydany: lista aktywnych służb nie odświeżyła się (brak sieci?). '
+                'Wczytaj ją ponownie i wybierz pociąg.'
+            : 'Rozkaz NIE został wydany: wybrany pociąg zniknął z listy aktywnych służb (lista się odświeżyła). '
+                'Wybierz pociąg ponownie.',
         showErrors: true,
       );
       return;
@@ -443,25 +525,47 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
     // Godzina wydania i data z zegara w chwili wydania, nie otwarcia ekranu.
     final order = _draft.build(issuedByUid: issuer.uid, issuedByName: specialOrderIssuerName(issuer), now: _now());
     final previous = _attemptOrder;
-    final dayChanged = (summaryDate != null && order.orderDate != summaryDate) ||
+    final dayChanged = (reviewed != null && order.orderDate != reviewed.date) ||
         (retry && previous != null && order.orderDate != previous.orderDate);
     if (dayChanged) {
+      if (retry) {
+        // Nasłuchu NIE przepinamy — pilnujemy dnia, w którym pierwsza próba
+        // mogła zostać zapisana.
+        _stillUnknown('minęła północ, a ponowienie dostałoby datę nowej doby.');
+        return;
+      }
       // Numer i ostrzeżenia dotyczyły poprzedniej doby; rozkaz z nową datą
       // to inny dokument — wydający musi go zatwierdzić od nowa.
-      _day.watch(order.orderDate);
       _failCertain(
-        'Rozkaz NIE został wydany${retry ? ' (serwer go nie ma)' : ''}: minęła północ, a numer i data dotyczyły '
-        'poprzedniej doby. Sprawdź numer i wydaj ponownie.',
+        'Rozkaz NIE został wydany: minęła północ, a numer i data dotyczyły poprzedniej doby. '
+        'Sprawdź numer i wydaj ponownie.',
       );
       return;
     }
 
     final fingerprint = _fingerprint(order);
-    if (_attemptId == null || fingerprint != _attemptFingerprint) {
+    if (reviewed != null && (fingerprint != reviewed.fingerprint || candidate.shift.id != reviewed.shiftId)) {
+      // Druga zapora obok [_reviewing]: wysyłamy wyłącznie to, co wydający
+      // zobaczył i zatwierdził w podsumowaniu.
+      _failCertain(
+        'Rozkaz NIE został wydany: pociąg, adresat albo treść zmieniły się w trakcie podsumowania — '
+        'sprawdź formularz i zatwierdź ponownie.',
+      );
+      return;
+    }
+    if (retry) {
+      // Ponowienie wolno wysłać WYŁĄCZNIE pod tym samym id i z tą samą
+      // treścią — inaczej mogłyby powstać dwa różne egzemplarze.
+      if (_attemptId == null || fingerprint != _attemptFingerprint) {
+        _stillUnknown('treść formularza różni się od wysłanej wcześniej.');
+        return;
+      }
+    } else if (_attemptId == null || fingerprint != _attemptFingerprint) {
       _attemptId = _service.newOrderId();
       _attemptFingerprint = fingerprint;
     }
     final id = _attemptId!;
+    _attemptIds.add(id);
     _attemptOrder = order;
 
     setState(() {
@@ -478,6 +582,10 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
       active = await _shiftRepository.getAllActiveShifts(fromServer: true).timeout(_readTimeout);
     } catch (_) {
       if (!mounted) return;
+      if (retry) {
+        _stillUnknown('nie udało się sprawdzić z serwerem, czy służba adresata nadal trwa (brak sieci?).');
+        return;
+      }
       _failCertain(
         'Rozkaz NIE został wydany: nie udało się sprawdzić z serwerem, czy służba adresata nadal trwa '
         '(brak sieci?).',
@@ -487,6 +595,10 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
     if (!mounted) return;
     final shift = candidate.shift;
     if (!active.any((s) => s.id == shift.id && s.uid == shift.uid)) {
+      if (retry) {
+        _stillUnknown('${shift.driverName} zakończył służbę.');
+        return;
+      }
       setState(() {
         _shifts = active;
         _shiftsLoadedAt = _now();
@@ -501,13 +613,16 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
     }
 
     setState(() => _busyLabel = 'Wydaję rozkaz…');
+    final String issuedId;
     try {
-      final issuedId = await _service.issue(order, id: id);
-      if (!mounted) return;
-      _openIssued(SpecialOrder.fromFirestore(issuedId, order.toFirestore()), issuer);
+      issuedId = await _service.issue(order, id: id);
     } catch (e) {
       if (!mounted) return;
       if (!specialOrderWriteOutcomeUnknown(e)) {
+        if (retry) {
+          _stillUnknown(describeSpecialOrderError(e));
+          return;
+        }
         _failCertain('Rozkaz NIE został wydany. ${describeSpecialOrderError(e)}');
         return;
       }
@@ -518,7 +633,23 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
       });
       // Serwer mógł już pokazać rozkaz w nasłuchu dnia, zanim przyszedł błąd.
       _onDayOrders();
+      return;
     }
+    if (!mounted) return;
+    var shown = SpecialOrder.fromFirestore(issuedId, order.toFirestore());
+    if (retry) {
+      // Ponowienie mogło trafić na dokument zapisany przez pierwszą próbę —
+      // wtedy nic nie zapisało, a na serwerze jest PIERWOTNY rozkaz (z jego
+      // godziną wydania). Szczegóły mają od razu pokazać tamten.
+      setState(() => _busyLabel = 'Wczytuję wydany rozkaz…');
+      try {
+        shown = await _service.get(issuedId, fromServer: true).timeout(_readTimeout) ?? shown;
+      } catch (_) {
+        // Szczegóły i tak przejdą na stan serwera z nasłuchu.
+      }
+      if (!mounted) return;
+    }
+    _openIssued(shown, issuer);
   }
 
   /// Czym różni się ta treść od poprzedniej próby. Bez godziny wydania —
@@ -554,6 +685,10 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
         _issueError = 'Nie udało się sprawdzić na serwerze (brak sieci?). Nadal nie wiadomo, czy rozkaz dotarł — '
             'spróbuj ponownie albo sprawdź tablicę rozkazów.';
       });
+      // Nasłuch dnia mógł w tym czasie podać stan serwera z tym rozkazem —
+      // zdarzenia w trakcie sprawdzania były pomijane, a kolejne może nie
+      // nadejść.
+      _onDayOrders();
       return;
     }
     if (!mounted) return;
@@ -597,7 +732,13 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
       context: context,
       builder: (context) => _ExitDialog(
         title: 'Porzucić niewydany rozkaz?',
-        text: 'Zaznaczone punkty i wpisane pola przepadną. Rozkaz nie został wydany.',
+        // Po odrzuconej próbie wydania (błąd uznany za pewny) zostawiamy
+        // ślad: odmowa sieci bywa po zatwierdzonym zapisie, a po wyjściu ten
+        // ekran przestaje pilnować stanu serwera.
+        text: _attemptIds.isEmpty
+            ? 'Zaznaczone punkty i wpisane pola przepadną. Rozkaz nie został wydany.'
+            : 'Zaznaczone punkty i wpisane pola przepadną. Serwer odrzucił próbę wydania — zanim wydasz '
+                'rozkaz od nowa, rzuć okiem na tablicę rozkazów.',
         leaveLabel: 'Porzuć',
       ),
     );
@@ -611,8 +752,9 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
       builder: (context) => _ExitDialog(
         title: 'Rozkaz mógł zostać wydany',
         text: 'Nie wiadomo, czy rozkaz${attempt == null ? '' : ' ${specialOrderLabel(attempt)}'} został wydany — '
-            'zapis mógł dojść do serwera. Po wyjściu sprawdź tablicę rozkazów, zanim wydasz go ponownie, '
-            'żeby maszynista nie dostał dwóch egzemplarzy.',
+            'zapis mógł dojść do serwera, także dopiero za kilka minut, gdy wróci sieć. Po wyjściu sprawdź '
+            'tablicę rozkazów (i zajrzyj na nią jeszcze raz po chwili), zanim wydasz go ponownie, żeby '
+            'maszynista nie dostał dwóch egzemplarzy.',
         leaveLabel: 'Wyjdź mimo to',
       ),
     );
@@ -892,6 +1034,11 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
           : '';
       return 'Numer wpisany ręcznie.$next';
     }
+    if (_day.date != _todayKey) {
+      // Minęła północ, a nasłuch nowej doby jeszcze nie ruszył: numer w polu
+      // nie jest podpowiedzią dla dnia, którego datę dostanie rozkaz.
+      return 'Minęła północ — wczytuję rozkazy nowej doby, żeby podpowiedzieć numer…';
+    }
     if (_day.error != null) {
       return 'Nie udało się wczytać dzisiejszych rozkazów — brak podpowiedzi, wpisz numer z książki rozkazów.';
     }
@@ -904,6 +1051,7 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
           ? 'Serwer nie odpowiada — brak podpowiedzi, wpisz numer z książki rozkazów.'
           : 'Wczytuję dzisiejsze rozkazy, żeby podpowiedzieć numer…';
     }
+    if (suggestion == null) return 'Brak podpowiedzi — wpisz numer z książki rozkazów.';
     return 'Podpowiedź: kolejny numer wśród dzisiejszych rozkazów ${_draft.kind.code} (${place.code}). '
         'Można zmienić.';
   }
@@ -1078,7 +1226,7 @@ class _SpecialOrderIssueScreenState extends State<SpecialOrderIssueScreen> {
           color: Colors.green,
           title: 'Rozkaz jednak został wydany',
           lines: [
-            'Serwer ma rozkaz ${specialOrderLabel(confirmed)} — zapis doszedł mimo braku odpowiedzi. '
+            'Serwer ma rozkaz ${specialOrderLabel(confirmed)} — zapis doszedł, choć aplikacja nie dostała potwierdzenia. '
                 'Nie wydawaj go ponownie.',
           ],
           actionLabel: 'Pokaż wydany rozkaz',

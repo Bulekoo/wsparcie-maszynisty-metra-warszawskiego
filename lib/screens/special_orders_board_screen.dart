@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart' show FirebaseException;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -500,6 +501,11 @@ class _SpecialOrdersBoardScreenState extends State<SpecialOrdersBoardScreen> {
         : const <SpecialOrder>[];
     final offline = _day.fromCache || (_isToday && _previous.fromCache);
     final waiting = orders.where((o) => o.awaitsAcknowledgement).length;
+    // Czekające z poprzedniej doby liczą się w podsumowaniu: „wszystkie
+    // przyjęte" przy niepotwierdzonym rozkazie sprzed północy byłoby
+    // nieprawdą, którą wydający przeczyta zamiast listy.
+    final carriedWaiting = carried.where((o) => o.awaitsAcknowledgement).length;
+    final carriedNote = carriedWaiting == 0 ? '' : ' + czeka z poprzedniej doby: $carriedWaiting (niżej)';
     final filtered = _filter != SpecialOrdersBoardFilter.all;
 
     final items = <Widget>[
@@ -522,13 +528,15 @@ class _SpecialOrdersBoardScreenState extends State<SpecialOrdersBoardScreen> {
           ),
         ),
       if (orders.isEmpty)
-        _emptyDay(dayOrders.length)
+        _emptyDay(dayOrders.length, carriedWaiting: carriedWaiting)
       else ...[
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
           child: Text(
             '${waiting == 0 ? 'Wszystkie rozkazy przyjęte lub odwołane (${orders.length})' : 'Czeka na potwierdzenie: $waiting z ${orders.length}'}'
+            '$carriedNote'
             '${filtered ? ' — filtr „${_filter.label}"' : ''}',
+            key: const ValueKey('board-summary'),
             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
           ),
         ),
@@ -553,22 +561,30 @@ class _SpecialOrdersBoardScreenState extends State<SpecialOrdersBoardScreen> {
       );
 
   /// Pusty dzień. Lista z pamięci urządzenia nie mówi „brak rozkazów" —
-  /// mogły zostać wydane, gdy urządzenie nie widziało serwera.
-  Widget _emptyDay(int unfilteredCount) {
+  /// mogły zostać wydane, gdy urządzenie nie widziało serwera. Gdy rozkazy
+  /// są, ale odrzuca je filtr — mówi o filtrze (także przy pamięci
+  /// urządzenia: „w pamięci nie ma rozkazów" byłoby wtedy nieprawdą).
+  /// [carriedWaiting] — czekające z poprzedniej doby, pokazane niżej.
+  Widget _emptyDay(int unfilteredCount, {int carriedWaiting = 0}) {
     final String text;
     final IconData icon;
     var retry = false;
-    if (_day.fromCache) {
+    final carried = carriedWaiting == 0
+        ? ''
+        : ' Niżej, z poprzedniej doby, czeka na potwierdzenie: $carriedWaiting.';
+    if (unfilteredCount > 0) {
+      icon = Icons.filter_alt_off_outlined;
+      retry = _day.fromCache;
+      text = 'Brak rozkazów dla filtru „${_filter.label}" (wszystkich z tego dnia: $unfilteredCount'
+          '${_day.fromCache ? ' w pamięci urządzenia — lista może być niepełna' : ''}).$carried';
+    } else if (_day.fromCache) {
       icon = Icons.cloud_off;
       retry = true;
       text = 'Nie udało się pobrać listy z serwera. W pamięci urządzenia nie ma rozkazów z dnia '
-          '${formatOrderDate(_date)} — to NIE znaczy, że ich nie wydano.';
-    } else if (unfilteredCount > 0) {
-      icon = Icons.filter_alt_off_outlined;
-      text = 'Brak rozkazów dla filtru „${_filter.label}" (wszystkich z tego dnia: $unfilteredCount).';
+          '${formatOrderDate(_date)} — to NIE znaczy, że ich nie wydano.$carried';
     } else {
       icon = Icons.inbox_outlined;
-      text = 'Brak rozkazów wydanych ${formatOrderDate(_date)}.';
+      text = 'Brak rozkazów wydanych ${formatOrderDate(_date)}.$carried';
     }
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 24),
@@ -840,6 +856,21 @@ class _SpecialOrderDetailScreenState extends State<SpecialOrderDetailScreen> {
 
   /// Powód z nieudanej próby — „Ponów" nie każe wpisywać go drugi raz.
   String _pendingReason = '';
+
+  /// Serwer przyjął odwołanie, ale nasłuch jeszcze nie pokazał „Odwołany".
+  /// Do tej chwili nie pokazujemy przycisku „Odwołaj rozkaz" — obok
+  /// komunikatu „Serwer przyjął odwołanie" mówiłby, że rozkaz nadal
+  /// obowiązuje.
+  bool _revokeAccepted = false;
+
+  /// Kto (uid) wysłał odwołanie z tego ekranu. Gdy serwer pokaże odwołanie
+  /// podpisane przez kogoś innego, nasze (z powodem) nie zostało zapisane —
+  /// i ekran musi to powiedzieć, a nie udawać, że przyjęto nasz podpis.
+  String? _revokeSentBy;
+
+  /// Bieżący stan rozkazu dla otwartego okna odwołania — potwierdzenie albo
+  /// odwołanie, które przyjdzie przy otwartym oknie, ma się w nim pojawić.
+  late final ValueNotifier<SpecialOrder?> _liveOrder = ValueNotifier(widget.initialOrder);
   Timer? _ticker;
 
   DateTime _now() => (widget.now ?? DateTime.now)();
@@ -857,6 +888,7 @@ class _SpecialOrderDetailScreenState extends State<SpecialOrderDetailScreen> {
   void dispose() {
     _watch.dispose();
     _ticker?.cancel();
+    _liveOrder.dispose();
     super.dispose();
   }
 
@@ -873,11 +905,13 @@ class _SpecialOrderDetailScreenState extends State<SpecialOrderDetailScreen> {
       _gone = found == null && _watch.serverOrders != null;
       if (found != null) {
         _order = found;
+        _liveOrder.value = found;
         // Odwołanie jednak doszło (np. po przekroczeniu limitu czasu) —
         // komunikat o nieznanym wyniku albo o błędzie przestał być prawdą.
         if (found.status == SpecialOrderStatus.revoked) {
           _revokeError = null;
           _revokeUnknown = false;
+          _revokeAccepted = false;
         }
       }
     });
@@ -885,14 +919,39 @@ class _SpecialOrderDetailScreenState extends State<SpecialOrderDetailScreen> {
 
   Future<void> _revoke(SpecialOrder order, AppUser issuer, {String? reason}) async {
     if (_revoking) return;
-    final chosen =
-        reason ?? await showDialog<String>(context: context, builder: (_) => _RevokeDialog(order: order, issuer: issuer));
+    final chosen = reason ??
+        await showDialog<String>(
+          context: context,
+          builder: (_) => _RevokeDialog(order: order, issuer: issuer, live: _liveOrder),
+        );
     if (chosen == null || !mounted || _revoking) return;
+    final current = _order;
+    if (current != null && current.status == SpecialOrderStatus.revoked) {
+      // Odwołał go ktoś w czasie, gdy okno było otwarte. Zapis „przeszedłby"
+      // bez niczego (jądro nie odwołuje drugi raz), a powód i podpis
+      // przepadłyby po cichu — mówimy to wprost i niczego nie wysyłamy.
+      final at = current.revokedAt;
+      setState(() {
+        _revokeUnknown = false;
+        _revokeError = null;
+      });
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(
+            'Rozkaz ${specialOrderLabel(current)} odwołał już ${current.revokedByName}'
+            '${at == null ? '' : ' o ${formatOrderTime(at)}'} — Twoje odwołanie nie zostało zapisane.',
+            style: const TextStyle(fontSize: 16),
+          ),
+        ),
+      );
+      return;
+    }
     setState(() {
       _revoking = true;
       _revokeError = null;
       _revokeUnknown = false;
       _pendingReason = chosen;
+      _revokeSentBy = issuer.uid;
     });
     try {
       // Ponowienie po nieznanym wyniku jest bezpieczne: już odwołany rozkaz
@@ -906,7 +965,10 @@ class _SpecialOrderDetailScreenState extends State<SpecialOrderDetailScreen> {
         reason: chosen.trim(),
       );
       if (!mounted) return;
-      setState(() => _revoking = false);
+      setState(() {
+        _revoking = false;
+        _revokeAccepted = _order?.status != SpecialOrderStatus.revoked;
+      });
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         SnackBar(
           content: Text(
@@ -1039,6 +1101,14 @@ class _SpecialOrderDetailScreenState extends State<SpecialOrderDetailScreen> {
                   text: 'Odwołuję rozkaz… (czekam na potwierdzenie serwera)',
                 ),
                 const SizedBox(height: 12),
+              ] else if (_revokeAccepted && !revoked) ...[
+                _Banner(
+                  key: const ValueKey('revoke-accepted'),
+                  icon: Icons.cloud_done_outlined,
+                  color: scheme.primary,
+                  text: 'Serwer przyjął odwołanie — czekam, aż stan rozkazu się odświeży.',
+                ),
+                const SizedBox(height: 12),
               ] else if (_revokeUnknown && !revoked) ...[
                 _Banner(
                   key: const ValueKey('revoke-unknown'),
@@ -1058,6 +1128,15 @@ class _SpecialOrderDetailScreenState extends State<SpecialOrderDetailScreen> {
                   text: 'Rozkaz NIE został odwołany. ${_revokeError!}',
                   actionLabel: 'Ponów odwołanie',
                   onAction: () => _revoke(order, issuer, reason: _pendingReason),
+                ),
+                const SizedBox(height: 12),
+              ] else if (revoked && _revokeSentBy != null && order.revokedByUid != _revokeSentBy) ...[
+                _Banner(
+                  key: const ValueKey('revoke-by-other'),
+                  icon: Icons.info_outline,
+                  color: scheme.error,
+                  text: 'Rozkaz odwołał wcześniej ${order.revokedByName} — Twoje odwołanie (podpis i powód) '
+                      'nie zostało zapisane.',
                 ),
                 const SizedBox(height: 12),
               ] else if (!revoked)
@@ -1199,7 +1278,11 @@ class _RevokeDialog extends StatefulWidget {
   final SpecialOrder order;
   final AppUser issuer;
 
-  const _RevokeDialog({required this.order, required this.issuer});
+  /// Bieżący stan rozkazu z nasłuchu — okno przebudowuje się, gdy maszynista
+  /// potwierdzi albo ktoś inny odwoła rozkaz, zanim wydający zatwierdzi.
+  final ValueListenable<SpecialOrder?> live;
+
+  const _RevokeDialog({required this.order, required this.issuer, required this.live});
 
   @override
   State<_RevokeDialog> createState() => _RevokeDialogState();
@@ -1215,9 +1298,15 @@ class _RevokeDialogState extends State<_RevokeDialog> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final order = widget.order;
+  Widget build(BuildContext context) => ValueListenableBuilder<SpecialOrder?>(
+        valueListenable: widget.live,
+        builder: (context, live, _) => _dialog(context, live ?? widget.order),
+      );
+
+  Widget _dialog(BuildContext context, SpecialOrder order) {
     final scheme = Theme.of(context).colorScheme;
+    final alreadyRevoked = order.status == SpecialOrderStatus.revoked;
+    final revokedAt = order.revokedAt;
     Widget line(String label, String value) => Padding(
           padding: const EdgeInsets.only(bottom: 4),
           child: Text.rich(
@@ -1268,6 +1357,12 @@ class _RevokeDialogState extends State<_RevokeDialog> {
                 '${ackAt == null ? '' : ' (godz. ${formatOrderTime(ackAt)})'} i może jechać według niego — '
                 'odwołanie przekaż mu także przez radio.',
               ),
+            if (alreadyRevoked)
+              warning(
+                const ValueKey('revoke-warn-already-revoked'),
+                'Rozkaz odwołał już ${order.revokedByName}'
+                '${revokedAt == null ? '' : ' (godz. ${formatOrderTime(revokedAt)})'} — nie ma czego odwoływać.',
+              ),
             const SizedBox(height: 12),
             const Text(
               'Maszynista zobaczy, że rozkaz jest odwołany. Odwołania nie da się cofnąć — '
@@ -1298,7 +1393,7 @@ class _RevokeDialogState extends State<_RevokeDialog> {
         FilledButton(
           key: const ValueKey('revoke-confirm'),
           style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
-          onPressed: () => Navigator.of(context).pop(_reason.text),
+          onPressed: alreadyRevoked ? null : () => Navigator.of(context).pop(_reason.text),
           child: const Text('Odwołaj rozkaz', style: TextStyle(fontSize: 16)),
         ),
       ],

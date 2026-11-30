@@ -707,7 +707,9 @@ void main() {
       await tester.tap(find.text('Sprawdź i ponów'));
       await tester.pumpAndSettle();
 
-      expect(controllable.getFromServer, [true]);
+      // Sprawdzenie z serwera, a po wydaniu — odczyt wydanego rozkazu ze
+      // stanu serwera (ponowienie mogło trafić na pierwotny dokument).
+      expect(controllable.getFromServer, [true, true]);
       expect(controllable.issueCalls, 2);
       expect(controllable.issueIds[1], controllable.issueIds[0]);
       final stored = (await storedOrders(firestore)).single;
@@ -821,6 +823,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Rozkaz mógł zostać wydany'), findsOneWidget);
       expect(find.textContaining('sprawdź tablicę rozkazów'), findsOneWidget);
+      // Limit czasu nie przerywa transakcji — zapis może dojść później.
+      expect(find.textContaining('także dopiero za kilka minut'), findsOneWidget);
       expect(find.textContaining('nie został wydany'), findsNothing);
       await tester.tap(find.text('Zostań'));
       await tester.pumpAndSettle();
@@ -977,7 +981,7 @@ void main() {
       }
     });
 
-    testWidgets('lista skurczyła się do ≤ 6 (pole szukania znika) — filtr przestaje działać', (tester) async {
+    testWidgets('lista skurczyła się do ≤ 6 (pole szukania znika) — zmiana listy zeruje filtr', (tester) async {
       shifts.shifts = many();
       await _pumpIssue(tester, service: service, shifts: shifts);
       await tester.enterText(find.byKey(const ValueKey('shift-search')), 'Kowalski');
@@ -1123,13 +1127,18 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('shifts-refresh-selected')));
       await tester.pump();
       await tester.tap(find.byKey(_submit));
-      await tester.pumpAndSettle();
+      // Bez pumpAndSettle: kręci się kółko odświeżania, a po 12 s czekania
+      // odczyt służb kończy się limitem czasu — test sprawdzałby wtedy co
+      // innego niż odświeżenie listy.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       expect(find.byType(AlertDialog), findsOneWidget);
 
       shifts.shifts = [_activeShifts()[1]];
       shifts.gate!.complete();
       shifts.gate = null;
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
       await tester.tap(find.byKey(_confirm));
       await tester.pumpAndSettle();
 
@@ -1179,6 +1188,226 @@ void main() {
       await _fill(tester, orderFieldKey('o2a', 'godzina'), '14.06');
       await _submitAndConfirm(tester);
       expect((await storedOrders(firestore)).single.clauses.single.text, contains('do godziny 14:06 '));
+    });
+  });
+
+  group('podsumowanie: treść zamrożona do zatwierdzenia', () {
+    testWidgets('zmiana płachty przy otwartym podsumowaniu: wychodzi dokładnie zatwierdzony pociąg', (tester) async {
+      shifts.shifts = [
+        testShift('sh-kowalski', uid: 'masz1', driver: 'Jan Kowalski', obieg: '5', train: '23', serviceNumber: '1001'),
+      ];
+      final rosters = FakeRosterSource()..put(testRoster({'1001': '05024'}), line: 'M1');
+      await _pumpIssue(tester, service: service, shifts: shifts, rosters: rosters);
+      await _pickShift(tester, 'sh-kowalski');
+      await _check(tester, 's1b');
+
+      await tester.tap(find.byKey(_submit));
+      await tester.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      expect(find.descendant(of: dialog, matching: find.textContaining('Pociąg: 05/024', findRichText: true)),
+          findsOneWidget);
+
+      // Instruktor zmienia numer w chwili, gdy dyspozytor patrzy na okno.
+      rosters.put(testRoster({'1001': '05026'}), line: 'M1');
+      await tester.pumpAndSettle();
+      expect(_fieldText(tester, _train), '05/024');
+
+      await tester.tap(find.byKey(_confirm));
+      await tester.pumpAndSettle();
+      expect((await storedOrders(firestore)).single.trainLabel, '05/024');
+    });
+
+    testWidgets('po „Wróć do formularza" zmiana płachty z czasu podsumowania trafia do pola', (tester) async {
+      shifts.shifts = [
+        testShift('sh-kowalski', uid: 'masz1', driver: 'Jan Kowalski', obieg: '5', train: '23', serviceNumber: '1001'),
+      ];
+      final rosters = FakeRosterSource()..put(testRoster({'1001': '05024'}), line: 'M1');
+      await _pumpIssue(tester, service: service, shifts: shifts, rosters: rosters);
+      await _pickShift(tester, 'sh-kowalski');
+      await _check(tester, 's1b');
+      await tester.tap(find.byKey(_submit));
+      await tester.pumpAndSettle();
+      rosters.put(testRoster({'1001': '05026'}), line: 'M1');
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Wróć do formularza'));
+      await tester.pumpAndSettle();
+      expect(_fieldText(tester, _train), '05/026');
+      expect(await storedOrders(firestore), isEmpty);
+    });
+
+    testWidgets('odświeżenie listy służb w trakcie podsumowania (adresat zostaje) nie podmienia pociągu', (tester) async {
+      await _pumpIssue(tester, service: service, shifts: shifts);
+      await _pickShift(tester, 'sh-kowalski');
+      await _check(tester, 's1b');
+
+      shifts.gate = Completer<void>();
+      await tester.tap(find.byKey(const ValueKey('shifts-refresh-selected')));
+      await tester.pump();
+      await tester.tap(find.byKey(_submit));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.descendant(of: find.byType(AlertDialog), matching: find.textContaining('Pociąg: 5/23', findRichText: true)),
+          findsOneWidget);
+
+      // Ta sama służba, inny numer pociągu (np. poprawiony na dokumencie).
+      shifts.shifts = [
+        testShift('sh-kowalski', uid: 'masz1', driver: 'Jan Kowalski', obieg: '5', train: '24'),
+        _activeShifts()[1],
+      ];
+      shifts.gate!.complete();
+      shifts.gate = null;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      // Lista się odświeżyła (już bez kółka), adresat na niej jest.
+      expect(find.text('Sprawdź służby'), findsOneWidget);
+      await tester.tap(find.byKey(_confirm));
+      await tester.pumpAndSettle();
+
+      final stored = (await storedOrders(firestore)).single;
+      expect(stored.trainLabel, '5/23');
+      expect(stored.recipientUid, 'masz1');
+    });
+  });
+
+  group('północ tuż przed wydaniem (przed spojrzeniem na zegar)', () {
+    testWidgets('północ minęła, zegar formularza jeszcze nie tyknął: nic nie wychodzi z wczorajszym numerem', (
+      tester,
+    ) async {
+      var now = DateTime(2026, 11, 29, 23, 59, 50);
+      final controllable = ControllableOrderService(firestore);
+      await controllable.issue(
+        testOrder(number: '3', recipientUid: 'ktos', orderDate: '2026-11-30', issuedAt: DateTime(2026, 11, 30, 0, 0)),
+      );
+      await _pumpIssue(tester, service: controllable, shifts: shifts, now: () => now);
+      await _pickShift(tester, 'sh-kowalski');
+      await _check(tester, 's1b');
+      expect(_fieldText(tester, _number), '1');
+
+      // 00:00:05 — bez 20 s czekania na zegar formularza.
+      now = DateTime(2026, 11, 30, 0, 0, 5);
+      await tester.tap(find.byKey(_submit));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(controllable.issueCalls, 1);
+      expect(find.textContaining('minęła północ'), findsOneWidget);
+      expect(controllable.watchedDates.last, '2026-11-30');
+
+      // Nasłuch nowej doby podpowiada numer od nowa; dopiero teraz wychodzi.
+      expect(_fieldText(tester, _number), '4');
+      await _submitAndConfirm(tester);
+      final stored = (await storedOrders(firestore)).last;
+      expect(stored.orderDate, '2026-11-30');
+      expect(stored.number, '4');
+    });
+  });
+
+  group('wynik nieznany: ponowienie i spóźniony zapis', () {
+    testWidgets('serwer nie ma rozkazu, ale ponowienie nie poszło: dalej „nie wiadomo", nie „NIE został wydany"', (
+      tester,
+    ) async {
+      final controllable = ControllableOrderService(firestore)..issueErrors.add(TimeoutException('x'));
+      await _pumpIssue(tester, service: controllable, shifts: shifts);
+      await _pickShift(tester, 'sh-kowalski');
+      await _check(tester, 's1b');
+      await _submitAndConfirm(tester);
+      expect(find.text('Nie wiadomo, czy rozkaz został wydany'), findsOneWidget);
+
+      // Sprawdzenie służby adresata przed ponowieniem się nie udaje.
+      shifts.fail = true;
+      await tester.tap(find.text('Sprawdź i ponów'));
+      await tester.pumpAndSettle();
+      expect(controllable.issueCalls, 1);
+      expect(find.text('Nie wiadomo, czy rozkaz został wydany'), findsOneWidget);
+      expect(find.textContaining('NIE został wydany'), findsNothing);
+      expect(find.textContaining('Pierwsza próba mogła jeszcze dotrzeć do serwera'), findsOneWidget);
+      expect(_fieldEnabled(tester, _train), isFalse);
+      expect(tester.widget<FilledButton>(find.byKey(_submit)).onPressed, isNull);
+
+      // Pierwsza transakcja dochodzi z opóźnieniem — ekran sam to pokazuje.
+      await SpecialOrderSyncService(firestore: firestore)
+          .issue(controllable.issueOrders.single, id: controllable.issueIds.single);
+      await tester.pumpAndSettle();
+      expect(find.text('Rozkaz jednak został wydany'), findsOneWidget);
+      expect(find.text('Nie wiadomo, czy rozkaz został wydany'), findsNothing);
+    });
+
+    testWidgets('„pewny" błąd po zatwierdzonym zapisie: serwer ma rozkaz — formularz mówi „jednak wydany"', (
+      tester,
+    ) async {
+      final controllable = ControllableOrderService(firestore)
+        ..issueErrors.add(firestoreError('unavailable'))
+        ..issueWritesBeforeFailing = true;
+      await _pumpIssue(tester, service: controllable, shifts: shifts);
+      await _pickShift(tester, 'sh-kowalski');
+      await _check(tester, 's1b');
+      await _submitAndConfirm(tester);
+
+      expect(await storedOrders(firestore), hasLength(1));
+      expect(find.text('Rozkaz jednak został wydany'), findsOneWidget);
+      expect(find.textContaining('NIE został wydany'), findsNothing);
+      // Nie da się wydać drugiego egzemplarza ze zmienioną treścią.
+      expect(_fieldEnabled(tester, _train), isFalse);
+      expect(tester.widget<FilledButton>(find.byKey(_submit)).onPressed, isNull);
+    });
+
+    testWidgets('stan serwera przyszedł w trakcie nieudanego sprawdzania: ekran od razu mówi „jednak wydany"', (
+      tester,
+    ) async {
+      final day = StreamController<SpecialOrdersSnapshot>();
+      addTearDown(day.close);
+      final controllable = ControllableOrderService(firestore)
+        ..issueErrors.add(TimeoutException('x'))
+        ..issueWritesBeforeFailing = true
+        ..dayStream = (date, call) => call == 0 ? day.stream : null;
+      await _pumpIssue(tester, service: controllable, shifts: shifts);
+      day.add(serverSnapshot(const []));
+      await tester.pumpAndSettle();
+      await _pickShift(tester, 'sh-kowalski');
+      await _check(tester, 's1b');
+      await _submitAndConfirm(tester);
+      expect(find.text('Nie wiadomo, czy rozkaz został wydany'), findsOneWidget);
+      final stored = (await storedOrders(firestore)).single;
+
+      controllable
+        ..getGate = Completer<void>()
+        ..getErrors.add(firestoreError('unavailable'));
+      await tester.tap(find.text('Sprawdź i ponów'));
+      await tester.pump();
+      day.add(serverSnapshot([stored]));
+      await tester.pump();
+      controllable.getGate!.complete();
+      await tester.pumpAndSettle();
+
+      expect(find.text('Rozkaz jednak został wydany'), findsOneWidget);
+      expect(controllable.issueCalls, 1);
+    });
+
+    testWidgets('ponowienie trafiło na pierwotny dokument: szczegóły pokazują PIERWOTNĄ godzinę wydania', (tester) async {
+      var now = kTestNow;
+      final controllable = ControllableOrderService(firestore)..issueErrors.add(TimeoutException('x'));
+      await _pumpIssue(tester, service: controllable, shifts: shifts, now: () => now);
+      await _pickShift(tester, 'sh-kowalski');
+      await _check(tester, 's1b');
+      await _submitAndConfirm(tester);
+
+      // Sprawdzenie: serwer jeszcze nie ma. Pierwsza transakcja dochodzi
+      // w chwili, gdy ponowienie jest już w drodze.
+      now = DateTime(2026, 11, 29, 14, 7);
+      controllable.issueGate = Completer<void>();
+      await tester.tap(find.text('Sprawdź i ponów'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(controllable.issueCalls, 2);
+      await SpecialOrderSyncService(firestore: firestore)
+          .issue(controllable.issueOrders.first, id: controllable.issueIds.first);
+      controllable.issueGate!.complete();
+      await tester.pumpAndSettle();
+
+      final stored = (await storedOrders(firestore)).single;
+      expect(stored.issuedAt, kTestNow);
+      final detail = tester.widget<SpecialOrderDetailScreen>(find.byType(SpecialOrderDetailScreen));
+      expect(detail.initialOrder!.issuedAt, kTestNow);
     });
   });
 

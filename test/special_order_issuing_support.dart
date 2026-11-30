@@ -162,6 +162,9 @@ class ControllableOrderService extends SpecialOrderSyncService {
   /// Identyfikatory, pod którymi kolejne wywołania `issue` próbowały wydać.
   final List<String?> issueIds = [];
 
+  /// Rozkazy, które kolejne wywołania `issue` próbowały wydać.
+  final List<SpecialOrder> issueOrders = [];
+
   final List<Object> revokeErrors = [];
   bool revokeWritesBeforeFailing = false;
   Completer<void>? revokeGate;
@@ -170,6 +173,9 @@ class ControllableOrderService extends SpecialOrderSyncService {
   /// Błędy kolejnych odczytów `get` (zdejmowane z przodu).
   final List<Object> getErrors = [];
   final List<bool> getFromServer = [];
+
+  /// Gdy ustawione, `get` czeka na ten sygnał (sprawdzanie w toku).
+  Completer<void>? getGate;
 
   /// Gdy zwraca strumień — zastępuje nasłuch dnia (`call` = numer wywołania
   /// od zera); `null` = prawdziwy nasłuch na FakeFirebaseFirestore.
@@ -180,6 +186,7 @@ class ControllableOrderService extends SpecialOrderSyncService {
   Future<String> issue(SpecialOrder order, {String? id}) async {
     issueCalls++;
     issueIds.add(id);
+    issueOrders.add(order);
     final gate = issueGate;
     if (gate != null) await gate.future;
     if (issueErrors.isNotEmpty) {
@@ -212,6 +219,8 @@ class ControllableOrderService extends SpecialOrderSyncService {
   @override
   Future<SpecialOrder?> get(String id, {bool fromServer = false}) async {
     getFromServer.add(fromServer);
+    final gate = getGate;
+    if (gate != null) await gate.future;
     if (getErrors.isNotEmpty) throw getErrors.removeAt(0);
     return super.get(id, fromServer: fromServer);
   }

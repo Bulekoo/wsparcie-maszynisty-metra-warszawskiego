@@ -53,6 +53,7 @@ Future<void> _pumpDetail(
   required String orderId,
   SpecialOrder? initialOrder,
   AppUser? issuer,
+  DateTime Function()? now,
   bool settle = true,
 }) async {
   useTallScreen(tester, height: 3000);
@@ -65,7 +66,7 @@ Future<void> _pumpDetail(
             initialOrder: initialOrder,
             service: service,
             issuer: issuer ?? testDispatcher(),
-            now: () => kTestNow,
+            now: now ?? () => kTestNow,
           ),
         ),
       );
@@ -622,6 +623,27 @@ void main() {
       expect(find.text('Rozkaz S nr 5 (M1, poc. 5/23) potwierdzony przez Jan Kowalski o 00:02'), findsOneWidget);
     });
 
+    testWidgets('po północy podsumowanie i pusta doba liczą czekające z poprzedniej doby', (tester) async {
+      final now = DateTime(2026, 11, 30, 0, 5);
+      final waiting = await service.issue(testOrder(number: '5', issuedAt: DateTime(2026, 11, 29, 23, 58)));
+      await _pumpBoard(tester, service: service, now: () => now);
+      expect(_row(waiting), findsOneWidget);
+      expect(
+        find.text('Brak rozkazów wydanych 30.11.2026. Niżej, z poprzedniej doby, czeka na potwierdzenie: 1.'),
+        findsOneWidget,
+      );
+
+      final tonight = await service.issue(
+        testOrder(number: '1', orderDate: '2026-11-30', issuedAt: DateTime(2026, 11, 30, 0, 1)),
+      );
+      await service.acknowledge(tonight, receiverName: 'Jan Kowalski', at: DateTime(2026, 11, 30, 0, 2));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Wszystkie rozkazy przyjęte lub odwołane (1) + czeka z poprzedniej doby: 1 (niżej)'),
+        findsOneWidget,
+      );
+    });
+
     testWidgets('wybór daty ma granice: najwyżej rok wstecz, nie w przyszłość', (tester) async {
       await _pumpBoard(tester, service: service);
       await tester.tap(find.byKey(const ValueKey('board-date')));
@@ -674,6 +696,29 @@ void main() {
         tester.widget<SpecialOrderIssueScreen>(find.byType(SpecialOrderIssueScreen)).initialPlace,
         SpecialOrderPlace.m2,
       );
+    });
+
+    testWidgets('filtr przy liście z pamięci urządzenia mówi o filtrze, nie „w pamięci nie ma rozkazów"', (tester) async {
+      final day = StreamController<SpecialOrdersSnapshot>();
+      addTearDown(day.close);
+      final scripted = ControllableOrderService(firestore)
+        ..dayStream = (date, call) => date == kTestToday ? day.stream : null;
+      await _pumpBoard(tester, service: scripted, settle: false);
+      day.add(cacheSnapshot([
+        SpecialOrder.fromFirestore('o1', testOrder(issuedByUid: 'dysp2', issuedByName: 'Inny').toFirestore()),
+      ]));
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('board-filter-mine')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('W pamięci urządzenia nie ma rozkazów'), findsNothing);
+      expect(
+        find.text('Brak rozkazów dla filtru „Moje" (wszystkich z tego dnia: 1 w pamięci urządzenia — lista może być '
+            'niepełna).'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('board-offline')), findsOneWidget);
     });
 
     testWidgets('pusty wynik filtra mówi o filtrze, nie „brak rozkazów"', (tester) async {
@@ -773,7 +818,9 @@ void main() {
           findsOneWidget);
     });
 
-    testWidgets('limit czasu: „nie wiadomo, czy odwołany", „Sprawdź i ponów" bez drugiego odwołania', (tester) async {
+    testWidgets('limit czasu, odwołanie nie doszło: „nie wiadomo, czy odwołany", „Sprawdź i ponów" odwołuje', (
+      tester,
+    ) async {
       final controllable = ControllableOrderService(firestore)..revokeErrors.add(TimeoutException('x'));
       final id = await controllable.issue(testOrder());
       await _pumpDetail(tester, service: controllable, orderId: id, initialOrder: (await controllable.get(id))!);
@@ -795,6 +842,96 @@ void main() {
       expect(revoked.status, SpecialOrderStatus.revoked);
       expect(revoked.revokeReason, 'pomyłka');
       expect(find.byKey(const ValueKey('revoke-unknown')), findsNothing);
+    });
+
+    testWidgets('limit czasu, odwołanie doszło: ponowienie niczego nie nadpisuje, zostaje pierwszy podpis i godzina', (
+      tester,
+    ) async {
+      var now = kTestNow;
+      // Nasłuch milczy po pierwszej liście — o wyniku mówi dopiero ponowienie.
+      final day = StreamController<SpecialOrdersSnapshot>();
+      addTearDown(day.close);
+      final controllable = ControllableOrderService(firestore)
+        ..revokeErrors.add(TimeoutException('x'))
+        ..revokeWritesBeforeFailing = true;
+      final id = await controllable.issue(testOrder());
+      final issued = (await controllable.get(id))!;
+      controllable.dayStream = (date, call) => day.stream;
+      await _pumpDetail(tester, service: controllable, orderId: id, initialOrder: issued, now: () => now);
+      day.add(serverSnapshot([issued]));
+      await tester.pumpAndSettle();
+
+      await openRevokeDialog(tester);
+      await tester.enterText(find.byKey(const ValueKey('revoke-reason')), 'pomyłka');
+      await tester.tap(find.byKey(const ValueKey('revoke-confirm')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('revoke-unknown')), findsOneWidget);
+
+      now = DateTime(2026, 11, 29, 14, 7);
+      await tester.tap(find.text('Sprawdź i ponów'));
+      await tester.pumpAndSettle();
+      expect(controllable.revokeCalls, 2);
+      final stored = (await controllable.get(id))!;
+      expect(stored.status, SpecialOrderStatus.revoked);
+      expect(stored.revokedAt, kTestNow);
+      expect(stored.revokeReason, 'pomyłka');
+      expect(stored.revokedByUid, 'dysp1');
+
+      // Serwer przyjął, nasłuch jeszcze nie pokazał „Odwołany": żadnego
+      // przycisku „Odwołaj rozkaz" obok komunikatu o przyjęciu.
+      expect(find.text('Serwer przyjął odwołanie rozkazu S nr 7 (M1, poc. 5/23)'), findsOneWidget);
+      expect(find.byKey(const ValueKey('revoke-accepted')), findsOneWidget);
+      expect(find.byKey(const ValueKey('revoke-order')), findsNothing);
+      expect(find.byKey(const ValueKey('revoke-unknown')), findsNothing);
+
+      day.add(serverSnapshot([stored]));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('revoke-accepted')), findsNothing);
+      expect(find.byKey(const ValueKey('revoke-by-other')), findsNothing);
+      expect(
+        find.descendant(of: find.byKey(const ValueKey('order-status')), matching: find.textContaining('o 14:05')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('okno odwołania żyje: potwierdzenie i cudze odwołanie przy otwartym oknie są w nim widoczne', (
+      tester,
+    ) async {
+      final id = await service.issue(testOrder());
+      await _pumpDetail(tester, service: service, orderId: id, initialOrder: (await service.get(id))!);
+      await openRevokeDialog(tester);
+      expect(find.byKey(const ValueKey('revoke-warn-acknowledged')), findsNothing);
+
+      await service.acknowledge(id, receiverName: 'Jan Kowalski', at: DateTime(2026, 11, 29, 14, 6));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('revoke-warn-acknowledged')), findsOneWidget);
+
+      await service.revoke(id, byUid: 'dysp2', byName: 'Ewa Inna', at: DateTime(2026, 11, 29, 14, 7));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('revoke-warn-already-revoked')), findsOneWidget);
+      expect(find.textContaining('Rozkaz odwołał już Ewa Inna (godz. 14:07)'), findsOneWidget);
+      expect(tester.widget<FilledButton>(find.byKey(const ValueKey('revoke-confirm'))).onPressed, isNull);
+    });
+
+    testWidgets('w trakcie zapisu odwołał ktoś inny: ekran mówi, że nasze odwołanie nie zostało zapisane', (
+      tester,
+    ) async {
+      final controllable = ControllableOrderService(firestore)..revokeGate = Completer<void>();
+      final id = await controllable.issue(testOrder());
+      await _pumpDetail(tester, service: controllable, orderId: id, initialOrder: (await controllable.get(id))!);
+      await openRevokeDialog(tester);
+      await tester.enterText(find.byKey(const ValueKey('revoke-reason')), 'pomyłka');
+      await tester.tap(find.byKey(const ValueKey('revoke-confirm')));
+      await tester.pump();
+
+      await SpecialOrderSyncService(firestore: firestore)
+          .revoke(id, byUid: 'dysp2', byName: 'Ewa Inna', at: DateTime(2026, 11, 29, 14, 4, 30));
+      controllable.revokeGate!.complete();
+      await tester.pumpAndSettle();
+
+      expect((await controllable.get(id))!.revokeReason, '');
+      expect(find.byKey(const ValueKey('revoke-by-other')), findsOneWidget);
+      expect(find.textContaining('Twoje odwołanie (podpis i powód) nie zostało zapisane'), findsOneWidget);
     });
 
     testWidgets('limit czasu, ale odwołanie doszło: gdy strumień pokaże „Odwołany", błąd znika sam', (tester) async {

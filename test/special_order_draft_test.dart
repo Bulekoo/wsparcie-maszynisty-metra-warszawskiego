@@ -305,6 +305,33 @@ void main() {
       expect(byId['c']!.trainFromRoster, isFalse);
       expect(byId['c']!.hasDriverName, isFalse);
     });
+
+    test('kod bez numeru pociągu albo z obiegiem „XX" to brak dopasowania — jak u maszynisty', () {
+      final shift = _shift('a', obieg: '5', train: '23', serviceNumber: '1234');
+      // Maszynista przy takim kodzie widzi numer z rozpoczęcia służby
+      // (ShiftProvider.currentTrainNumber) — dyspozytor też, z dopiskiem.
+      expect(resolveShiftTrain(shift, roster({'1234': '05'})), (label: '5/23', fromRoster: false));
+      expect(resolveShiftTrain(shift, roster({'1234': 'XX023'})), (label: '5/23', fromRoster: false));
+      expect(resolveShiftTrain(shift, roster({'1234': 'xx023'})), (label: '5/23', fromRoster: false));
+    });
+
+    test('ta sama etykieta zapisana z zerami i bez („05/023" i „5/23") też jest powtórzeniem', () {
+      final shifts = [
+        _shift('a', uid: 'u1', driver: 'Kowalski', obieg: '5', train: '23', serviceNumber: '1'),
+        // Bez dopasowania na płachcie — numer z rozpoczęcia służby, bez zer.
+        _shift('b', uid: 'u2', driver: 'Zielińska', obieg: '5', train: '23'),
+      ];
+      final candidates = orderRecipientCandidates(
+        shifts,
+        SpecialOrderPlace.m1,
+        rosterOf: (_) => roster({'1': '05023'}),
+      );
+      final byId = {for (final c in candidates) c.shift.id: c};
+      expect(byId['a']!.trainLabel, '05/023');
+      expect(byId['b']!.trainLabel, '5/23');
+      expect(byId['a']!.sameLabelDrivers, ['Zielińska']);
+      expect(byId['b']!.sameLabelDrivers, ['Kowalski']);
+    });
   });
 
   group('rozkaz z formularza', () {
